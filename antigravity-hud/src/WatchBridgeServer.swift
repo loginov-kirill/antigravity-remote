@@ -1,0 +1,2246 @@
+import Foundation
+import Network
+import Speech
+import Darwin
+import ImageIO
+import zlib
+
+/// Lightweight local HTTP + Bonjour bridge embedded inside AntigravityHUD
+/// so Apple Watch / iPhone can monitor active agents in real time and dictate follow-up messages.
+final class WatchBridgeServer {
+    static let shared = WatchBridgeServer()
+    static let defaultPort: UInt16 = 17389
+
+    private static let cachedHostName: String = {
+        Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+    }()
+
+    @MainActor
+    private static let sharedISOFormatter: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt
+    }()
+
+    private let queue = DispatchQueue(label: "com.solotounicorn.AntigravityHUD.WatchBridge", qos: .userInitiated)
+    private var listener: NWListener?
+    private var sseClients: [UUID: NWConnection] = [:]
+    private let sseCountLock = NSLock()
+    private var _sseClientCount: Int = 0
+    @MainActor private var statusSeq: Int64 = 0
+    private var sseHeartbeatTimer: DispatchSourceTimer?
+    private(set) var isRunning = false
+    private(set) var port: UInt16 = defaultPort
+
+    private var hasSSEClients: Bool {
+        sseCountLock.lock()
+        defer { sseCountLock.unlock() }
+        return _sseClientCount > 0
+    }
+
+    private func updateSSEClientCount(_ count: Int) {
+        sseCountLock.lock()
+        _sseClientCount = count
+        sseCountLock.unlock()
+    }
+
+    private init() {}
+
+    func start(port: UInt16 = defaultPort) {
+        self.port = port
+        guard listener == nil else { return }
+
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+            let listener = try NWListener(using: params, on: nwPort)
+
+            let hostDisplay = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+            listener.service = NWListener.Service(name: hostDisplay, type: "_antigravity-hud._tcp")
+
+            listener.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    self?.isRunning = true
+                case .failed, .cancelled:
+                    self?.isRunning = false
+                default:
+                    break
+                }
+            }
+
+            listener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+
+            listener.start(queue: queue)
+            self.listener = listener
+            startSSEHeartbeat()
+        } catch {
+            self.isRunning = false
+        }
+    }
+
+    func stop() {
+        sseHeartbeatTimer?.cancel()
+        sseHeartbeatTimer = nil
+        queue.async { [weak self] in
+            guard let self else { return }
+            for conn in self.sseClients.values {
+                conn.cancel()
+            }
+            self.sseClients.removeAll()
+            self.updateSSEClientCount(0)
+        }
+        listener?.cancel()
+        listener = nil
+        isRunning = false
+    }
+
+    // MARK: - Server-Sent Events (SSE) Live Stream
+
+    private func startSSEHeartbeat() {
+        sseHeartbeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 15, repeating: 15)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.sseClients.isEmpty else { return }
+            let ping = Data(": keepalive\n\n".utf8)
+            for (id, conn) in self.sseClients {
+                conn.send(content: ping, completion: .contentProcessed { [weak self] err in
+                    if err != nil {
+                        self?.removeSSEClient(id)
+                    }
+                })
+            }
+        }
+        timer.resume()
+        sseHeartbeatTimer = timer
+    }
+
+    private func removeSSEClient(_ id: UUID) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let conn = self.sseClients.removeValue(forKey: id) {
+                conn.cancel()
+                self.updateSSEClientCount(self.sseClients.count)
+            }
+        }
+    }
+
+    @MainActor
+    func broadcastStatusUpdate() {
+        guard hasSSEClients else { return }
+        let payload = buildStatusPayload()
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+        let frame = Data("event: status\ndata: \(jsonStr)\n\n".utf8)
+
+        queue.async { [weak self] in
+            guard let self, !self.sseClients.isEmpty else { return }
+            for (id, conn) in self.sseClients {
+                conn.send(content: frame, completion: .contentProcessed { [weak self] err in
+                    if err != nil {
+                        self?.removeSSEClient(id)
+                    }
+                })
+            }
+        }
+    }
+
+    private func handleSSEConnection(on connection: NWConnection) {
+        let clientId = UUID()
+        let headers = """
+        HTTP/1.1 200 OK\r
+        Content-Type: text/event-stream; charset=utf-8\r
+        Cache-Control: no-cache\r
+        Connection: keep-alive\r
+        Access-Control-Allow-Origin: *\r
+        X-Accel-Buffering: no\r
+        \r\n
+        """
+
+        Task { @MainActor in
+            let initialPayload = self.buildStatusPayload()
+            let initialData = (try? JSONSerialization.data(withJSONObject: initialPayload, options: [])) ?? Data("{}".utf8)
+            let initialStr = String(data: initialData, encoding: .utf8) ?? "{}"
+            var firstChunk = Data(headers.utf8)
+            firstChunk.append(Data("retry: 2000\nevent: status\ndata: \(initialStr)\n\n".utf8))
+
+            self.queue.async { [weak self] in
+                guard let self else {
+                    connection.cancel()
+                    return
+                }
+                self.sseClients[clientId] = connection
+                self.updateSSEClientCount(self.sseClients.count)
+                connection.stateUpdateHandler = { [weak self] state in
+                    if case .failed = state { self?.removeSSEClient(clientId) }
+                    if case .cancelled = state { self?.removeSSEClient(clientId) }
+                }
+                connection.send(content: firstChunk, completion: .contentProcessed { [weak self] err in
+                    if err != nil {
+                        self?.removeSSEClient(clientId)
+                    }
+                })
+            }
+        }
+    }
+
+    @MainActor
+    private func buildStatusPayload() -> [String: Any] {
+        let monitor = AntigravityMonitor.shared
+        let iso = Self.sharedISOFormatter
+        let pinnedIds = monitor.effectivePinnedIds()
+
+        let activeChats = monitor.items.map { serializeChat($0, isRecentIdle: false, iso: iso, pinnedIds: pinnedIds) }
+        let recentIdle = monitor.fetchRecentIdleChats(limit: 20).map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
+        let pinnedChats = monitor.fetchPinnedChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
+        let recentChatsTotal = monitor.countRecentIdleChats()
+        let archivedChatsTotal = monitor.countArchivedChats()
+        let projectsPayload = monitor.fetchProjectsWithChats(maxPerProject: 12).map { group -> [String: Any] in
+            [
+                "id": group.projectId.isEmpty ? group.name : group.projectId,
+                "name": group.name,
+                "projectId": group.projectId,
+                "isAutomation": group.isAutomation,
+                "activeCount": group.activeCount,
+                "totalCount": group.totalCount,
+                "chats": group.chats.map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
+            ]
+        }
+
+        statusSeq &+= 1
+        return [
+            "ok": true,
+            "seq": statusSeq,
+            "hostName": Self.cachedHostName,
+            "timestamp": iso.string(from: Date()),
+            "activeCount": monitor.activeCount,
+            "waitingCount": monitor.waitingCount,
+            "completedCount": monitor.completedCount,
+            "localPortsCount": LocalPortsMonitor.shared.devPorts.count,
+            "activeDevTunnelsCount": RemoteTunnelManager.shared.devTunnelMap.count,
+            "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
+            "chats": activeChats,
+            "recentChats": recentIdle,
+            "pinnedChats": pinnedChats,
+            "recentChatsTotal": recentChatsTotal,
+            "archivedChatsTotal": archivedChatsTotal,
+            "projects": projectsPayload,
+            "chatColors": monitor.chatColorTags
+        ]
+    }
+
+    // MARK: - Local IP Discovery
+
+    static func localIPAddress() -> String? {
+        var address: String?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var fallback: String?
+        for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
+            let interface = ptr.pointee
+            let addrFamily = interface.ifa_addr.pointee.sa_family
+            guard addrFamily == UInt8(AF_INET) else { continue }
+
+            let name = String(cString: interface.ifa_name)
+            guard name != "lo0" else { continue }
+
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let saLen = socklen_t(interface.ifa_addr.pointee.sa_len)
+            if getnameinfo(interface.ifa_addr, saLen, &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: hostname)
+                if name == "en0" {
+                    address = ip
+                    break
+                } else if name == "en1" && address == nil {
+                    address = ip
+                } else if fallback == nil && !ip.hasPrefix("169.254.") {
+                    fallback = ip
+                }
+            }
+        }
+        return address ?? fallback
+    }
+
+    // MARK: - Connection & HTTP Parsing
+
+    private func handleConnection(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receiveHTTPRequest(on: connection, buffer: Data())
+    }
+
+    private func receiveHTTPRequest(on connection: NWConnection, buffer: Data) {
+        if !buffer.isEmpty, let parsed = Self.parseHTTPRequest(from: buffer) {
+            dispatchParsedRequest(parsed, rawBuffer: buffer, on: connection)
+            return
+        }
+
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+
+            var accumulated = buffer
+            if let data, !data.isEmpty {
+                accumulated.append(data)
+            }
+
+            if let parsed = Self.parseHTTPRequest(from: accumulated) {
+                self.dispatchParsedRequest(parsed, rawBuffer: accumulated, on: connection)
+                return
+            }
+
+            if isComplete || error != nil || accumulated.count > 33_554_432 {
+                connection.cancel()
+                return
+            }
+
+            self.receiveHTTPRequest(on: connection, buffer: accumulated)
+        }
+    }
+
+    private func dispatchParsedRequest(_ parsed: HTTPRequest, rawBuffer: Data, on connection: NWConnection) {
+        if parsed.method == "GET" && parsed.path == "/api/stream" {
+            if Self.isAuthorized(parsed) {
+                self.handleSSEConnection(on: connection)
+            } else {
+                self.sendHTTPResponse(
+                    .json(["ok": false, "error": "Unauthorized"], statusCode: 401, statusText: "Unauthorized"),
+                    for: parsed,
+                    on: connection,
+                    keepAlive: false,
+                    remainingBuffer: Data()
+                )
+            }
+            return
+        }
+
+        let remaining: Data
+        if parsed.consumedByteCount < rawBuffer.count {
+            remaining = Data(rawBuffer[parsed.consumedByteCount...])
+        } else {
+            remaining = Data()
+        }
+        let wantsClose = parsed.headers["connection"]?.lowercased().contains("close") == true
+        let keepAlive = !wantsClose
+
+        Task { @MainActor in
+            let response = await self.routeRequest(parsed)
+            self.sendHTTPResponse(
+                response,
+                for: parsed,
+                on: connection,
+                keepAlive: keepAlive,
+                remainingBuffer: remaining
+            )
+        }
+    }
+
+    private struct HTTPRequest {
+        let method: String
+        let path: String
+        let query: [String: String]
+        let headers: [String: String]
+        let body: Data
+        let consumedByteCount: Int
+    }
+
+    private struct HTTPResponse {
+        let statusCode: Int
+        let statusText: String
+        let body: Data
+        let contentType: String
+        let etag: String?
+        let cacheControl: String?
+
+        init(
+            statusCode: Int,
+            statusText: String,
+            body: Data,
+            contentType: String,
+            etag: String? = nil,
+            cacheControl: String? = nil
+        ) {
+            self.statusCode = statusCode
+            self.statusText = statusText
+            self.body = body
+            self.contentType = contentType
+            self.etag = etag
+            self.cacheControl = cacheControl
+        }
+
+        static func json(
+            _ object: Any,
+            statusCode: Int = 200,
+            statusText: String = "OK",
+            enableETag: Bool = false
+        ) -> HTTPResponse {
+            let data = (try? JSONSerialization.data(withJSONObject: object, options: [])) ?? Data("{}".utf8)
+            let tag = enableETag ? WatchBridgeServer.computeETag(for: data) : nil
+            return HTTPResponse(
+                statusCode: statusCode,
+                statusText: statusText,
+                body: data,
+                contentType: "application/json; charset=utf-8",
+                etag: tag
+            )
+        }
+    }
+
+    private static func computeETag(for data: Data) -> String {
+        var hash: UInt64 = 14695981039346656037
+        data.withUnsafeBytes { raw in
+            for byte in raw {
+                hash ^= UInt64(byte)
+                hash = hash &* 1099511628211
+            }
+        }
+        return String(format: "\"%016llx-%x\"", hash, data.count)
+    }
+
+    private static func gzipCompress(_ input: Data) -> Data? {
+        guard !input.isEmpty else { return nil }
+        var stream = z_stream()
+        let initStatus = deflateInit2_(
+            &stream,
+            Z_BEST_SPEED,
+            Z_DEFLATED,
+            MAX_WBITS + 16,
+            8,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
+        guard initStatus == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+
+        let bound = Int(deflateBound(&stream, uLong(input.count)))
+        var output = Data(count: max(bound, 64))
+        var compressedLength: Int = 0
+
+        let status: Int32 = input.withUnsafeBytes { inPtr in
+            guard let inBase = inPtr.baseAddress?.assumingMemoryBound(to: Bytef.self) else {
+                return Z_DATA_ERROR
+            }
+            stream.next_in = UnsafeMutablePointer(mutating: inBase)
+            stream.avail_in = uInt(input.count)
+
+            return output.withUnsafeMutableBytes { outPtr in
+                guard let outBase = outPtr.baseAddress?.assumingMemoryBound(to: Bytef.self) else {
+                    return Z_BUF_ERROR
+                }
+                stream.next_out = outBase
+                stream.avail_out = uInt(outPtr.count)
+                let res = deflate(&stream, Z_FINISH)
+                compressedLength = Int(stream.total_out)
+                return res
+            }
+        }
+
+        guard status == Z_STREAM_END, compressedLength > 0, compressedLength < input.count else {
+            return nil
+        }
+        output.count = compressedLength
+        return output
+    }
+
+    private static func parseHTTPRequest(from data: Data) -> HTTPRequest? {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let headerEndRange = data.range(of: separator) else { return nil }
+
+        let headerData = data[..<headerEndRange.lowerBound]
+        guard let headerString = String(data: headerData, encoding: .utf8) else { return nil }
+
+        let lines = headerString.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2 else { return nil }
+
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[key] = value
+            }
+        }
+
+        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        let bodyStart = headerEndRange.upperBound
+        let availableBodyCount = data.count - bodyStart
+        if availableBodyCount < contentLength {
+            return nil // Wait for remaining body bytes
+        }
+
+        let bodyEnd = bodyStart + contentLength
+        let body = contentLength > 0 ? data[bodyStart..<bodyEnd] : Data()
+
+        let urlComponents = URLComponents(string: "http://localhost" + rawTarget)
+        let path = urlComponents?.path ?? rawTarget
+        var query: [String: String] = [:]
+        for item in urlComponents?.queryItems ?? [] {
+            query[item.name] = item.value ?? ""
+        }
+
+        return HTTPRequest(
+            method: method,
+            path: path,
+            query: query,
+            headers: headers,
+            body: Data(body),
+            consumedByteCount: bodyEnd
+        )
+    }
+
+    private func sendHTTPResponse(
+        _ response: HTTPResponse,
+        for req: HTTPRequest?,
+        on connection: NWConnection,
+        keepAlive: Bool,
+        remainingBuffer: Data
+    ) {
+        let connectionHeader = keepAlive ? "keep-alive\r\nKeep-Alive: timeout=30, max=100" : "close"
+
+        // Fast 304 Not Modified when client ETag matches (0-byte body, ~100 bytes total!)
+        if response.statusCode == 200,
+           let etag = response.etag,
+           let ifNoneMatch = req?.headers["if-none-match"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           ifNoneMatch == etag || ifNoneMatch == "W/\(etag)" {
+            let header = """
+            HTTP/1.1 304 Not Modified\r
+            ETag: \(etag)\r
+            Access-Control-Allow-Origin: *\r
+            Access-Control-Allow-Private-Network: true\r
+            Access-Control-Allow-Methods: GET, POST, OPTIONS\r
+            Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, If-None-Match\r
+            Connection: \(connectionHeader)\r
+            \r\n
+            """
+            let payload = Data(header.utf8)
+            connection.send(content: payload, completion: .contentProcessed { [weak self] err in
+                if err != nil || !keepAlive {
+                    connection.cancel()
+                } else {
+                    self?.receiveHTTPRequest(on: connection, buffer: remainingBuffer)
+                }
+            })
+            return
+        }
+
+        var bodyToSend = response.body
+        var extraHeaders = ""
+        if let etag = response.etag {
+            extraHeaders += "ETag: \(etag)\r\n"
+        }
+        if let cc = response.cacheControl {
+            extraHeaders += "Cache-Control: \(cc)\r\n"
+        }
+
+        let acceptsGzip = req?.headers["accept-encoding"]?.lowercased().contains("gzip") == true
+        let isCompressible = response.contentType.hasPrefix("application/json")
+            || response.contentType.hasPrefix("text/")
+        if acceptsGzip && isCompressible && bodyToSend.count >= 512,
+           let compressed = Self.gzipCompress(bodyToSend) {
+            bodyToSend = compressed
+            extraHeaders += "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
+        }
+
+        let header = """
+        HTTP/1.1 \(response.statusCode) \(response.statusText)\r
+        Content-Type: \(response.contentType)\r
+        Content-Length: \(bodyToSend.count)\r
+        \(extraHeaders)Access-Control-Allow-Origin: *\r
+        Access-Control-Allow-Private-Network: true\r
+        Access-Control-Allow-Methods: GET, POST, OPTIONS\r
+        Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, If-None-Match\r
+        Connection: \(connectionHeader)\r
+        \r\n
+        """
+        var payload = Data(header.utf8)
+        payload.append(bodyToSend)
+
+        connection.send(content: payload, completion: .contentProcessed { [weak self] err in
+            if err != nil || !keepAlive {
+                connection.cancel()
+            } else {
+                self?.receiveHTTPRequest(on: connection, buffer: remainingBuffer)
+            }
+        })
+    }
+
+    // MARK: - External Tunnel Auth
+
+    private static func isExternalRequest(_ req: HTTPRequest) -> Bool {
+        if req.headers["cf-connecting-ip"] != nil || req.headers["cf-ray"] != nil || req.headers["x-forwarded-for"] != nil {
+            return true
+        }
+        if let host = req.headers["host"]?.lowercased() {
+            let cleanHost = host.split(separator: ":").first.map(String.init) ?? host
+            let isLocal = cleanHost == "localhost"
+                || cleanHost == "127.0.0.1"
+                || cleanHost.hasSuffix(".local")
+                || cleanHost.hasPrefix("192.168.")
+                || cleanHost.hasPrefix("10.")
+                || cleanHost.hasPrefix("172.")
+            if !isLocal {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isAuthorized(_ req: HTTPRequest) -> Bool {
+        // Local Wi-Fi / localhost requests remain seamless without token
+        if !isExternalRequest(req) {
+            return true
+        }
+        let expected = RemoteTunnelManager.currentAuthToken()
+        guard !expected.isEmpty else { return false }
+
+        if let auth = req.headers["authorization"], auth.lowercased().hasPrefix("bearer ") {
+            let token = String(auth.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if token == expected { return true }
+        }
+        if let headerToken = req.headers["x-bridge-token"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           headerToken == expected {
+            return true
+        }
+        if let queryToken = req.query["token"], queryToken == expected {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - API Router
+
+    @MainActor
+    private func routeRequest(_ req: HTTPRequest) async -> HTTPResponse {
+        if req.method == "OPTIONS" {
+            return HTTPResponse(statusCode: 204, statusText: "No Content", body: Data(), contentType: "text/plain")
+        }
+
+        // Allow loading the HTML shell for Mobile Web Dashboard (the page itself authenticates API calls via Bearer token)
+        if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
+            return HTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                body: Data(Self.mobileWebDashboardHTML.utf8),
+                contentType: "text/html; charset=utf-8"
+            )
+        }
+
+        if !Self.isAuthorized(req) {
+            return .json([
+                "ok": false,
+                "error": "Authorization required (scan the QR code on your Mac)"
+            ], statusCode: 401, statusText: "Unauthorized")
+        }
+
+        let monitor = AntigravityMonitor.shared
+        let iso = Self.sharedISOFormatter
+
+        // GET /api/ping
+        if req.method == "GET" && req.path == "/api/ping" {
+            let tunnelURL = await MainActor.run { RemoteTunnelManager.shared.state.publicURL ?? "" }
+            return .json([
+                "ok": true,
+                "hostName": Self.cachedHostName,
+                "tunnelURL": tunnelURL,
+                "timestamp": iso.string(from: Date())
+            ])
+        }
+
+        // POST /api/dev-tunnel — Spin up (or reuse) an HTTPS tunnel for a local Mac dev port (e.g. localhost:8092)
+        if req.method == "POST" && req.path == "/api/dev-tunnel" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let port = (obj["port"] as? Int) ?? (obj["port"] as? String).flatMap(Int.init) else {
+                return .json(["ok": false, "error": "Missing or invalid port"], statusCode: 400, statusText: "Bad Request")
+            }
+            let res = await RemoteTunnelManager.shared.openDevTunnel(port: port)
+            if res.ok, let url = res.url {
+                return .json([
+                    "ok": true,
+                    "port": port,
+                    "url": url
+                ])
+            } else {
+                return .json([
+                    "ok": false,
+                    "port": port,
+                    "error": res.error ?? "Failed to open tunnel for localhost:\(port)"
+                ], statusCode: 502, statusText: "Bad Gateway")
+            }
+        }
+
+        // GET /api/dev-tunnels — List currently active localhost preview tunnels
+        if req.method == "GET" && req.path == "/api/dev-tunnels" {
+            let tunnels = await MainActor.run { RemoteTunnelManager.shared.activeDevTunnels() }
+            return .json([
+                "ok": true,
+                "tunnels": tunnels
+            ])
+        }
+
+        // POST /api/dev-tunnel/stop — Stop an active localhost preview tunnel
+        if req.method == "POST" && req.path == "/api/dev-tunnel/stop" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let port = (obj["port"] as? Int) ?? (obj["port"] as? String).flatMap(Int.init) else {
+                return .json(["ok": false, "error": "Missing or invalid port"], statusCode: 400, statusText: "Bad Request")
+            }
+            RemoteTunnelManager.shared.closeDevTunnel(port: port)
+            return .json([
+                "ok": true,
+                "port": port
+            ])
+        }
+
+        // GET /api/local-ports?all=0 — List open listening local TCP ports on Mac with active tunnel info
+        if req.method == "GET" && req.path == "/api/local-ports" {
+            let includeSystem = req.query["all"] == "1" || req.query["all"] == "true"
+            _ = await LocalPortsMonitor.shared.refreshNow()
+            let list = includeSystem ? LocalPortsMonitor.shared.allPorts : LocalPortsMonitor.shared.devPorts
+            return .json([
+                "ok": true,
+                "ports": list.map { $0.toJSONDictionary() },
+                "devCount": LocalPortsMonitor.shared.devPorts.count,
+                "totalCount": LocalPortsMonitor.shared.allPorts.count,
+                "activeTunnelCount": RemoteTunnelManager.shared.devTunnelMap.count,
+                "timestamp": iso.string(from: Date())
+            ])
+        }
+
+        // GET /api/shortcuts/list — Flat JSON dictionary for Apple Shortcuts (Watch & iPhone)
+        if req.method == "GET" && req.path == "/api/shortcuts/list" {
+            var dict: [String: String] = [:]
+            let allChats: [(ChatActivity, Bool)] =
+                monitor.items.map { ($0, false) } +
+                monitor.fetchRecentIdleChats(limit: 5).map { ($0, true) }
+
+            for (idx, pair) in allChats.prefix(12).enumerated() {
+                let (chat, isIdle) = pair
+                let icon: String
+                if isIdle {
+                    icon = "⚪"
+                } else {
+                    switch chat.phase {
+                    case .waitingForUser: icon = "🟠"
+                    case .running:        icon = "🔵"
+                    case .backgroundTask: icon = "🟣"
+                    case .completed:      icon = "🟢"
+                    }
+                }
+                let shortTitle = chat.title.count > 34 ? String(chat.title.prefix(34)) + "…" : chat.title
+                var label = "\(icon) [\(chat.projectName)] \(shortTitle)"
+                if dict[label] != nil {
+                    label += " (\(idx + 1))"
+                }
+                dict[label] = "\(chat.id)|\(chat.projectId)"
+            }
+            if dict.isEmpty {
+                dict["💤 No available chats"] = ""
+            }
+            return .json(dict)
+        }
+
+        // POST /api/shortcuts/send — Simplified endpoint for Apple Shortcuts
+        if req.method == "POST" && req.path == "/api/shortcuts/send" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let target = obj["target"] as? String,
+                  let text = obj["text"] as? String else {
+                return .json(["ok": false, "message": "Invalid request format"], statusCode: 400, statusText: "Bad Request")
+            }
+            let parts = target.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let chatId = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let projectId = parts.count > 1 ? parts[1] : ""
+            guard !chatId.isEmpty else {
+                return .json(["ok": false, "message": "No chat selected"], statusCode: 400, statusText: "Bad Request")
+            }
+            let res = await monitor.sendMessageToConversation(conversationId: chatId, projectId: projectId, text: text)
+            if res.ok {
+                return .json(["ok": true, "message": "✓ Sent to Antigravity"])
+            } else {
+                return .json(["ok": false, "message": "Error: \(res.error ?? "unknown")"], statusCode: 500, statusText: "Internal Server Error")
+            }
+        }
+
+        // GET /api/status
+        if req.method == "GET" && req.path == "/api/status" {
+            return .json(buildStatusPayload())
+        }
+
+        // GET /api/chat-colors — Map of chatId -> colorTag
+        if req.method == "GET" && req.path == "/api/chat-colors" {
+            return .json([
+                "ok": true,
+                "colors": monitor.chatColorTags,
+                "updatedAtMs": monitor.chatColorUpdatedAtMs
+            ])
+        }
+
+        // GET /api/recent-chats?offset=0&limit=40&q=...
+        if req.method == "GET" && req.path == "/api/recent-chats" {
+            let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
+            let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 200))
+            let query = req.query["q"]?.removingPercentEncoding
+            let page = monitor.fetchRecentIdleChatsPage(offset: offset, limit: limit, query: query)
+            let pinnedIds = monitor.effectivePinnedIds()
+            return .json([
+                "ok": true,
+                "chats": page.chats.map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) },
+                "total": page.total,
+                "offset": offset,
+                "limit": limit,
+                "hasMore": page.hasMore
+            ])
+        }
+
+        // GET /api/archived-chats?offset=0&limit=40&q=...
+        if req.method == "GET" && req.path == "/api/archived-chats" {
+            let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
+            let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 200))
+            let query = req.query["q"]?.removingPercentEncoding
+            let page = monitor.fetchArchivedChatsPage(offset: offset, limit: limit, query: query)
+            let pinnedIds = monitor.effectivePinnedIds()
+            return .json([
+                "ok": true,
+                "chats": page.chats.map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) },
+                "total": page.total,
+                "offset": offset,
+                "limit": limit,
+                "hasMore": page.hasMore
+            ])
+        }
+
+        // GET /api/commands?projectId=... — Built-in slash commands, installed skills, and workflows
+        if req.method == "GET" && req.path == "/api/commands" {
+            let projectId = req.query["projectId"]?.removingPercentEncoding
+            let commands = monitor.fetchSlashCommands(projectId: projectId)
+            return .json([
+                "ok": true,
+                "commands": commands
+            ])
+        }
+
+        // GET /api/models — Current selected model + list of available models from Antigravity
+        if req.method == "GET" && req.path == "/api/models" {
+            let forceRefresh = (req.query["refresh"] ?? "0") == "1"
+            let res = await monitor.fetchAvailableModels(forceRefresh: forceRefresh)
+            if res.ok {
+                return .json([
+                    "ok": true,
+                    "currentModel": res.currentModel,
+                    "models": res.models
+                ])
+            } else {
+                return .json([
+                    "ok": false,
+                    "currentModel": res.currentModel,
+                    "models": res.models,
+                    "error": res.error ?? "Failed to fetch models list"
+                ], statusCode: 500, statusText: "Internal Server Error")
+            }
+        }
+
+        // GET /api/account — Antigravity account profile, plan/credits, and per-model quotas
+        if req.method == "GET" && req.path == "/api/account" {
+            let forceRefresh = (req.query["refresh"] ?? "0") == "1"
+            let payload = await monitor.fetchAccountStatus(forceRefresh: forceRefresh)
+            let ok = (payload["ok"] as? Bool) == true
+            if ok {
+                return .json(payload)
+            } else {
+                return .json(payload, statusCode: 503, statusText: "Service Unavailable")
+            }
+        }
+
+        // GET /api/analytics?days=7&refresh=0 — Usage analytics across chats, projects, messages, tokens & streaks
+        if req.method == "GET" && req.path == "/api/analytics" {
+            let days = Int(req.query["days"] ?? "7") ?? 7
+            let forceRefresh = (req.query["refresh"] ?? "0") == "1"
+            let payload = await AnalyticsEngine.shared.buildAnalyticsPayload(days: days, forceRefresh: forceRefresh)
+            return .json(payload)
+        }
+
+        // GET /api/analytics/export?days=30&format=csv|json — Export persisted MacBook analytics
+        if req.method == "GET" && req.path == "/api/analytics/export" {
+            let days = Int(req.query["days"] ?? "30") ?? 30
+            let format = (req.query["format"] ?? "json").lowercased()
+            if format == "csv" {
+                let csv = await AnalyticsEngine.shared.exportDailyCSV(days: days)
+                return HTTPResponse(
+                    statusCode: 200,
+                    statusText: "OK",
+                    body: Data(csv.utf8),
+                    contentType: "text/csv; charset=utf-8"
+                )
+            } else {
+                let payload = await AnalyticsEngine.shared.buildAnalyticsPayload(days: days, forceRefresh: true)
+                return .json(payload)
+            }
+        }
+
+        // POST /api/model/select — Switch the active model in Antigravity composer
+        if req.method == "POST" && req.path == "/api/model/select" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let model = obj["model"] as? String,
+                  !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .json(["ok": false, "error": "Expected JSON {model}"], statusCode: 400, statusText: "Bad Request")
+            }
+            let res = await monitor.selectModel(model)
+            if res.ok {
+                return .json([
+                    "ok": true,
+                    "currentModel": res.currentModel ?? model
+                ])
+            } else {
+                return .json([
+                    "ok": false,
+                    "currentModel": res.currentModel ?? "",
+                    "error": res.error ?? "Failed to switch model"
+                ], statusCode: 500, statusText: "Internal Server Error")
+            }
+        }
+
+        // GET / POST /api/voice/summon — Trigger Siri-style on-demand voice listener (0% idle mic)
+        if (req.method == "GET" || req.method == "POST") && req.path == "/api/voice/summon" {
+            VoiceWakeManager.shared.summonManually(fromExternalTrigger: true)
+            return .json(["ok": true, "message": "Summoned voice assistant"])
+        }
+
+        // POST /api/voice/new-chat — Create a new Antigravity chat from Siri / Shortcut text with voice project routing
+        if req.method == "POST" && req.path == "/api/voice/new-chat" {
+            let text: String
+            if let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+               let t = obj["text"] as? String {
+                text = t
+            } else {
+                text = String(data: req.body, encoding: .utf8) ?? ""
+            }
+            let res = await VoiceWakeManager.shared.dispatchExternalVoiceText(text)
+            if res.ok {
+                return .json([
+                    "ok": true,
+                    "project": res.projectName,
+                    "text": res.prompt
+                ])
+            } else {
+                return .json([
+                    "ok": false,
+                    "error": res.error ?? "Failed to dispatch voice chat"
+                ], statusCode: 422, statusText: "Unprocessable Entity")
+            }
+        }
+
+        // POST /api/chat/new — Create a new conversation inside a specific project
+        if req.method == "POST" && req.path == "/api/chat/new" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let text = obj["text"] as? String else {
+                return .json(["ok": false, "error": "Invalid JSON body, expected {text, projectId}"], statusCode: 400, statusText: "Bad Request")
+            }
+            let projectId = obj["projectId"] as? String ?? ""
+            let model = obj["model"] as? String
+            let res = await monitor.createChatInProject(projectId: projectId, text: text, model: model)
+            if res.ok {
+                return .json([
+                    "ok": true,
+                    "chatId": res.chatId ?? "",
+                    "text": text
+                ])
+            } else {
+                return .json(["ok": false, "error": res.error ?? "Failed to create chat"], statusCode: 500, statusText: "Internal Server Error")
+            }
+        }
+
+        // POST /api/chat/new/voice — Transcribe .m4a voice from Apple Watch and start a new chat in a project
+        if req.method == "POST" && req.path == "/api/chat/new/voice" {
+            guard !req.body.isEmpty else {
+                return .json(["ok": false, "error": "Empty audio file"], statusCode: 400, statusText: "Bad Request")
+            }
+            let projectId = req.query["projectId"] ?? ""
+            let lang = req.query["lang"] ?? "en-US"
+
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("agy_new_voice_\(UUID().uuidString).m4a")
+            do {
+                try req.body.write(to: tempURL)
+            } catch {
+                return .json(["ok": false, "error": "Failed to save audio"], statusCode: 500, statusText: "Internal Server Error")
+            }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+
+            let transcription = await Self.transcribeAudioFile(url: tempURL, localeId: lang)
+            guard let text = transcription.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                return .json(["ok": false, "error": transcription.error ?? "Speech not recognized"], statusCode: 422, statusText: "Unprocessable Entity")
+            }
+
+            let res = await monitor.createChatInProject(projectId: projectId, text: text)
+            if res.ok {
+                return .json([
+                    "ok": true,
+                    "chatId": res.chatId ?? "",
+                    "text": text
+                ])
+            } else {
+                return .json([
+                    "ok": false,
+                    "text": text,
+                    "error": res.error ?? "Failed to create chat in Antigravity"
+                ], statusCode: 500, statusText: "Internal Server Error")
+            }
+        }
+
+        // POST /api/chat/new/upload — Upload a file/image from iPhone and attach it into a brand-new Antigravity chat
+        if req.method == "POST" && req.path == "/api/chat/new/upload" {
+            guard !req.body.isEmpty else {
+                return .json(["ok": false, "error": "Empty file"], statusCode: 400, statusText: "Bad Request")
+            }
+            let rawName = (req.query["filename"] ?? "attachment.bin")
+                .removingPercentEncoding ?? "attachment.bin"
+            let safeName = (rawName as NSString).lastPathComponent
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "..", with: "_")
+            let finalName = safeName.isEmpty ? "attachment.bin" : safeName
+            let projectId = req.query["projectId"] ?? ""
+            let caption = (req.query["caption"] ?? "").removingPercentEncoding ?? ""
+            let autoSend = (req.query["autoSend"] ?? "1") != "0"
+            let resetNewChat = (req.query["reset"] ?? "1") != "0"
+            let model = (req.query["model"] ?? "").removingPercentEncoding
+
+            let uploadsDir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Caches/AntigravityHUD/uploads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: uploadsDir, withIntermediateDirectories: true)
+
+            let destURL = uploadsDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))_\(finalName)")
+            do {
+                try req.body.write(to: destURL)
+            } catch {
+                return .json(["ok": false, "error": "Failed to save file on Mac"], statusCode: 500, statusText: "Internal Server Error")
+            }
+
+            let res = await monitor.attachFileToNewChat(
+                projectId: projectId,
+                filePath: destURL.path,
+                caption: caption,
+                autoSend: autoSend,
+                resetNewChat: resetNewChat,
+                model: model
+            )
+            if res.ok {
+                return .json(["ok": true, "chatId": res.chatId ?? "", "filename": finalName])
+            } else {
+                return .json(["ok": false, "error": res.error ?? "Failed to attach file"], statusCode: 500, statusText: "Internal Server Error")
+            }
+        }
+
+        // POST /api/chats/read-all — Mark all completed conversations as read in HUD and Antigravity desktop
+        if req.method == "POST" && req.path == "/api/chats/read-all" {
+            let didChange = monitor.clearAllCompleted()
+            if !didChange {
+                broadcastStatusUpdate()
+            }
+            return .json([
+                "ok": true,
+                "activeCount": monitor.activeCount,
+                "waitingCount": monitor.waitingCount,
+                "completedCount": monitor.completedCount
+            ])
+        }
+
+        // Routes under /api/chat/{id}/...
+        let segments = req.path.split(separator: "/").map(String.init)
+        if segments.count == 4 && segments[0] == "api" && segments[1] == "chat" {
+            let chatId = segments[2]
+            let action = segments[3]
+
+            // GET /api/chat/{id}/messages
+            if req.method == "GET" && action == "messages" {
+                if req.query["prefetch"] != "1" {
+                    monitor.markCompletedAsSeen(chatId)
+                    monitor.syncConversationReadStateToAntigravity(chatId)
+                }
+                let appDataDir = monitor.items.first(where: { $0.id == chatId })?.appDataDir
+                let limit = Int(req.query["limit"] ?? "10") ?? 10
+                let stream = monitor.readChatStreamState(conversationId: chatId, appDataDir: appDataDir, limit: max(1, min(limit, 24)))
+                var payload: [String: Any] = [
+                    "ok": true,
+                    "chatId": chatId,
+                    "messages": stream.messages,
+                    "liveThinking": stream.liveThinking,
+                    "liveTools": stream.liveTools,
+                    "queuedMessages": stream.queuedMessages,
+                    "pendingQuestions": stream.pendingQuestions
+                ]
+                if let agentError = stream.agentError {
+                    payload["agentError"] = agentError
+                }
+                return .json(payload, enableETag: true)
+            }
+
+            // POST /api/chat/{id}/read — Mark conversation as read in HUD and Antigravity desktop
+            if req.method == "POST" && action == "read" {
+                let didChange = monitor.markCompletedAsSeen(chatId)
+                monitor.syncConversationReadStateToAntigravity(chatId, force: true)
+                if !didChange {
+                    broadcastStatusUpdate()
+                }
+                return .json([
+                    "ok": true,
+                    "chatId": chatId,
+                    "activeCount": monitor.activeCount,
+                    "waitingCount": monitor.waitingCount,
+                    "completedCount": monitor.completedCount
+                ])
+            }
+
+            // GET /api/chat/{id}/media?path=...&maxWidth=900
+            if req.method == "GET" && action == "media" {
+                guard let rawPath = req.query["path"]?.removingPercentEncoding, !rawPath.isEmpty else {
+                    return .json(["ok": false, "error": "Missing path parameter"], statusCode: 400, statusText: "Bad Request")
+                }
+                guard let resolved = monitor.resolveAllowedMediaFile(conversationId: chatId, requestedPath: rawPath) else {
+                    return .json(["ok": false, "error": "Media file not found or forbidden"], statusCode: 404, statusText: "Not Found")
+                }
+
+                let maxWidth = Int(req.query["maxWidth"] ?? "0") ?? 0
+                if maxWidth > 0,
+                   resolved.mimeType.hasPrefix("image/"),
+                   resolved.mimeType != "image/gif",
+                   resolved.mimeType != "image/svg+xml",
+                   let thumbData = Self.makeJPEGThumbnail(from: resolved.url, maxPixelSize: max(120, min(maxWidth, 2400))) {
+                    return HTTPResponse(
+                        statusCode: 200,
+                        statusText: "OK",
+                        body: thumbData,
+                        contentType: "image/jpeg",
+                        etag: Self.computeETag(for: thumbData),
+                        cacheControl: "private, max-age=3600"
+                    )
+                }
+
+                guard let fileData = try? Data(contentsOf: resolved.url) else {
+                    return .json(["ok": false, "error": "Failed to read media file"], statusCode: 500, statusText: "Internal Server Error")
+                }
+                return HTTPResponse(
+                    statusCode: 200,
+                    statusText: "OK",
+                    body: fileData,
+                    contentType: resolved.mimeType,
+                    etag: Self.computeETag(for: fileData),
+                    cacheControl: "private, max-age=3600"
+                )
+            }
+
+            // POST /api/chat/{id}/answer — Submit answer(s) to an active ask_question / ask_permission prompt
+            if req.method == "POST" && action == "answer" {
+                guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] else {
+                    return .json(["ok": false, "error": "Invalid JSON body"], statusCode: 400, statusText: "Bad Request")
+                }
+                let projectId = obj["projectId"] as? String ?? ""
+                let answerAction = obj["action"] as? String ?? "submit"
+                var items: [AntigravityMonitor.QuestionAnswerItem] = []
+
+                if let rawAnswers = obj["answers"] as? [[String: Any]] {
+                    for raw in rawAnswers {
+                        let indices = raw["optionIndices"] as? [Int] ?? []
+                        let writeIn = raw["writeIn"] as? String ?? ""
+                        let skip = raw["skip"] as? Bool ?? false
+                        items.append(.init(optionIndices: indices, writeIn: writeIn, skip: skip))
+                    }
+                } else if let idx = obj["optionIndex"] as? Int {
+                    items.append(.init(optionIndices: [idx], writeIn: "", skip: false))
+                } else if let writeIn = obj["writeIn"] as? String, !writeIn.isEmpty {
+                    items.append(.init(optionIndices: [], writeIn: writeIn, skip: false))
+                }
+
+                let res = await monitor.answerPendingQuestion(
+                    conversationId: chatId,
+                    projectId: projectId,
+                    answers: items,
+                    action: answerAction
+                )
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to send answer"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/send
+            if req.method == "POST" && action == "send" {
+                guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                      let text = obj["text"] as? String else {
+                    return .json(["ok": false, "error": "Invalid JSON body, expected {text}"], statusCode: 400, statusText: "Bad Request")
+                }
+                let projectId = obj["projectId"] as? String ?? ""
+                let model = obj["model"] as? String
+                let forceSend = (obj["forceSend"] as? Bool) ?? ((obj["forceSend"] as? Int).map { $0 != 0 })
+                let res = await monitor.sendMessageToConversation(
+                    conversationId: chatId,
+                    projectId: projectId,
+                    text: text,
+                    model: model,
+                    forceSend: forceSend
+                )
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to send message"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/voice — Transcribe recorded .m4a audio from Apple Watch and send into chat
+            if req.method == "POST" && action == "voice" {
+                guard !req.body.isEmpty else {
+                    return .json(["ok": false, "error": "Empty audio file"], statusCode: 400, statusText: "Bad Request")
+                }
+                let projectId = req.query["projectId"] ?? ""
+                let lang = req.query["lang"] ?? "en-US"
+                let transcribeOnly = (req.query["transcribeOnly"] ?? "0") == "1"
+                let forceSend = (req.query["forceSend"] ?? "0") == "1"
+                let commandPrefix = (req.query["command"] ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+
+                let tempURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("agy_voice_\(UUID().uuidString).m4a")
+                do {
+                    try req.body.write(to: tempURL)
+                } catch {
+                    return .json(["ok": false, "error": "Failed to save audio"], statusCode: 500, statusText: "Internal Server Error")
+                }
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+
+                let transcription = await Self.transcribeAudioFile(url: tempURL, localeId: lang)
+                guard let text = transcription.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                    return .json(["ok": false, "error": transcription.error ?? "Speech not recognized"], statusCode: 422, statusText: "Unprocessable Entity")
+                }
+
+                if transcribeOnly {
+                    return .json(["ok": true, "chatId": chatId, "text": text, "transcribedOnly": true])
+                }
+
+                let isWaiting = monitor.items.first(where: { $0.id == chatId })?.phase == .waitingForUser
+                if isWaiting {
+                    let ansRes = await monitor.answerPendingQuestion(
+                        conversationId: chatId,
+                        projectId: projectId,
+                        answers: [.init(optionIndices: [], writeIn: text, skip: false)],
+                        action: "submit"
+                    )
+                    if ansRes.ok {
+                        return .json(["ok": true, "chatId": chatId, "text": text])
+                    }
+                }
+
+                let finalPrompt = commandPrefix.isEmpty ? text : "/\(commandPrefix) \(text)"
+                let res = await monitor.sendMessageToConversation(
+                    conversationId: chatId,
+                    projectId: projectId,
+                    text: finalPrompt,
+                    forceSend: forceSend ? true : nil
+                )
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId, "text": finalPrompt])
+                } else {
+                    return .json(["ok": false, "text": finalPrompt, "error": res.error ?? "Failed to send to Antigravity"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/upload — Upload a file/image from iPhone and attach it into Antigravity chat
+            if req.method == "POST" && action == "upload" {
+                guard !req.body.isEmpty else {
+                    return .json(["ok": false, "error": "Empty file"], statusCode: 400, statusText: "Bad Request")
+                }
+                let rawName = (req.query["filename"] ?? "attachment.bin")
+                    .removingPercentEncoding ?? "attachment.bin"
+                let safeName = (rawName as NSString).lastPathComponent
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "..", with: "_")
+                let finalName = safeName.isEmpty ? "attachment.bin" : safeName
+                let projectId = req.query["projectId"] ?? ""
+                let caption = (req.query["caption"] ?? "").removingPercentEncoding ?? ""
+                let autoSend = (req.query["autoSend"] ?? "1") != "0"
+                let forceSend = (req.query["forceSend"] ?? "0") == "1"
+                let model = (req.query["model"] ?? "").removingPercentEncoding
+
+                let uploadsDir = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Caches/AntigravityHUD/uploads", isDirectory: true)
+                try? FileManager.default.createDirectory(at: uploadsDir, withIntermediateDirectories: true)
+
+                let destURL = uploadsDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))_\(finalName)")
+                do {
+                    try req.body.write(to: destURL)
+                } catch {
+                    return .json(["ok": false, "error": "Failed to save file on Mac"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
+                let res = await monitor.attachFileToConversation(
+                    conversationId: chatId,
+                    projectId: projectId,
+                    filePath: destURL.path,
+                    caption: caption,
+                    autoSend: autoSend,
+                    model: model,
+                    forceSend: forceSend ? true : nil
+                )
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId, "filename": finalName])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to attach file"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/pin — Set or toggle pin on conversation in Antigravity Desktop
+            if req.method == "POST" && action == "pin" {
+                let requestedPinned = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["pinned"] as? Bool
+                let res = await monitor.setChatPinned(conversationId: chatId, pinned: requestedPinned)
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId, "pinned": res.pinned])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to pin chat"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/unpin — Unpin conversation in Antigravity Desktop
+            if req.method == "POST" && action == "unpin" {
+                let res = await monitor.setChatPinned(conversationId: chatId, pinned: false)
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId, "pinned": false])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to unpin chat"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/color — Set or clear color tag on conversation
+            if req.method == "POST" && action == "color" {
+                let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+                let requestedColor = obj["color"] as? String
+                let rawTs = (obj["ts"] as? NSNumber)?.doubleValue
+                let applied = monitor.setChatColor(
+                    conversationId: chatId,
+                    color: requestedColor,
+                    updatedAtMs: rawTs
+                )
+                return .json([
+                    "ok": true,
+                    "chatId": chatId,
+                    "color": applied ?? ""
+                ])
+            }
+
+            // POST /api/chat/{id}/archive — Archive conversation in Antigravity
+            if req.method == "POST" && action == "archive" {
+                let res = await monitor.performChatAction(conversationId: chatId, action: "archive")
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to archive chat"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/unarchive — Restore archived conversation in Antigravity
+            if req.method == "POST" && action == "unarchive" {
+                let res = await monitor.performChatAction(conversationId: chatId, action: "unarchive")
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to unarchive chat"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/delete — Permanently delete conversation in Antigravity
+            if req.method == "POST" && action == "delete" {
+                let res = await monitor.performChatAction(conversationId: chatId, action: "delete")
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to delete chat"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/stop — Stop active generation in Antigravity conversation
+            if req.method == "POST" && action == "stop" {
+                let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
+                let res = await monitor.stopConversation(conversationId: chatId, projectId: projectId)
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to stop generation"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/retry — Resume an Antigravity conversation that terminated due to an error
+            if req.method == "POST" && action == "retry" {
+                let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
+                let res = await monitor.retryConversation(conversationId: chatId, projectId: projectId)
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to retry conversation"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/cancel-queued — Remove a queued message from Antigravity's queue so client can return it to input
+            if req.method == "POST" && action == "cancel-queued" {
+                let json = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+                let projectId = json["projectId"] as? String ?? ""
+                let text = json["text"] as? String ?? ""
+                let res = await monitor.cancelQueuedMessage(conversationId: chatId, projectId: projectId, text: text)
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to remove queued message"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // POST /api/chat/{id}/send-queued — Force-send a queued message immediately (Send Now / NEXT_INVOCATION)
+            if req.method == "POST" && action == "send-queued" {
+                let json = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+                let projectId = json["projectId"] as? String ?? ""
+                let text = json["text"] as? String ?? ""
+                let res = await monitor.sendQueuedMessageNow(conversationId: chatId, projectId: projectId, text: text)
+                if res.ok {
+                    return .json(["ok": true, "chatId": chatId])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to force-send queued message"], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
+
+            // GET /api/chat/{id}/artifacts — List markdown/text artifacts generated in this chat
+            if req.method == "GET" && action == "artifacts" {
+                let artifacts = monitor.listArtifacts(conversationId: chatId)
+                return .json([
+                    "ok": true,
+                    "chatId": chatId,
+                    "artifacts": artifacts
+                ])
+            }
+
+            // GET /api/chat/{id}/artifact?name=... — Read a specific artifact file
+            if req.method == "GET" && action == "artifact" {
+                guard let name = req.query["name"]?.removingPercentEncoding, !name.isEmpty else {
+                    return .json(["ok": false, "error": "Missing name parameter"], statusCode: 400, statusText: "Bad Request")
+                }
+                guard let content = monitor.readArtifact(conversationId: chatId, name: name) else {
+                    return .json(["ok": false, "error": "Artifact not found"], statusCode: 404, statusText: "Not Found")
+                }
+                return .json([
+                    "ok": true,
+                    "chatId": chatId,
+                    "name": name,
+                    "content": content
+                ])
+            }
+
+            // GET /api/chat/{id}/diff?projectId=... — Git status & unified diff for the chat's workspace
+            if req.method == "GET" && action == "diff" {
+                let projectId = req.query["projectId"]?.removingPercentEncoding ?? ""
+                let diffPayload = await monitor.fetchGitDiff(conversationId: chatId, projectId: projectId)
+                return .json(diffPayload)
+            }
+
+            // POST /api/chat/{id}/open
+            if req.method == "POST" && action == "open" {
+                if let chat = monitor.items.first(where: { $0.id == chatId }) {
+                    monitor.activateConversation(chat)
+                } else {
+                    let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
+                    let stub = ChatActivity(
+                        id: chatId,
+                        title: "",
+                        projectName: "",
+                        projectId: projectId,
+                        workspacePath: nil,
+                        stepCount: 0,
+                        activeSubagents: 0,
+                        currentAction: "",
+                        actionIcon: "",
+                        phase: .running,
+                        startedAt: nil,
+                        lastModifiedAt: Date(),
+                        appDataDir: ""
+                    )
+                    monitor.activateConversation(stub)
+                }
+                return .json(["ok": true, "chatId": chatId])
+            }
+        }
+
+        return .json(["ok": false, "error": "Not found"], statusCode: 404, statusText: "Not Found")
+    }
+
+    @MainActor
+    private func serializeChat(_ chat: ChatActivity, isRecentIdle: Bool, iso: ISO8601DateFormatter, pinnedIds: Set<String> = []) -> [String: Any] {
+        let phaseStr: String
+        if isRecentIdle {
+            phaseStr = "idle"
+        } else {
+            switch chat.phase {
+            case .running:        phaseStr = "running"
+            case .waitingForUser: phaseStr = "waitingForUser"
+            case .backgroundTask: phaseStr = "backgroundTask"
+            case .completed:      phaseStr = "completed"
+            }
+        }
+
+        let resolvedColor = chat.colorTag ?? AntigravityMonitor.shared.colorTag(for: chat.id) ?? ""
+
+        return [
+            "id": chat.id,
+            "title": chat.title,
+            "projectName": chat.projectName,
+            "projectId": chat.projectId,
+            "stepCount": chat.stepCount,
+            "activeSubagents": chat.activeSubagents,
+            "currentAction": chat.currentAction,
+            "actionIcon": chat.actionIcon,
+            "phase": phaseStr,
+            "startedAt": chat.startedAt.map { iso.string(from: $0) } ?? "",
+            "lastModifiedAt": iso.string(from: chat.lastModifiedAt),
+            "pendingQuestionText": chat.pendingQuestionText ?? "",
+            "errorText": chat.errorText ?? "",
+            "isPinned": chat.isPinned || pinnedIds.contains(chat.id),
+            "colorTag": resolvedColor
+        ]
+    }
+
+    // MARK: - Image Thumbnail Helper
+
+    private static func makeJPEGThumbnail(from url: URL, maxPixelSize: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutableData, "public.jpeg" as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return mutableData as Data
+    }
+
+    // MARK: - Voice Transcription (Local Whisper CLI with Apple Speech fallback)
+
+    private static func transcribeWithWhisperCLI(url: URL, localeId: String) async -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/whisper",
+            "/opt/homebrew/bin/whisper-cli",
+            "/usr/local/bin/whisper-cli",
+            "/opt/homebrew/bin/whisper",
+            "/usr/local/bin/whisper"
+        ]
+        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return nil
+        }
+
+        let outDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy_whisper_\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            defer { try? FileManager.default.removeItem(at: outDir) }
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            var env = ProcessInfo.processInfo.environment
+            let extraPath = "/opt/homebrew/bin:/usr/local/bin:\(home)/.local/bin"
+            env["PATH"] = extraPath + ":" + (env["PATH"] ?? "/usr/bin:/bin")
+            proc.environment = env
+
+            let prefix2 = String(localeId.prefix(2)).lowercased()
+            let langCode = prefix2.allSatisfy({ $0.isLetter }) && prefix2.count == 2 ? prefix2 : "en"
+            if bin.hasSuffix("whisper-cli") {
+                // whisper.cpp CLI requires a model file; skip if no standard model is present
+                let modelCandidates = [
+                    "\(home)/.cache/whisper/ggml-base.bin",
+                    "\(home)/.cache/whisper/ggml-small.bin",
+                    "/opt/homebrew/share/whisper-cpp/ggml-base.bin"
+                ]
+                guard let modelPath = modelCandidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+                    return nil
+                }
+                proc.arguments = ["-m", modelPath, "-l", langCode, "-nt", "-f", url.path]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = Pipe()
+                do {
+                    try proc.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0 else { return nil }
+                    let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (text?.isEmpty == false) ? text : nil
+                } catch {
+                    return nil
+                }
+            } else {
+                // OpenAI whisper Python CLI (e.g. ~/.local/bin/whisper)
+                proc.arguments = [
+                    url.path,
+                    "--model", "base",
+                    "--language", langCode,
+                    "--output_format", "txt",
+                    "--output_dir", outDir.path,
+                    "--fp16", "False"
+                ]
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0 else { return nil }
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    let txtURL = outDir.appendingPathComponent("\(stem).txt")
+                    let text = try? String(contentsOf: txtURL, encoding: .utf8)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (text?.isEmpty == false) ? text : nil
+                } catch {
+                    return nil
+                }
+            }
+        }.value
+    }
+
+    private static func transcribeAudioFile(url: URL, localeId: String) async -> (text: String?, error: String?) {
+        let preferWhisper = await MainActor.run { HUDSettings.shared.useWhisperTranscription }
+        if preferWhisper, let whisperText = await transcribeWithWhisperCLI(url: url, localeId: localeId) {
+            return (whisperText, nil)
+        }
+
+        let authStatus = await requestSpeechAuthorizationIfNeeded()
+        guard authStatus == .authorized else {
+            return (nil, "Allow Speech Recognition for Antigravity HUD in System Settings")
+        }
+
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+            ?? SFSpeechRecognizer()
+
+        guard let recognizer, recognizer.isAvailable else {
+            return (nil, "Speech Recognition is temporarily unavailable on Mac")
+        }
+
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.shouldReportPartialResults = false
+        request.taskHint = .dictation
+        request.addsPunctuation = true
+
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            var task: SFSpeechRecognitionTask?
+            task = recognizer.recognitionTask(with: request) { result, error in
+                if resumed { return }
+                if let result, result.isFinal {
+                    resumed = true
+                    task?.cancel()
+                    continuation.resume(returning: (result.bestTranscription.formattedString, nil))
+                } else if let error {
+                    resumed = true
+                    task?.cancel()
+                    continuation.resume(returning: (nil, error.localizedDescription))
+                }
+            }
+        }
+    }
+
+    private static func requestSpeechAuthorizationIfNeeded() async -> SFSpeechRecognizerAuthorizationStatus {
+        let current = SFSpeechRecognizer.authorizationStatus()
+        if current != .notDetermined {
+            return current
+        }
+        return await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    private static let mobileWebDashboardHTML: String = """
+    <!doctype html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Antigravity">
+    <title>Antigravity Remote</title>
+    <style>
+      :root{--bg:#0b0c10;--card:#151821;--card2:#1c202c;--text:#f3f5f9;--muted:#8e96a8;--cyan:#38bdf8;--orange:#fb923c;--green:#4ade80;--purple:#c084fc;--border:rgba(255,255,255,.08)}
+      *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+      body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;padding:env(safe-area-inset-top) 14px calc(env(safe-area-inset-bottom) + 20px)}
+      header{display:flex;align-items:center;justify-content:space-between;padding:14px 2px 10px;position:sticky;top:0;background:rgba(11,12,16,.88);backdrop-filter:blur(16px);z-index:5}
+      h1{margin:0;font-size:20px;font-weight:700;letter-spacing:-.3px}
+      .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:var(--card);padding:5px 10px;border-radius:999px;border:1px solid var(--border)}
+      .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+      .dot.off{background:#ef4444}
+      .sec{margin:14px 0 8px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}
+      .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:12px 14px;margin-bottom:10px;cursor:pointer;transition:transform .12s,background .12s}
+      .card:active{transform:scale(.985);background:var(--card2)}
+      .meta{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;margin-bottom:4px}
+      .title{font-size:15px;font-weight:600;line-height:1.3;margin-bottom:4px}
+      .act{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .badge{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(56,189,248,.16);color:var(--cyan)}
+      .c-running{color:var(--cyan)} .c-waitingForUser{color:var(--orange)} .c-completed{color:var(--green)} .c-backgroundTask{color:var(--purple)} .c-idle{color:var(--muted)}
+      .pulse{width:8px;height:8px;border-radius:50%;display:inline-block}
+      .p-running{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+      .p-waitingForUser{background:var(--orange);box-shadow:0 0 8px var(--orange)}
+      .p-completed{background:var(--green)}
+      .p-backgroundTask{background:var(--purple)}
+      .p-idle{background:#525866}
+      #detail{position:fixed;inset:0;background:var(--bg);z-index:20;display:none;flex-direction:column;padding-top:env(safe-area-inset-top)}
+      #detail.open{display:flex}
+      .d-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border)}
+      .back{background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:7px 12px;font-size:14px;font-weight:600}
+      .d-info{flex:1;min-width:0}
+      .d-title{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .d-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .msgs{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+      .msg-wrap{display:flex;flex-direction:column;max-width:92%}
+      .msg-wrap.user{align-self:flex-end;align-items:flex-end}
+      .msg-wrap.assistant{align-self:flex-start;align-items:flex-start}
+      .msg{padding:10px 12px;border-radius:14px;font-size:14px;line-height:1.4;white-space:pre-wrap;word-break:break-word;max-width:100%}
+      .msg.user{background:rgba(56,189,248,.2);border:1px solid rgba(56,189,248,.3)}
+      .msg.assistant{background:var(--card);border:1px solid var(--border)}
+      .msg-copy{margin-top:3px;background:transparent;border:none;color:var(--muted);font-size:11px;padding:2px 6px;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+      .msg-copy:active{color:var(--text)}
+      .quick{display:flex;gap:6px;overflow-x:auto;padding:8px 14px 4px}
+      .qbtn{flex:0 0 auto;background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:999px;padding:6px 12px;font-size:13px}
+      .composer{display:flex;gap:8px;padding:8px 14px calc(env(safe-area-inset-bottom) + 10px);border-top:1px solid var(--border);background:var(--bg)}
+      .composer input{flex:1;background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:14px;padding:11px 14px;font-size:16px;outline:none}
+      .send{background:var(--cyan);color:#04121d;border:none;border-radius:14px;padding:0 16px;font-size:15px;font-weight:700;cursor:pointer}
+      .send-now{background:var(--orange);color:#1a0a00;border:none;border-radius:14px;padding:0 12px;font-size:13px;font-weight:700;cursor:pointer;display:none;white-space:nowrap}
+      .q-card{align-self:flex-end;max-width:92%;background:rgba(251,146,60,.14);border:1px dashed rgba(251,146,60,.5);border-radius:13px;padding:8px 11px;display:flex;flex-direction:column;gap:5px}
+      .q-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+      .q-lbl{font-size:11px;font-weight:700;color:var(--orange)}
+      .q-act{background:var(--orange);color:#1a0a00;border:none;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer}
+      .toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;display:none;z-index:30}
+      .c-dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:0 0 auto;border:1px solid rgba(255,255,255,.25)}
+      .color-bar{display:none;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--card);overflow-x:auto}
+      .color-bar.open{display:flex}
+      .c-swatch{width:24px;height:24px;border-radius:50%;border:2px solid transparent;cursor:pointer;flex:0 0 auto;padding:0;transition:transform .1s}
+      .c-swatch.active{border-color:#fff;transform:scale(1.12)}
+      .c-clear{background:var(--card2);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;flex:0 0 auto}
+    </style>
+    </head>
+    <body>
+    <header>
+      <h1>Antigravity</h1>
+      <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
+    </header>
+    <div id="list"></div>
+
+    <div id="detail">
+      <div class="d-head">
+        <button class="back" onclick="closeDetail()">‹ Back</button>
+        <div class="d-info">
+          <div id="dTitle" class="d-title"></div>
+          <div id="dSub" class="d-sub"></div>
+        </div>
+        <button id="dColorBtn" class="back" onclick="toggleColorBar()" aria-label="Color tag">●</button>
+        <button id="dPinBtn" class="back" onclick="togglePinCurrent()">Pin</button>
+        <button class="back" onclick="openOnMac()">Mac</button>
+      </div>
+      <div id="dColorBar" class="color-bar"></div>
+      <div id="msgs" class="msgs"></div>
+      <div class="quick">
+        <button class="qbtn" onclick="sendText('Yes, proceed')">Yes, proceed</button>
+        <button class="qbtn" onclick="sendText('Continue')">Continue</button>
+        <button class="qbtn" onclick="sendText('Check')">Check</button>
+        <button class="qbtn" onclick="sendText('Stop')">Stop</button>
+      </div>
+      <form class="composer" onsubmit="event.preventDefault();sendInput(false)">
+        <input id="inp" type="text" placeholder="Dictate or type a message..." autocomplete="off">
+        <button id="forceSendBtn" class="send-now" type="button" onclick="sendInput(true)">⚡ Now</button>
+        <button class="send" type="submit">↑</button>
+      </form>
+    </div>
+    <div id="toast" class="toast"></div>
+
+    <script>
+    let currentChat = null;
+    let lastData = null;
+    let lastMessages = [];
+    let lastQueued = [];
+    let localPorts = [];
+    let extraRecentChats = [];
+    let recentNextOffset = 0;
+    let recentReachedEnd = false;
+    let loadingMoreRecent = false;
+    let pinnedExpanded = localStorage.getItem('agy_pinned_expanded') !== '0';
+
+    const urlParams = new URLSearchParams(window.location.search);
+    if(urlParams.get('token')){
+      localStorage.setItem('agy_token', urlParams.get('token'));
+      try{ history.replaceState({}, '', window.location.pathname); }catch(e){}
+    }
+    function authHeaders(extra){
+      const t = localStorage.getItem('agy_token') || '';
+      return Object.assign(t ? {'Authorization': 'Bearer ' + t} : {}, extra || {});
+    }
+
+    function esc(s){return (s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+    function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',2200)}
+
+    function mergedRecentChats(d){
+      const fresh = (d && d.recentChats) || [];
+      const activeIds = new Set(((d && d.chats) || []).map(c => c.id));
+      const seen = new Set(fresh.map(c => c.id));
+      const colors = (d && d.chatColors) || {};
+      const tail = extraRecentChats.filter(c => c && !seen.has(c.id) && !activeIds.has(c.id)).map(c => {
+        if(colors[c.id] !== undefined) c.colorTag = colors[c.id];
+        return c;
+      });
+      return fresh.concat(tail);
+    }
+
+    function allKnownChats(d){
+      if(!d) return extraRecentChats.slice();
+      return [...(d.chats||[]), ...(d.pinnedChats||[]), ...mergedRecentChats(d)];
+    }
+
+    function togglePinnedSection(){
+      pinnedExpanded = !pinnedExpanded;
+      localStorage.setItem('agy_pinned_expanded', pinnedExpanded ? '1' : '0');
+      if(lastData) renderList(lastData);
+    }
+
+    const CHAT_COLORS = [
+      {id:'red', label:'Red', hex:'#EF4444'},
+      {id:'orange', label:'Orange', hex:'#F97316'},
+      {id:'yellow', label:'Yellow', hex:'#EAB308'},
+      {id:'green', label:'Green', hex:'#22C55E'},
+      {id:'blue', label:'Blue', hex:'#3B82F6'},
+      {id:'purple', label:'Purple', hex:'#A855F7'},
+      {id:'pink', label:'Pink', hex:'#EC4899'}
+    ];
+    function colorHex(id){ const f = CHAT_COLORS.find(x=>x.id===id); return f ? f.hex : ''; }
+
+    function updateDetailColorButton(){
+      const btn = document.getElementById('dColorBtn');
+      const bar = document.getElementById('dColorBar');
+      if(!btn || !currentChat) return;
+      const hex = colorHex(currentChat.colorTag);
+      btn.innerHTML = hex
+        ? `<span class="c-dot" style="background:${hex};border-color:rgba(255,255,255,.45)"></span>`
+        : `<span class="c-dot" style="background:transparent;border:1.5px solid var(--muted)"></span>`;
+      if(bar){
+        bar.innerHTML = CHAT_COLORS.map(c =>
+          `<button type="button" class="c-swatch${currentChat.colorTag===c.id?' active':''}" style="background:${c.hex}" title="${c.label}" onclick="setCurrentColor('${c.id}')"></button>`
+        ).join('') + `<button type="button" class="c-clear" onclick="setCurrentColor('')">Clear</button>`;
+      }
+    }
+
+    function toggleColorBar(){
+      const bar = document.getElementById('dColorBar');
+      if(!bar) return;
+      updateDetailColorButton();
+      bar.classList.toggle('open');
+    }
+
+    async function setCurrentColor(colorId){
+      if(!currentChat) return;
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/color`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({color: colorId || ''})
+        });
+        const d = await r.json();
+        if(d.ok){
+          currentChat.colorTag = d.color || '';
+          updateDetailColorButton();
+          const bar = document.getElementById('dColorBar');
+          if(bar) bar.classList.remove('open');
+          toast(currentChat.colorTag ? 'Color updated' : 'Color cleared');
+          poll();
+        } else {
+          toast('Error: ' + (d.error||'failed'));
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    function updateDetailPinButton(){
+      const btn = document.getElementById('dPinBtn');
+      if(!btn || !currentChat) return;
+      btn.textContent = currentChat.isPinned ? 'Unpin' : 'Pin';
+      btn.style.color = currentChat.isPinned ? 'var(--orange)' : 'var(--text)';
+    }
+
+    async function togglePinCurrent(){
+      if(!currentChat) return;
+      const targetPinned = !currentChat.isPinned;
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/pin`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({pinned: targetPinned})
+        });
+        const d = await r.json();
+        if(d.ok){
+          currentChat.isPinned = !!d.pinned;
+          updateDetailPinButton();
+          toast(currentChat.isPinned ? 'Pinned' : 'Unpinned');
+          poll();
+        } else {
+          toast('Error: ' + (d.error||'failed'));
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    async function pollPorts(){
+      try{
+        const r = await fetch('/api/local-ports', {headers: authHeaders()});
+        if(!r.ok) return;
+        const d = await r.json();
+        if(d.ok && Array.isArray(d.ports)){
+          localPorts = d.ports;
+          if(lastData) renderList(lastData);
+        }
+      }catch(e){}
+    }
+
+    async function openPortPreview(port){
+      toast('Opening localhost:' + port + '...');
+      try{
+        const r = await fetch('/api/dev-tunnel', {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({port})
+        });
+        const d = await r.json();
+        if(d.ok && d.url){
+          window.open(d.url, '_blank');
+          pollPorts();
+        } else {
+          toast('Error: ' + (d.error || 'Could not open tunnel'));
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    async function poll(){
+      try{
+        const r = await fetch('/api/status', {headers: authHeaders()});
+        if(r.status === 401){
+          document.getElementById('dot').className = 'dot off';
+          document.getElementById('host').textContent = 'QR / token required';
+          return;
+        }
+        const d = await r.json();
+        lastData = d;
+        document.getElementById('dot').className = 'dot';
+        document.getElementById('host').textContent = d.hostName || 'Mac';
+        renderList(d);
+        if(currentChat){
+          const updated = allKnownChats(d).find(c=>c.id===currentChat.id);
+          if(updated){
+            currentChat = updated;
+            document.getElementById('dSub').textContent = updated.projectName + ' · ' + updated.currentAction;
+            updateDetailPinButton();
+            updateDetailColorButton();
+            updateForceSendVisibility();
+          }
+          loadMessages(currentChat.id);
+        }
+      }catch(e){
+        document.getElementById('dot').className = 'dot off';
+        document.getElementById('host').textContent = 'Offline';
+      }
+    }
+
+    function cardHTML(c, hidePin){
+      const sub = c.activeSubagents > 0 ? `<span class="badge">+${c.activeSubagents}</span>` : '';
+      const pin = (!hidePin && c.isPinned) ? `<span class="badge" style="background:rgba(251,146,60,.18);color:var(--orange)">Pinned</span>` : '';
+      const cHex = colorHex(c.colorTag);
+      const cardStyle = cHex ? ` style="border-left:3px solid ${cHex};background:linear-gradient(90deg, ${cHex}18 0%, var(--card) 26%)"` : '';
+      const cDot = cHex ? `<span class="c-dot" style="background:${cHex}"></span>` : '';
+      return `<div class="card"${cardStyle} onclick='openDetail(${JSON.stringify(c.id)})'>
+        <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${sub} ${pin}</div>
+        <div class="title">${esc(c.title)}</div>
+        <div class="act">${esc(c.currentAction)}</div>
+      </div>`;
+    }
+
+    function renderList(d){
+      let html = '';
+      if(localPorts && localPorts.length){
+        html += `<div class="sec">Live Previews (${localPorts.length})</div>` + localPorts.map(p => {
+          const liveBadge = p.tunnelURL ? `<span class="badge" style="background:rgba(74,222,128,.18);color:var(--green)">HTTPS Live</span>` : `<span class="badge">Preview</span>`;
+          const proj = p.projectName ? ` · ${esc(p.projectName)}` : '';
+          return `<div class="card" onclick="openPortPreview(${Number(p.port)})">
+            <div class="meta c-running"><span class="pulse p-running"></span>:${Number(p.port)} · ${esc(p.displayName)} ${liveBadge}</div>
+            <div class="act">${esc(p.localURL)}${proj}</div>
+          </div>`;
+        }).join('');
+      }
+      if(d.pinnedChats && d.pinnedChats.length){
+        const arrow = pinnedExpanded ? '▾' : '▸';
+        html += `<div class="sec" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between" onclick="togglePinnedSection()"><span>${arrow} Pinned (${d.pinnedChats.length})</span></div>`;
+        if(pinnedExpanded){
+          html += d.pinnedChats.map(c => cardHTML(c, true)).join('');
+        }
+      }
+      if(d.chats && d.chats.length){
+        html += `<div class="sec">Active (${d.chats.length})</div>` + d.chats.map(c => cardHTML(c, false)).join('');
+      } else {
+        html += `<div class="sec">Active</div><div class="card"><div class="act">No active agents right now</div></div>`;
+      }
+      const recentAll = mergedRecentChats(d);
+      const recentTotal = Math.max(Number(d.recentChatsTotal || 0), recentAll.length);
+      const hasMoreRecent = !recentReachedEnd && (recentAll.length < recentTotal);
+      if(recentNextOffset === 0 && d.recentChats && d.recentChats.length){
+        recentNextOffset = d.recentChats.length;
+      }
+      if(recentAll.length){
+        html += `<div class="sec">Recent (${recentTotal})</div>` + recentAll.map(c => cardHTML(c, false)).join('');
+        if(hasMoreRecent){
+          html += `<div id="recentMoreSentinel" style="text-align:center;padding:14px 0;font-size:12px;color:var(--muted);cursor:pointer" onclick="loadMoreRecent()">${loadingMoreRecent ? 'Loading chats...' : 'Scroll or tap to load more chats'}</div>`;
+        } else if(recentAll.length > 20){
+          html += `<div style="text-align:center;padding:14px 0;font-size:12px;color:var(--muted)">All chats loaded (${recentAll.length})</div>`;
+        }
+      }
+      document.getElementById('list').innerHTML = html;
+      checkRecentScrollTrigger();
+    }
+
+    async function loadMoreRecent(){
+      if(loadingMoreRecent || recentReachedEnd || !lastData) return;
+      const baseCount = (lastData.recentChats || []).length;
+      const startOff = Math.max(0, (recentNextOffset || baseCount) - 4);
+      loadingMoreRecent = true;
+      const sEl = document.getElementById('recentMoreSentinel');
+      if(sEl) sEl.textContent = 'Loading chats...';
+      try{
+        const r = await fetch(`/api/recent-chats?offset=${startOff}&limit=54`, {headers: authHeaders()});
+        if(!r.ok){ loadingMoreRecent = false; return; }
+        const p = await r.json();
+        const items = Array.isArray(p.chats) ? p.chats : [];
+        const existing = new Set(mergedRecentChats(lastData).map(c => c.id));
+        for(const item of items){
+          if(item && item.id && !existing.has(item.id)){
+            extraRecentChats.push(item);
+            existing.add(item.id);
+          }
+        }
+        recentNextOffset = startOff + items.length;
+        if(!p.hasMore || items.length === 0){
+          recentReachedEnd = true;
+        }
+        if(typeof p.total === 'number' && lastData){
+          lastData.recentChatsTotal = Math.max(p.total, mergedRecentChats(lastData).length);
+        }
+      }catch(e){}
+      loadingMoreRecent = false;
+      if(lastData) renderList(lastData);
+    }
+
+    function checkRecentScrollTrigger(){
+      if(loadingMoreRecent || recentReachedEnd || !lastData || currentChat) return;
+      const recentAll = mergedRecentChats(lastData);
+      const recentTotal = Math.max(Number(lastData.recentChatsTotal || 0), recentAll.length);
+      if(recentAll.length >= recentTotal) return;
+      const dist = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+      if(dist < 520){
+        loadMoreRecent();
+      }
+    }
+    window.addEventListener('scroll', checkRecentScrollTrigger, {passive: true});
+
+    function openDetail(id){
+      if(!lastData) return;
+      const c = allKnownChats(lastData).find(x=>x.id===id);
+      if(!c) return;
+      if(c.phase === 'completed'){
+        c.phase = 'idle';
+        c.currentAction = 'Idle';
+        if(Array.isArray(lastData.chats)){
+          lastData.chats = lastData.chats.filter(x => !(x.id === id && x.phase === 'idle'));
+        }
+        if(Array.isArray(lastData.recentChats) && !lastData.recentChats.some(x => x.id === id)){
+          lastData.recentChats.unshift(c);
+        }
+        renderList(lastData);
+      }
+      fetch(`/api/chat/${encodeURIComponent(id)}/read`, {method:'POST', headers: authHeaders()}).catch(()=>{});
+      currentChat = c;
+      document.getElementById('dTitle').textContent = c.title;
+      document.getElementById('dSub').textContent = c.projectName + ' · ' + c.currentAction;
+      updateDetailPinButton();
+      updateDetailColorButton();
+      updateForceSendVisibility();
+      const bar = document.getElementById('dColorBar');
+      if(bar) bar.classList.remove('open');
+      document.getElementById('detail').classList.add('open');
+      loadMessages(id);
+    }
+
+    function closeDetail(){
+      currentChat = null;
+      document.getElementById('detail').classList.remove('open');
+    }
+
+    async function loadMessages(id){
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(id)}/messages?limit=10`, {headers: authHeaders()});
+        const d = await r.json();
+        const box = document.getElementById('msgs');
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        const tok = localStorage.getItem('agy_token') || '';
+        const mediaHTML = (arr) => (arr||[]).map(item => {
+          const isImg = (item.mimeType||'').startsWith('image/');
+          const src = item.url + '&maxWidth=900' + (tok ? '&token=' + encodeURIComponent(tok) : '');
+          if (isImg) {
+            return `<a href="${esc(item.url + (tok ? '&token=' + encodeURIComponent(tok) : ''))}" target="_blank"><img src="${esc(src)}" style="max-width:100%;max-height:240px;border-radius:10px;display:block;margin-bottom:6px;border:1px solid rgba(255,255,255,.12)" loading="lazy"/></a>`;
+          }
+          return `<div style="font-size:12px;opacity:.85;margin-bottom:4px">📎 ${esc(item.name||'file')}</div>`;
+        }).join('');
+        lastMessages = d.messages || [];
+        lastQueued = d.queuedMessages || [];
+        const msgsHtml = lastMessages.map((m, i)=>{
+          const isUser = m.role==='user';
+          const roleCls = isUser ? 'user' : 'assistant';
+          const hasText = !!(m.text && m.text.trim());
+          const copyBtn = (isUser && hasText) ? `<button class="msg-copy" type="button" onclick="copyMsg(${i})">Copy</button>` : '';
+          return `<div class="msg-wrap ${roleCls}"><div class="msg ${roleCls}">${mediaHTML(m.media)}${esc(m.text)}</div>${copyBtn}</div>`;
+        }).join('');
+        const queuedHtml = lastQueued.map((q, qi) =>
+          `<div class="q-card"><div class="q-head"><span class="q-lbl">⏳ Queued</span><button class="q-act" type="button" onclick="sendQueuedNow(${qi})">⚡ Send Now</button></div><div style="font-size:14px;white-space:pre-wrap;word-break:break-word">${esc(q.text)}</div></div>`
+        ).join('');
+        const errObj = d.agentError;
+        const errHtml = errObj ? `<div class="q-card" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12)"><div class="q-head"><span class="q-lbl" style="color:#f87171">⚠️ ${esc(errObj.title || 'Agent terminated due to error')}</span><button class="q-act" style="background:#f87171;color:#1f0707" type="button" onclick="retryCurrentChat()">↻ Retry</button></div><div style="font-size:13px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(errObj.message || '')}</div></div>` : '';
+        box.innerHTML = (msgsHtml + queuedHtml + errHtml) || '<div class="act">No messages yet</div>';
+        if(atBottom) box.scrollTop = box.scrollHeight;
+      }catch(e){}
+    }
+
+    async function retryCurrentChat(){
+      if(!currentChat) return;
+      try{
+        toast('Retrying...');
+        const r = await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/retry`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({projectId: currentChat.projectId || ''})
+        });
+        const d = await r.json();
+        if(d.ok){
+          toast('Retry started');
+          poll();
+          setTimeout(() => { if(currentChat) loadMessages(currentChat.id); }, 450);
+        } else {
+          toast('Error: ' + (d.error || 'failed'));
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    function updateForceSendVisibility(){
+      const btn = document.getElementById('forceSendBtn');
+      if(!btn) return;
+      const working = currentChat && (currentChat.phase === 'running' || currentChat.phase === 'backgroundTask');
+      btn.style.display = working ? 'inline-block' : 'none';
+    }
+
+    async function sendQueuedNow(idx){
+      const q = lastQueued[idx];
+      if(!currentChat || !q || !q.text) return;
+      toast('Sending now...');
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/send-queued`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({text: q.text, projectId: currentChat.projectId || ''})
+        });
+        const d = await r.json();
+        if(d.ok){
+          toast('✓ Sent immediately');
+          setTimeout(()=>loadMessages(currentChat.id), 450);
+        } else {
+          toast('Error: ' + (d.error || 'failed'));
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    async function copyMsg(idx){
+      const m = lastMessages[idx];
+      if(!m || !m.text) return;
+      try{
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          await navigator.clipboard.writeText(m.text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = m.text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        toast('Copied');
+      }catch(e){ toast('Failed to copy'); }
+    }
+
+    function sendInput(force){
+      const inp = document.getElementById('inp');
+      const txt = inp.value.trim();
+      if(!txt) return;
+      inp.value = '';
+      sendText(txt, !!force);
+    }
+
+    async function sendText(txt, forceSend){
+      if(!currentChat) return;
+      toast(forceSend ? 'Sending immediately...' : 'Sending...');
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/send`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body:JSON.stringify({text:txt, projectId:currentChat.projectId||'', ...(forceSend ? {forceSend: true} : {})})
+        });
+        const d = await r.json();
+        if(d.ok){
+          toast(forceSend ? '✓ Sent immediately' : '✓ Sent to chat');
+          setTimeout(()=>loadMessages(currentChat.id), 700);
+        } else {
+          toast('Error: ' + (d.error||'unknown'));
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    async function openOnMac(){
+      if(!currentChat) return;
+      await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/open`, {
+        method:'POST',
+        headers: authHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify({projectId:currentChat.projectId||''})
+      });
+      toast('Opened on Mac');
+    }
+
+    poll();
+    pollPorts();
+    setInterval(poll, 2000);
+    setInterval(pollPorts, 6000);
+    </script>
+    </body>
+    </html>
+    """
+}

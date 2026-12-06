@@ -1,0 +1,771 @@
+import Foundation
+
+enum ChatColorTag: String, CaseIterable, Codable, Identifiable, Hashable {
+    case red
+    case orange
+    case yellow
+    case green
+    case blue
+    case purple
+    case pink
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .red:    return "Red"
+        case .orange: return "Orange"
+        case .yellow: return "Yellow"
+        case .green:  return "Green"
+        case .blue:   return "Blue"
+        case .purple: return "Purple"
+        case .pink:   return "Pink"
+        }
+    }
+
+    var rgb: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .red:    return (0.937, 0.267, 0.267)
+        case .orange: return (0.976, 0.451, 0.086)
+        case .yellow: return (0.918, 0.702, 0.031)
+        case .green:  return (0.133, 0.773, 0.369)
+        case .blue:   return (0.231, 0.510, 0.965)
+        case .purple: return (0.659, 0.333, 0.969)
+        case .pink:   return (0.925, 0.282, 0.600)
+        }
+    }
+
+    static func from(_ raw: String?) -> ChatColorTag? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return ChatColorTag(rawValue: trimmed)
+    }
+}
+
+struct WatchStatusResponse: Codable {
+    let ok: Bool
+    let seq: Int64?
+    let hostName: String
+    let timestamp: String
+    let activeCount: Int
+    let waitingCount: Int
+    let completedCount: Int
+    let localPortsCount: Int?
+    let activeDevTunnelsCount: Int?
+    let tunnelURL: String?
+    let chats: [WatchChatItem]
+    let recentChats: [WatchChatItem]
+    let pinnedChats: [WatchChatItem]?
+    let recentChatsTotal: Int?
+    let archivedChatsTotal: Int?
+    let projects: [WatchProjectGroup]?
+    let chatColors: [String: String]?
+}
+
+struct RecentChatsPageResponse: Codable {
+    let ok: Bool
+    let chats: [WatchChatItem]
+    let total: Int
+    let offset: Int
+    let limit: Int
+    let hasMore: Bool
+}
+
+struct WatchProjectGroup: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let projectId: String
+    let isAutomation: Bool
+    let activeCount: Int
+    let totalCount: Int?
+    let chats: [WatchChatItem]
+
+    var displayTotalCount: Int { totalCount ?? chats.count }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, projectId, isAutomation, activeCount, totalCount, chats
+    }
+
+    init(
+        id: String,
+        name: String,
+        projectId: String,
+        isAutomation: Bool = false,
+        activeCount: Int,
+        totalCount: Int?,
+        chats: [WatchChatItem]
+    ) {
+        self.id = id
+        self.name = name
+        self.projectId = projectId
+        self.isAutomation = isAutomation
+        self.activeCount = activeCount
+        self.totalCount = totalCount
+        self.chats = chats
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedName = try c.decodeIfPresent(String.self, forKey: .name) ?? "Global"
+        let decodedPid = try c.decodeIfPresent(String.self, forKey: .projectId) ?? decodedName
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? decodedPid
+        self.name = decodedName
+        self.projectId = decodedPid
+        self.isAutomation = try c.decodeIfPresent(Bool.self, forKey: .isAutomation) ?? false
+        self.chats = try c.decodeIfPresent([WatchChatItem].self, forKey: .chats) ?? []
+        self.activeCount = try c.decodeIfPresent(Int.self, forKey: .activeCount) ?? self.chats.filter(\.isLiveActive).count
+        self.totalCount = try c.decodeIfPresent(Int.self, forKey: .totalCount)
+    }
+
+    func replacingChats(
+        _ nextChats: [WatchChatItem],
+        activeCount nextActiveCount: Int,
+        totalCount nextTotalCount: Int?
+    ) -> WatchProjectGroup {
+        WatchProjectGroup(
+            id: id,
+            name: name,
+            projectId: projectId,
+            isAutomation: isAutomation,
+            activeCount: nextActiveCount,
+            totalCount: nextTotalCount,
+            chats: nextChats
+        )
+    }
+}
+
+struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let title: String
+    let projectName: String
+    let projectId: String
+    let stepCount: Int
+    let activeSubagents: Int
+    let currentAction: String
+    let actionIcon: String
+    let phase: String // "running", "waitingForUser", "backgroundTask", "completed", "idle"
+    let startedAt: String
+    let lastModifiedAt: String
+    let pendingQuestionText: String?
+    let errorText: String?
+    let isPinned: Bool?
+    let colorTag: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, projectName, projectId, stepCount, activeSubagents
+        case currentAction, actionIcon, phase, startedAt, lastModifiedAt
+        case pendingQuestionText, errorText, isPinned, colorTag
+    }
+
+    init(
+        id: String,
+        title: String,
+        projectName: String,
+        projectId: String,
+        stepCount: Int,
+        activeSubagents: Int,
+        currentAction: String,
+        actionIcon: String,
+        phase: String,
+        startedAt: String,
+        lastModifiedAt: String,
+        pendingQuestionText: String?,
+        errorText: String? = nil,
+        isPinned: Bool? = nil,
+        colorTag: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.projectName = projectName
+        self.projectId = projectId
+        self.stepCount = stepCount
+        self.activeSubagents = activeSubagents
+        self.currentAction = currentAction
+        self.actionIcon = actionIcon
+        self.phase = phase
+        self.startedAt = startedAt
+        self.lastModifiedAt = lastModifiedAt
+        self.pendingQuestionText = pendingQuestionText
+        self.errorText = errorText
+        self.isPinned = isPinned
+        self.colorTag = colorTag
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Chat"
+        self.projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? "Global"
+        self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? ""
+        self.stepCount = try c.decodeIfPresent(Int.self, forKey: .stepCount) ?? 0
+        self.activeSubagents = try c.decodeIfPresent(Int.self, forKey: .activeSubagents) ?? 0
+        self.currentAction = try c.decodeIfPresent(String.self, forKey: .currentAction) ?? ""
+        self.actionIcon = try c.decodeIfPresent(String.self, forKey: .actionIcon) ?? "bubble.left"
+        self.phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? "idle"
+        self.startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
+        self.lastModifiedAt = try c.decodeIfPresent(String.self, forKey: .lastModifiedAt) ?? ""
+        self.pendingQuestionText = try c.decodeIfPresent(String.self, forKey: .pendingQuestionText)
+        self.errorText = try c.decodeIfPresent(String.self, forKey: .errorText)
+        self.isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned)
+        self.colorTag = try c.decodeIfPresent(String.self, forKey: .colorTag)
+    }
+
+    var pinned: Bool { isPinned ?? false }
+    var resolvedColorTag: ChatColorTag? { ChatColorTag.from(colorTag) }
+    var hasError: Bool {
+        guard let errorText else { return false }
+        return !errorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var isWaiting: Bool { phase == "waitingForUser" }
+    var isRunning: Bool { phase == "running" }
+    var isBackgroundTask: Bool { phase == "backgroundTask" }
+    var isWorking: Bool { isRunning || isBackgroundTask }
+    var isLiveActive: Bool { isRunning || isWaiting || isBackgroundTask }
+    var isCompleted: Bool { phase == "completed" }
+    var isIdle: Bool { phase == "idle" }
+
+    func withPinned(_ pinned: Bool) -> WatchChatItem {
+        WatchChatItem(
+            id: id,
+            title: title,
+            projectName: projectName,
+            projectId: projectId,
+            stepCount: stepCount,
+            activeSubagents: activeSubagents,
+            currentAction: currentAction,
+            actionIcon: actionIcon,
+            phase: phase,
+            startedAt: startedAt,
+            lastModifiedAt: lastModifiedAt,
+            pendingQuestionText: pendingQuestionText,
+            errorText: errorText,
+            isPinned: pinned,
+            colorTag: colorTag
+        )
+    }
+
+    func withColorTag(_ nextColor: String?) -> WatchChatItem {
+        WatchChatItem(
+            id: id,
+            title: title,
+            projectName: projectName,
+            projectId: projectId,
+            stepCount: stepCount,
+            activeSubagents: activeSubagents,
+            currentAction: currentAction,
+            actionIcon: actionIcon,
+            phase: phase,
+            startedAt: startedAt,
+            lastModifiedAt: lastModifiedAt,
+            pendingQuestionText: pendingQuestionText,
+            errorText: errorText,
+            isPinned: isPinned,
+            colorTag: ChatColorTag.from(nextColor)?.rawValue
+        )
+    }
+
+    func withRetrying() -> WatchChatItem {
+        WatchChatItem(
+            id: id,
+            title: title,
+            projectName: projectName,
+            projectId: projectId,
+            stepCount: stepCount,
+            activeSubagents: activeSubagents,
+            currentAction: "Retrying...",
+            actionIcon: "arrow.clockwise",
+            phase: "running",
+            startedAt: startedAt,
+            lastModifiedAt: lastModifiedAt,
+            pendingQuestionText: nil,
+            errorText: nil,
+            isPinned: isPinned,
+            colorTag: colorTag
+        )
+    }
+
+    var phaseLabel: String {
+        if hasError {
+            return "Agent terminated due to error"
+        }
+        switch phase {
+        case "waitingForUser": return "Waiting for reply"
+        case "running":        return currentAction.isEmpty ? "Working..." : currentAction
+        case "backgroundTask": return currentAction.isEmpty ? "Background task" : currentAction
+        case "completed":      return "Done ✓"
+        default:               return "Recent"
+        }
+    }
+}
+
+struct WatchMessageMedia: Codable, Identifiable, Equatable, Hashable {
+    let name: String
+    let mimeType: String
+    let url: String
+
+    var id: String { url }
+    var isImage: Bool { mimeType.lowercased().hasPrefix("image/") }
+
+    enum CodingKeys: String, CodingKey {
+        case name, mimeType, url
+    }
+
+    init(name: String, mimeType: String, url: String) {
+        self.name = name
+        self.mimeType = mimeType
+        self.url = url
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Attachment"
+        self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "application/octet-stream"
+    }
+}
+
+struct WatchMessage: Codable, Identifiable, Equatable {
+    var id: String { "\(timestamp)-\(role)-\(text.prefix(20))-\(media?.first?.url ?? "")" }
+    let role: String // "user" | "assistant"
+    let text: String
+    let timestamp: String
+    let media: [WatchMessageMedia]?
+
+    var isUser: Bool { role == "user" }
+    var attachments: [WatchMessageMedia] { media ?? [] }
+
+    enum CodingKeys: String, CodingKey {
+        case role, text, timestamp, media
+    }
+
+    init(role: String, text: String, timestamp: String, media: [WatchMessageMedia]? = nil) {
+        self.role = role
+        self.text = text
+        self.timestamp = timestamp
+        self.media = media
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.role = try c.decodeIfPresent(String.self, forKey: .role) ?? "assistant"
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp) ?? ""
+        self.media = try c.decodeIfPresent([WatchMessageMedia].self, forKey: .media)
+    }
+}
+
+struct QueuedMessage: Codable, Identifiable, Equatable {
+    var id: String { "\(timestamp)-\(text.prefix(24))" }
+    let text: String
+    let timestamp: String
+}
+
+struct PendingQuestion: Codable, Identifiable, Equatable, Hashable {
+    let index: Int
+    let question: String
+    let isMultiSelect: Bool
+    let options: [String]
+
+    var id: Int { index }
+}
+
+struct QuestionAnswerPayload: Codable {
+    let optionIndices: [Int]
+    let writeIn: String
+    let skip: Bool
+}
+
+struct AgentErrorInfo: Codable, Equatable, Hashable {
+    let title: String
+    let message: String
+    let stepIndex: Int?
+    let timestamp: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title, message, stepIndex, timestamp
+    }
+
+    init(title: String = "Agent terminated due to error", message: String, stepIndex: Int? = nil, timestamp: String? = nil) {
+        self.title = title
+        self.message = message
+        self.stepIndex = stepIndex
+        self.timestamp = timestamp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Agent terminated due to error"
+        self.message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        self.stepIndex = try c.decodeIfPresent(Int.self, forKey: .stepIndex)
+        self.timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp)
+    }
+}
+
+struct MessagesResponse: Codable {
+    let ok: Bool
+    let chatId: String
+    let messages: [WatchMessage]
+    let liveThinking: String?
+    let liveTools: [String]?
+    let queuedMessages: [QueuedMessage]?
+    let pendingQuestions: [PendingQuestion]?
+    let agentError: AgentErrorInfo?
+}
+
+struct SendResponse: Codable {
+    let ok: Bool
+    let chatId: String?
+    let text: String?
+    let transcribedOnly: Bool?
+    let pinned: Bool?
+    let color: String?
+    let error: String?
+}
+
+struct DiscoveredMac: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let endpoint: String
+}
+
+struct WatchModelOption: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let effort: String?
+    let badge: String?
+
+    var displayLabel: String {
+        if let effort, !effort.isEmpty {
+            return "\(name) · \(effort)"
+        }
+        return name
+    }
+}
+
+struct ModelsResponse: Codable {
+    let ok: Bool
+    let currentModel: String?
+    let models: [WatchModelOption]?
+    let error: String?
+}
+
+struct SelectModelResponse: Codable {
+    let ok: Bool
+    let currentModel: String?
+    let error: String?
+}
+
+struct WatchSlashCommand: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let description: String
+    let category: String?
+    let source: String?
+    let icon: String?
+
+    var sfSymbolName: String {
+        if let icon, !icon.isEmpty { return icon }
+        switch category {
+        case "command": return "command"
+        case "workflow": return "arrow.triangle.branch"
+        default: return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    static let defaultBuiltIns: [WatchSlashCommand] = [
+        WatchSlashCommand(id: "cmd:goal", name: "goal", description: "Run until the specified goal is completely finished.", category: "command", source: "", icon: "timer"),
+        WatchSlashCommand(id: "cmd:compact", name: "compact", description: "Compact the conversation now (summarize history to free up context).", category: "command", source: "", icon: "arrow.down.right.and.arrow.up.left"),
+        WatchSlashCommand(id: "cmd:schedule", name: "schedule", description: "Run an instruction on a recurring schedule or as a one-time timer.", category: "command", source: "", icon: "clock"),
+        WatchSlashCommand(id: "cmd:browser", name: "browser", description: "Invoke a browser agent for web tasks.", category: "command", source: "", icon: "globe"),
+        WatchSlashCommand(id: "cmd:plan", name: "plan", description: "Plan carefully before executing a task.", category: "command", source: "", icon: "list.bullet.rectangle"),
+        WatchSlashCommand(id: "cmd:grill-me", name: "grill-me", description: "Interview me to align on a plan.", category: "command", source: "", icon: "bubble.left.and.text.bubble.right"),
+        WatchSlashCommand(id: "cmd:teamwork-preview", name: "teamwork-preview", description: "Invoke a team of agents to autonomously tackle a project.", category: "command", source: "", icon: "person.3"),
+        WatchSlashCommand(id: "cmd:learn", name: "learn", description: "Reflect on recent successes or corrections to capture reusable rules.", category: "command", source: "", icon: "lightbulb"),
+        WatchSlashCommand(id: "cmd:boost", name: "boost", description: "Deep thinking, strategic planning, and rigorous verification.", category: "command", source: "", icon: "bolt.fill")
+    ]
+}
+
+struct SlashCommandsResponse: Codable {
+    let ok: Bool
+    let commands: [WatchSlashCommand]?
+    let error: String?
+}
+
+struct ChatArtifactItem: Codable, Identifiable, Equatable, Hashable {
+    let name: String
+    let size: Int
+    let modifiedAt: String
+    var id: String { name }
+}
+
+struct ChatArtifactsResponse: Codable {
+    let ok: Bool
+    let chatId: String?
+    let artifacts: [ChatArtifactItem]?
+    let error: String?
+}
+
+struct ChatArtifactContentResponse: Codable {
+    let ok: Bool
+    let chatId: String?
+    let name: String?
+    let content: String?
+    let error: String?
+}
+
+struct GitDiffFileItem: Codable, Identifiable, Equatable, Hashable {
+    let status: String
+    let path: String
+    var id: String { "\(status):\(path)" }
+}
+
+struct ChatGitDiffResponse: Codable {
+    let ok: Bool
+    let branch: String?
+    let workspacePath: String?
+    let files: [GitDiffFileItem]?
+    let stat: String?
+    let diff: String?
+    let error: String?
+}
+
+struct AccountInfo: Codable, Equatable {
+    let name: String
+    let email: String
+    let planName: String?
+    let teamsTier: String?
+    let tierName: String?
+    let tierDescription: String?
+    let avatarBase64: String?
+    let availablePromptCredits: Int?
+    let monthlyPromptCredits: Int?
+    let availableFlowCredits: Int?
+    let monthlyFlowCredits: Int?
+    let features: [String]?
+}
+
+struct ModelQuotaItem: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let efforts: [String]?
+    let remainingFraction: Double
+    let remainingPercent: Int
+    let resetTime: String?
+    let tagTitle: String?
+    let tagDescription: String?
+    let isRecommended: Bool?
+}
+
+struct QuotaBucketItem: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let displayName: String?
+    let window: String
+    let remainingFraction: Double
+    let remainingPercent: Int
+    let resetTime: String?
+    let description: String?
+}
+
+struct QuotaGroupItem: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let description: String?
+    let buckets: [QuotaBucketItem]
+}
+
+struct AccountStatusResponse: Codable, Equatable {
+    let ok: Bool
+    let account: AccountInfo?
+    let modelQuotas: [ModelQuotaItem]?
+    let quotaGroups: [QuotaGroupItem]?
+    let quotaSummaryDescription: String?
+    let fetchedAt: String?
+    let error: String?
+}
+
+struct LocalPortItem: Codable, Identifiable, Equatable, Hashable {
+    var id: Int { port }
+    let port: Int
+    let pid: Int
+    let processName: String
+    let displayName: String
+    let commandLine: String
+    let workingDirectory: String?
+    let projectName: String?
+    let bindAddress: String
+    let isSystem: Bool
+    let localURL: String
+    let tunnelURL: String?
+    let isTunnelStarting: Bool?
+
+    var hasActiveTunnel: Bool {
+        if let tunnelURL, !tunnelURL.isEmpty { return true }
+        return false
+    }
+}
+
+struct LocalPortsResponse: Codable {
+    let ok: Bool
+    let ports: [LocalPortItem]?
+    let devCount: Int?
+    let totalCount: Int?
+    let activeTunnelCount: Int?
+    let timestamp: String?
+    let error: String?
+}
+
+// MARK: - Analytics Models
+
+struct AnalyticsProjectStat: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let newChats: Int
+    let activeChats: Int
+    let totalMessages: Int
+    let userMessages: Int
+    let assistantMessages: Int
+    let toolSteps: Int
+    let totalTokens: Int64
+    let sharePercent: Double
+}
+
+struct AnalyticsTodaySummary: Codable, Equatable {
+    let date: String
+    let newChats: Int
+    let activeChats: Int
+    let totalMessages: Int
+    let userMessages: Int
+    let assistantMessages: Int
+    let agentTurns: Int?
+    let toolSteps: Int
+    let inputTokens: Int64
+    let outputTokens: Int64
+    let cacheReadTokens: Int64
+    let deltaChatsVsYesterday: Int
+    let deltaMessagesVsYesterday: Int
+    let deltaUserMessagesVsYesterday: Int?
+    let deltaAssistantMessagesVsYesterday: Int?
+    let projects: [AnalyticsProjectStat]
+}
+
+struct AnalyticsPeriodSummary: Codable, Equatable {
+    let newChats: Int
+    let activeChats: Int
+    let totalMessages: Int
+    let userMessages: Int
+    let assistantMessages: Int
+    let agentTurns: Int?
+    let toolSteps: Int
+    let inputTokens: Int64
+    let outputTokens: Int64
+    let cacheReadTokens: Int64
+    let avgMessagesPerDay: Double
+    let avgUserMessagesPerDay: Double?
+    let avgAssistantMessagesPerDay: Double?
+    let avgChatsPerDay: Double
+    let avgMessagesPerChat: Double
+    let avgUserMessagesPerChat: Double?
+    let avgAssistantMessagesPerChat: Double?
+    let agentToUserRatio: Double?
+    let activeDays: Int
+}
+
+struct AnalyticsAllTimeSummary: Codable, Equatable {
+    let totalChats: Int
+    let totalProjects: Int
+    let totalSteps: Int
+    let totalUserMessages: Int?
+    let totalAssistantMessages: Int?
+    let totalMessages: Int?
+    let totalAgentTurns: Int?
+    let totalTokens: Int64?
+    let trackedDays: Int?
+    let currentStreakDays: Int
+    let longestStreakDays: Int
+    let peakHour: Int
+    let peakHourHasData: Bool?
+    let busiestWeekday: String
+    let busiestWeekdayHasData: Bool?
+}
+
+struct AnalyticsDayBucket: Codable, Identifiable, Equatable, Hashable {
+    var id: String { date }
+    let date: String
+    let weekday: String
+    let dayLabel: String
+    let newChats: Int
+    let activeChats: Int
+    let userMessages: Int
+    let assistantMessages: Int
+    let totalMessages: Int
+    let agentTurns: Int?
+    let toolSteps: Int
+    let totalTokens: Int64
+}
+
+struct AnalyticsWeekdayBucket: Codable, Identifiable, Equatable, Hashable {
+    var id: Int { weekdayIndex }
+    let weekdayIndex: Int
+    let label: String
+    let avgMessages: Double
+    let totalMessages: Int
+    let userMessages: Int?
+    let assistantMessages: Int?
+    let newChats: Int
+
+    var resolvedUserMessages: Int { userMessages ?? 0 }
+    var resolvedAssistantMessages: Int { assistantMessages ?? max(0, totalMessages - resolvedUserMessages) }
+}
+
+struct AnalyticsHourBucket: Codable, Identifiable, Equatable, Hashable {
+    var id: Int { hour }
+    let hour: Int
+    let messages: Int
+    let userMessages: Int?
+    let assistantMessages: Int?
+
+    var resolvedUserMessages: Int { userMessages ?? 0 }
+    var resolvedAssistantMessages: Int { assistantMessages ?? max(0, messages - resolvedUserMessages) }
+}
+
+struct AnalyticsTopChat: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let title: String
+    let projectName: String
+    let messages: Int
+    let userMessages: Int
+    let assistantMessages: Int?
+    let steps: Int
+    let lastModifiedAt: String
+
+    var resolvedAssistantMessages: Int { assistantMessages ?? max(0, messages - userMessages) }
+}
+
+struct AnalyticsStorageInfo: Codable, Equatable {
+    let persistedOnMac: Bool
+    let dbPath: String?
+    let dbSizeBytes: Int64?
+    let trackedConversations: Int?
+    let trackedDays: Int?
+    let lastSyncedAt: String?
+    let isDegraded: Bool?
+    let warning: String?
+}
+
+struct AnalyticsResponse: Codable, Equatable {
+    let ok: Bool
+    let generatedAt: String
+    let rangeDays: Int
+    let today: AnalyticsTodaySummary
+    let period: AnalyticsPeriodSummary
+    let allTime: AnalyticsAllTimeSummary
+    let daily: [AnalyticsDayBucket]
+    let weekdayDistribution: [AnalyticsWeekdayBucket]
+    let hourlyDistribution: [AnalyticsHourBucket]
+    let projects: [AnalyticsProjectStat]
+    let topChats: [AnalyticsTopChat]
+    let storage: AnalyticsStorageInfo?
+}

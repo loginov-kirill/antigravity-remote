@@ -1,0 +1,903 @@
+import Foundation
+import Network
+import WatchKit
+import UserNotifications
+import WatchConnectivity
+
+@MainActor
+final class BridgeClient: NSObject, ObservableObject {
+    static let shared = BridgeClient()
+
+    private static let defaultHostKey = "bridgeHostAddress"
+    private static let remoteURLKey = "bridgeRemoteURL"
+    private static let authTokenKey = "bridgeAuthToken"
+    private static let savedPhasesKey = "watchSavedChatPhasesV1"
+    static let bgRefreshTaskId = "com.solotounicorn.AntigravityWatch.refresh"
+    private static let fallbackDefaultHost = ""
+
+    @Published var hostAddress: String {
+        didSet {
+            UserDefaults.standard.set(hostAddress, forKey: Self.defaultHostKey)
+        }
+    }
+
+    @Published var remoteURL: String {
+        didSet {
+            UserDefaults.standard.set(remoteURL, forKey: Self.remoteURLKey)
+        }
+    }
+
+    @Published var authToken: String {
+        didSet {
+            UserDefaults.standard.set(authToken, forKey: Self.authTokenKey)
+        }
+    }
+
+    @Published var isUsingInternet = false
+    @Published var isConnected = false
+    @Published var hostName = "Mac"
+    @Published var activeChats: [WatchChatItem] = []
+    @Published var recentChats: [WatchChatItem] = []
+    @Published var pinnedChats: [WatchChatItem] = []
+    @Published var projects: [WatchProjectGroup] = []
+    @Published var activeCount = 0
+    @Published var waitingCount = 0
+    @Published var lastError: String?
+    @Published var discoveredMacs: [DiscoveredMac] = []
+    @Published var pendingDeepLinkChatId: String?
+    var currentlyViewedChatId: String?
+
+    private var pollTask: Task<Void, Never>?
+    private var browser: NWBrowser?
+    private var previousPhases: [String: String] = [:]
+    private var locallySeenCompletedAt: [String: Date] = [:]
+    private var hasCompletedFirstPoll = false
+
+    private let lanSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.5
+        cfg.timeoutIntervalForResource = 4.5
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 7.0
+        cfg.timeoutIntervalForResource = 15.0
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
+    private override init() {
+        let saved = UserDefaults.standard.string(forKey: Self.defaultHostKey) ?? ""
+        let isValidURL = saved.hasPrefix("http://") || saved.hasPrefix("https://")
+        let colonCount = saved.filter { $0 == ":" }.count
+        if saved.isEmpty || (!isValidURL && (colonCount > 1 || saved.contains("%"))) {
+            self.hostAddress = Self.fallbackDefaultHost
+            UserDefaults.standard.set(Self.fallbackDefaultHost, forKey: Self.defaultHostKey)
+        } else {
+            self.hostAddress = saved
+        }
+        self.remoteURL = UserDefaults.standard.string(forKey: Self.remoteURLKey) ?? ""
+        let savedToken = (UserDefaults.standard.string(forKey: Self.authTokenKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultWatchToken = ""
+        self.authToken = savedToken.isEmpty ? defaultWatchToken : savedToken
+        if let savedPhases = UserDefaults.standard.dictionary(forKey: Self.savedPhasesKey) as? [String: String],
+           !savedPhases.isEmpty {
+            self.previousPhases = savedPhases
+            self.hasCompletedFirstPoll = true
+        }
+
+        super.init()
+        configureNotifications()
+        activateWatchConnectivity()
+    }
+
+    private func normalizedBaseURL(from raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        if trimmed.isEmpty { return "" }
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return trimmed
+        }
+        return "http://\(trimmed)"
+    }
+
+    var lanBaseURLString: String { normalizedBaseURL(from: hostAddress) }
+    var remoteBaseURLString: String { normalizedBaseURL(from: remoteURL) }
+
+    var baseURLString: String {
+        if isUsingInternet, !remoteBaseURLString.isEmpty {
+            return remoteBaseURLString
+        }
+        if !lanBaseURLString.isEmpty {
+            return lanBaseURLString
+        }
+        return remoteBaseURLString
+    }
+
+    private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if let timeout {
+            req.timeoutInterval = timeout
+        }
+        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tok.isEmpty {
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    // MARK: - Polling Lifecycle
+
+    func startPolling() {
+        startBonjourDiscovery()
+        guard pollTask == nil else { return }
+
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshStatus()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    // MARK: - Bonjour Discovery
+
+    func startBonjourDiscovery() {
+        guard browser == nil else { return }
+        let params = NWParameters()
+        params.includePeerToPeer = true
+        let descriptor = NWBrowser.Descriptor.bonjour(type: "_antigravity-hud._tcp", domain: "local.")
+        let browser = NWBrowser(for: descriptor, using: params)
+
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                var found: [DiscoveredMac] = []
+                for result in results {
+                    if case .service(let name, _, _, _) = result.endpoint {
+                        let cleanHost = name
+                            .replacingOccurrences(of: " ", with: "-")
+                            .replacingOccurrences(of: "’", with: "")
+                            .replacingOccurrences(of: "'", with: "")
+                        let candidate = "\(cleanHost).local:17389"
+                        found.append(DiscoveredMac(id: name, name: name, endpoint: candidate))
+                    }
+                }
+                self.discoveredMacs = found
+                if !self.isConnected, let first = found.first {
+                    self.resolveAndSwitchIfReachable(result: results.first, fallbackHost: first.endpoint)
+                }
+            }
+        }
+
+        browser.start(queue: DispatchQueue(label: "com.solotounicorn.AntigravityWatch.Bonjour"))
+        self.browser = browser
+    }
+
+    private func resolveAndSwitchIfReachable(result: NWBrowser.Result?, fallbackHost: String) {
+        guard let result else { return }
+        let params = NWParameters.tcp
+        if let ipOptions = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+            ipOptions.version = .v4
+        }
+        let conn = NWConnection(to: result.endpoint, using: params)
+        conn.stateUpdateHandler = { [weak self] state in
+            if case .ready = state {
+                if let remote = conn.currentPath?.remoteEndpoint,
+                   case .hostPort(let host, let port) = remote,
+                   case .ipv4(let ipv4) = host {
+                    let addr = "\(ipv4):\(port.rawValue)"
+                    Task { @MainActor in
+                        guard let self, !self.isConnected else { return }
+                        if let testURL = URL(string: "http://\(addr)/api/ping"),
+                           let (_, resp) = try? await self.lanSession.data(for: self.makeRequest(url: testURL)),
+                           (resp as? HTTPURLResponse)?.statusCode == 200 {
+                            self.hostAddress = addr
+                            self.isUsingInternet = false
+                            await self.refreshStatus()
+                        }
+                    }
+                }
+                conn.cancel()
+            } else if case .failed = state {
+                conn.cancel()
+            }
+        }
+        conn.start(queue: DispatchQueue.global(qos: .utility))
+    }
+
+    // MARK: - API Calls (Smart LAN + Internet Failover)
+
+    func refreshStatus() async {
+        var candidates: [(isInternet: Bool, base: String, fastLAN: Bool)] = []
+        let lan = lanBaseURLString
+        let remote = remoteBaseURLString
+
+        if isUsingInternet {
+            if !remote.isEmpty { candidates.append((true, remote, false)) }
+            if !lan.isEmpty && lan != remote { candidates.append((false, lan, true)) }
+        } else {
+            if !lan.isEmpty { candidates.append((false, lan, !remote.isEmpty)) }
+            if !remote.isEmpty && remote != lan { candidates.append((true, remote, false)) }
+        }
+
+        guard !candidates.isEmpty else {
+            isConnected = false
+            lastError = "No Mac address set"
+            return
+        }
+
+        var lastErr = "Cannot reach Mac"
+
+        for candidate in candidates {
+            guard let url = URL(string: "\(candidate.base)/api/status") else {
+                lastErr = "Invalid address"
+                continue
+            }
+            let activeSession = candidate.fastLAN ? lanSession : session
+            do {
+                let (data, response) = try await activeSession.data(for: makeRequest(url: url))
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 401 {
+                    lastErr = "Scan a new QR on iPhone"
+                    continue
+                }
+                guard http.statusCode == 200 else {
+                    lastErr = "Server error"
+                    continue
+                }
+
+                let decoded = try JSONDecoder().decode(WatchStatusResponse.self, from: data)
+                let now = Date()
+                let liveActiveIds = Set(decoded.chats.filter(\.isLiveActive).map(\.id))
+                locallySeenCompletedAt = locallySeenCompletedAt.filter { id, ts in
+                    !liveActiveIds.contains(id) && now.timeIntervalSince(ts) < 30.0
+                }
+                if let viewedId = currentlyViewedChatId,
+                   decoded.chats.contains(where: { $0.id == viewedId && $0.isCompleted }) {
+                    locallySeenCompletedAt[viewedId] = now
+                }
+                let suppressedIds = Set(locallySeenCompletedAt.keys)
+                let serverColors: [String: String]? = decoded.chatColors.map { rawMap in
+                    var cleaned: [String: String] = [:]
+                    for (cid, raw) in rawMap {
+                        if let valid = ChatColorTag.from(raw)?.rawValue {
+                            cleaned[cid] = valid
+                        }
+                    }
+                    return cleaned
+                }
+                func normalizeWatchItem(_ item: WatchChatItem) -> WatchChatItem {
+                    var next = (item.isCompleted && suppressedIds.contains(item.id))
+                        ? Self.makeIdleCopy(of: item)
+                        : item
+                    if let serverColors {
+                        let target = serverColors[next.id]
+                        if next.resolvedColorTag?.rawValue != target {
+                            next = next.withColorTag(target)
+                        }
+                    }
+                    return next
+                }
+                var demoted: [WatchChatItem] = []
+                let sanitizedActive = decoded.chats.compactMap { item -> WatchChatItem? in
+                    if item.isCompleted && suppressedIds.contains(item.id) {
+                        demoted.append(normalizeWatchItem(item))
+                        return nil
+                    }
+                    return normalizeWatchItem(item)
+                }
+                var sanitizedRecent = decoded.recentChats.map { normalizeWatchItem($0) }
+                let recentIds = Set(sanitizedRecent.map(\.id))
+                for d in demoted where !recentIds.contains(d.id) {
+                    sanitizedRecent.insert(d, at: 0)
+                }
+
+                self.isConnected = true
+                self.isUsingInternet = candidate.isInternet
+                self.lastError = nil
+                self.hostName = decoded.hostName
+                if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   rawTunnel.hasPrefix("https://") {
+                    var cleanTunnel = rawTunnel
+                    while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
+                    if !cleanTunnel.isEmpty && self.remoteURL != cleanTunnel {
+                        self.remoteURL = cleanTunnel
+                    }
+                }
+                self.activeChats = sanitizedActive
+                self.recentChats = sanitizedRecent
+                self.pinnedChats = (decoded.pinnedChats ?? []).map { normalizeWatchItem($0) }
+                self.projects = (decoded.projects ?? []).map { group in
+                    let nextChats = group.chats.map { normalizeWatchItem($0) }
+                    return group.replacingChats(
+                        nextChats,
+                        activeCount: nextChats.filter(\.isLiveActive).count,
+                        totalCount: group.totalCount
+                    )
+                }
+                self.activeCount = sanitizedActive.filter(\.isLiveActive).count
+                self.waitingCount = sanitizedActive.filter(\.isWaiting).count
+
+                // Haptic + Watch notification when a running agent finishes or asks a question
+                if hasCompletedFirstPoll {
+                    for chat in sanitizedActive {
+                        let prev = previousPhases[chat.id]
+                        if prev != chat.phase {
+                            if chat.phase == "waitingForUser" {
+                                WKInterfaceDevice.current().play(.notification)
+                                postWatchNotification(chat: chat, isWaiting: true)
+                            } else if chat.phase == "completed" && (prev == "running" || prev == "waitingForUser") && chat.id != currentlyViewedChatId {
+                                WKInterfaceDevice.current().play(.success)
+                                postWatchNotification(chat: chat, isWaiting: false)
+                            }
+                        }
+                    }
+                    let activeIds = Set(sanitizedActive.map(\.id))
+                    for (prevId, prevPhase) in previousPhases where (prevPhase == "running" || prevPhase == "waitingForUser") && !activeIds.contains(prevId) && prevId != currentlyViewedChatId {
+                        if let doneChat = sanitizedRecent.first(where: { $0.id == prevId }) {
+                            WKInterfaceDevice.current().play(.success)
+                            postWatchNotification(chat: doneChat, isWaiting: false)
+                        }
+                    }
+                }
+
+                var nextPhases: [String: String] = [:]
+                for chat in sanitizedActive {
+                    nextPhases[chat.id] = chat.phase
+                }
+                previousPhases = nextPhases
+                UserDefaults.standard.set(nextPhases, forKey: Self.savedPhasesKey)
+                hasCompletedFirstPoll = true
+                return
+            } catch {
+                lastErr = "Cannot reach Mac"
+            }
+        }
+
+        self.isConnected = false
+        self.lastError = lastErr
+    }
+
+    private static func makeIdleCopy(of chat: WatchChatItem) -> WatchChatItem {
+        WatchChatItem(
+            id: chat.id,
+            title: chat.title,
+            projectName: chat.projectName,
+            projectId: chat.projectId,
+            stepCount: chat.stepCount,
+            activeSubagents: 0,
+            currentAction: "Idle",
+            actionIcon: "bubble.left",
+            phase: "idle",
+            startedAt: chat.startedAt,
+            lastModifiedAt: chat.lastModifiedAt,
+            pendingQuestionText: nil,
+            isPinned: chat.isPinned,
+            colorTag: chat.colorTag
+        )
+    }
+
+    func markCompletedAsSeenLocally(chatId: String) {
+        guard !chatId.isEmpty else { return }
+        locallySeenCompletedAt[chatId] = Date()
+        if let idx = activeChats.firstIndex(where: { $0.id == chatId && $0.isCompleted }) {
+            let removed = activeChats.remove(at: idx)
+            let idle = Self.makeIdleCopy(of: removed)
+            if !recentChats.contains(where: { $0.id == chatId }) {
+                recentChats.insert(idle, at: 0)
+            }
+        }
+        pinnedChats = pinnedChats.map { ($0.id == chatId && $0.isCompleted) ? Self.makeIdleCopy(of: $0) : $0 }
+        projects = projects.map { group in
+            let nextChats = group.chats.map { ($0.id == chatId && $0.isCompleted) ? Self.makeIdleCopy(of: $0) : $0 }
+            return group.replacingChats(
+                nextChats,
+                activeCount: nextChats.filter(\.isLiveActive).count,
+                totalCount: group.totalCount
+            )
+        }
+        previousPhases.removeValue(forKey: chatId)
+
+        if let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/read") {
+            let req = makeRequest(url: url, method: "POST")
+            let activeSession = session
+            Task.detached(priority: .utility) {
+                _ = try? await activeSession.data(for: req)
+            }
+        }
+    }
+
+    func fetchMessages(chatId: String, limit: Int = 8) async -> [WatchMessage] {
+        (await fetchChatStream(chatId: chatId, limit: limit))?.messages ?? []
+    }
+
+    func fetchChatStream(chatId: String, limit: Int = 8) async -> MessagesResponse? {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/messages?limit=\(limit)") else {
+            return nil
+        }
+        do {
+            let (data, response) = try await session.data(for: makeRequest(url: url))
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                return nil
+            }
+            return try JSONDecoder().decode(MessagesResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func sendMessage(chatId: String, projectId: String, text: String, forceSend: Bool? = nil) async -> (ok: Bool, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/send") else {
+            return (false, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+
+        var payload: [String: Any] = [
+            "text": trimmed,
+            "projectId": projectId
+        ]
+        if let forceSend {
+            payload["forceSend"] = forceSend
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.success)
+                await refreshStatus()
+                return (true, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, decoded?.error ?? "Failed to send")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func sendQueuedMessageNow(chatId: String, projectId: String, text: String) async -> (ok: Bool, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/send-queued") else {
+            return (false, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 10.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "projectId": projectId,
+            "text": trimmed
+        ])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.success)
+                await refreshStatus()
+                return (true, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, decoded?.error ?? "Failed to force-send")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func answerQuestion(
+        chatId: String,
+        projectId: String,
+        answers: [QuestionAnswerPayload],
+        action: String = "submit"
+    ) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/answer") else {
+            return (false, "Invalid URL")
+        }
+
+        let answersArray: [[String: Any]] = answers.map { item in
+            [
+                "optionIndices": item.optionIndices,
+                "writeIn": item.writeIn,
+                "skip": item.skip
+            ]
+        }
+        let payload: [String: Any] = [
+            "projectId": projectId,
+            "action": action,
+            "answers": answersArray
+        ]
+
+        var req = makeRequest(url: url, method: "POST", timeout: 12.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.success)
+                await refreshStatus()
+                return (true, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, decoded?.error ?? "Failed to send answer")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func openOnMac(chatId: String, projectId: String) async {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/open") else { return }
+        var req = makeRequest(url: url, method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["projectId": projectId])
+        _ = try? await session.data(for: req)
+        WKInterfaceDevice.current().play(.click)
+    }
+
+    func stopChat(chatId: String, projectId: String) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/stop") else {
+            return (false, "Invalid URL")
+        }
+        var req = makeRequest(url: url, method: "POST", timeout: 10.0)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["projectId": projectId])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.stop)
+                await refreshStatus()
+                return (true, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, decoded?.error ?? "Failed to stop")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func retryChat(chatId: String, projectId: String) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/retry") else {
+            return (false, "Invalid URL")
+        }
+        var req = makeRequest(url: url, method: "POST", timeout: 12.0)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["projectId": projectId])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.click)
+                await refreshStatus()
+                return (true, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, decoded?.error ?? "Failed to retry")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func sendVoice(chatId: String, projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, text: String?, error: String?) {
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/voice")
+        comps?.queryItems = [
+            URLQueryItem(name: "projectId", value: projectId),
+            URLQueryItem(name: "lang", value: lang)
+        ]
+        guard let url = comps?.url else {
+            return (false, nil, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 20.0)
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.httpBody = audioData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.success)
+                await refreshStatus()
+                return (true, decoded?.text, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, decoded?.text, decoded?.error ?? "Transcription error")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, "Cannot reach Mac")
+        }
+    }
+
+    func createChat(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, nil, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/new") else {
+            return (false, nil, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 15.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "text": trimmed,
+            "projectId": projectId
+        ])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.success)
+                await refreshStatus()
+                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+                return (true, cid, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, nil, decoded?.error ?? "Failed to create chat")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, "Cannot reach Mac")
+        }
+    }
+
+    func createChatWithVoice(projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, chatId: String?, text: String?, error: String?) {
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/new/voice")
+        comps?.queryItems = [
+            URLQueryItem(name: "projectId", value: projectId),
+            URLQueryItem(name: "lang", value: lang)
+        ]
+        guard let url = comps?.url else {
+            return (false, nil, nil, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 25.0)
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.httpBody = audioData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                WKInterfaceDevice.current().play(.success)
+                await refreshStatus()
+                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+                return (true, cid, decoded?.text, nil)
+            } else {
+                WKInterfaceDevice.current().play(.failure)
+                return (false, nil, decoded?.text, decoded?.error ?? "Failed to create chat")
+            }
+        } catch {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, nil, "Cannot reach Mac")
+        }
+    }
+
+    // MARK: - Watch Notifications & Background Refresh
+
+    private func configureNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+
+        let approveAction = UNNotificationAction(
+            identifier: "APPROVE_ACTION",
+            title: "Approve / Yes",
+            options: []
+        )
+        let skipAction = UNNotificationAction(
+            identifier: "SKIP_ACTION",
+            title: "Skip",
+            options: []
+        )
+        let replyAction = UNTextInputNotificationAction(
+            identifier: "REPLY_ACTION",
+            title: "Reply",
+            options: [],
+            textInputButtonTitle: "Send",
+            textInputPlaceholder: "Reply to agent..."
+        )
+        let openAction = UNNotificationAction(
+            identifier: "OPEN_ACTION",
+            title: "Open",
+            options: [.foreground]
+        )
+
+        let waitingCategory = UNNotificationCategory(
+            identifier: "AGENT_WAITING",
+            actions: [approveAction, replyAction, skipAction, openAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        let completedCategory = UNNotificationCategory(
+            identifier: "AGENT_COMPLETED",
+            actions: [replyAction, openAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([waitingCategory, completedCategory])
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func postWatchNotification(chat: WatchChatItem, isWaiting: Bool) {
+        let content = UNMutableNotificationContent()
+        if isWaiting {
+            content.title = "🟠 Waiting for reply · \(chat.projectName)"
+            content.subtitle = chat.title
+            let qText = (chat.pendingQuestionText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            content.body = qText.isEmpty ? "Agent is waiting for your input" : qText
+            content.categoryIdentifier = "AGENT_WAITING"
+        } else {
+            content.title = "✅ Done · \(chat.projectName)"
+            content.subtitle = chat.title
+            content.body = "Agent finished the task"
+            content.categoryIdentifier = "AGENT_COMPLETED"
+        }
+        content.sound = .default
+        content.userInfo = [
+            "chatId": chat.id,
+            "projectId": chat.projectId,
+            "type": isWaiting ? "waiting" : "completed"
+        ]
+
+        let reqId = "agy-watch-\(isWaiting ? "wait" : "done")-\(chat.id)"
+        let request = UNNotificationRequest(identifier: reqId, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func scheduleNextBackgroundRefresh() {
+        let targetDate = Date(timeIntervalSinceNow: 5 * 60)
+        WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: targetDate, userInfo: nil) { _ in }
+    }
+
+    // MARK: - WatchConnectivity (Receive QR config from iPhone)
+
+    private func activateWatchConnectivity() {
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        wc.delegate = self
+        wc.activate()
+    }
+
+    private func applyContextFromPhone(_ ctx: [String: Any]) {
+        if let lan = ctx["hostAddress"] as? String, !lan.isEmpty {
+            self.hostAddress = lan
+        }
+        if let remote = ctx["remoteURL"] as? String {
+            self.remoteURL = remote
+        }
+        if let token = ctx["authToken"] as? String {
+            self.authToken = token
+        }
+        Task { await self.refreshStatus() }
+    }
+}
+
+extension BridgeClient: WCSessionDelegate {
+    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        let received = session.receivedApplicationContext
+        if !received.isEmpty {
+            Task { @MainActor in
+                self.applyContextFromPhone(received)
+            }
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        Task { @MainActor in
+            self.applyContextFromPhone(applicationContext)
+        }
+    }
+}
+
+extension BridgeClient: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        let chatId = notification.request.content.userInfo["chatId"] as? String
+        let viewingSameChat = await MainActor.run {
+            chatId != nil && self.currentlyViewedChatId == chatId
+        }
+        if viewingSameChat {
+            return []
+        }
+        return [.banner, .sound, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let info = response.notification.request.content.userInfo
+        let chatId = info["chatId"] as? String ?? ""
+        let projectId = info["projectId"] as? String ?? ""
+        let notifType = info["type"] as? String ?? ""
+
+        if response.actionIdentifier == "APPROVE_ACTION", !chatId.isEmpty {
+            await MainActor.run {
+                Task {
+                    let ans = await self.answerQuestion(
+                        chatId: chatId,
+                        projectId: projectId,
+                        answers: [QuestionAnswerPayload(optionIndices: [0], writeIn: "", skip: false)],
+                        action: "submit"
+                    )
+                    if !ans.ok {
+                        _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: "Yes, continue")
+                    }
+                }
+            }
+            return
+        }
+
+        if response.actionIdentifier == "SKIP_ACTION", !chatId.isEmpty {
+            await MainActor.run {
+                Task {
+                    _ = await self.answerQuestion(chatId: chatId, projectId: projectId, answers: [], action: "skip")
+                }
+            }
+            return
+        }
+
+        if response.actionIdentifier == "REPLY_ACTION",
+           let textResp = response as? UNTextInputNotificationResponse {
+            let replyText = textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !replyText.isEmpty && !chatId.isEmpty {
+                await MainActor.run {
+                    Task {
+                        if notifType == "waiting" {
+                            let ans = await self.answerQuestion(
+                                chatId: chatId,
+                                projectId: projectId,
+                                answers: [QuestionAnswerPayload(optionIndices: [], writeIn: replyText, skip: false)],
+                                action: "submit"
+                            )
+                            if !ans.ok {
+                                _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+                            }
+                        } else {
+                            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if !chatId.isEmpty {
+            await MainActor.run {
+                self.pendingDeepLinkChatId = chatId
+            }
+        }
+    }
+}

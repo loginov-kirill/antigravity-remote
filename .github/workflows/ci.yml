@@ -1,0 +1,34 @@
+name: Build macOS & iOS Targets
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-macos-hud:
+    name: macOS HUD & Bridge (Swift)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile AntigravityHUD.app
+        working-directory: antigravity-hud
+        run: |
+          make clean
+          make
+          test -x bin/AntigravityHUD.app/Contents/MacOS/AntigravityHUD
+
+  build-ios-remote:
+    name: iOS App, Widgets & Share Extension
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Typecheck & Build AntigravityRemote (iOS Simulator)
+        run: |
+          xcodebuild \
+            -project antigravity-watch/AntigravityWatch.xcodeproj \
+            -scheme AntigravityRemote \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tail -n 40

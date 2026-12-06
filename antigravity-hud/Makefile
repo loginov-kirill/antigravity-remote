@@ -1,0 +1,59 @@
+XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
+ifneq ($(XCODE_APP),)
+SWIFTC := $(XCODE_APP)/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc
+SDK_PATH := $(XCODE_APP)/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SDK_FLAG := -sdk $(SDK_PATH)
+else
+SWIFTC := swiftc
+SDK_FLAG :=
+endif
+
+SWIFT_FLAGS = -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 $(SDK_FLAG)
+FRAMEWORKS = -framework Cocoa -framework Carbon -framework SwiftUI -framework Network -framework AVFoundation -framework CoreAudio -framework Speech -framework CoreImage -framework CryptoKit -framework Security -framework IOKit -lsqlite3 -lz
+
+BIN_DIR = bin
+APP_BUNDLE = $(BIN_DIR)/AntigravityHUD.app
+APP_MACOS = $(APP_BUNDLE)/Contents/MacOS
+APP_RESOURCES = $(APP_BUNDLE)/Contents/Resources
+TARGET = $(APP_MACOS)/AntigravityHUD
+SRCS = $(wildcard src/*.swift)
+
+all: $(TARGET)
+
+$(TARGET): $(SRCS) Info.plist
+	@mkdir -p $(APP_MACOS) $(APP_RESOURCES)
+	SDKROOT= $(SWIFTC) $(SWIFT_FLAGS) $(FRAMEWORKS) $(SRCS) -o $(TARGET)
+	@cp Info.plist $(APP_BUNDLE)/Contents/Info.plist
+	@if [ -f "resources/AppIcon.icns" ]; then \
+		cp "resources/AppIcon.icns" "$(APP_RESOURCES)/AppIcon.icns"; \
+	fi
+	@codesign --force --deep --sign - -r='designated => identifier "com.solotounicorn.AntigravityHUD"' $(APP_BUNDLE)
+	@ln -sf AntigravityHUD.app/Contents/MacOS/AntigravityHUD $(BIN_DIR)/AntigravityHUD
+
+run: $(TARGET)
+	@pkill -x AntigravityHUD 2>/dev/null || true
+	@if launchctl print gui/$$(id -u)/com.solotounicorn.AntigravityHUD >/dev/null 2>&1; then \
+		launchctl kickstart -k gui/$$(id -u)/com.solotounicorn.AntigravityHUD; \
+	else \
+		sleep 0.2; \
+		open $(APP_BUNDLE); \
+	fi
+
+clean:
+	rm -rf $(BIN_DIR)
+
+install: $(TARGET)
+	install -d /Applications
+	rm -rf /Applications/AntigravityHUD.app
+	cp -R $(APP_BUNDLE) /Applications/
+
+restart: install
+	@pkill -x AntigravityHUD 2>/dev/null || true
+	@if launchctl print gui/$$(id -u)/com.solotounicorn.AntigravityHUD >/dev/null 2>&1; then \
+		launchctl kickstart -k gui/$$(id -u)/com.solotounicorn.AntigravityHUD; \
+	else \
+		sleep 0.2; \
+		open /Applications/AntigravityHUD.app; \
+	fi
+
+.PHONY: all run clean install restart
