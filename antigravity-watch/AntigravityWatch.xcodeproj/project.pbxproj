@@ -1,0 +1,754 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AA0000010000000000000001 /* AntigravityWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* AntigravityWatchApp.swift */; };
+		AA0000020000000000000001 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* Models.swift */; };
+		AA0000030000000000000001 /* BridgeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* BridgeClient.swift */; };
+		AA0000040000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* ContentView.swift */; };
+		AA0000050000000000000001 /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* ChatDetailView.swift */; };
+		AA0000060000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* SettingsView.swift */; };
+		AA0000080000000000000001 /* VoiceRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000001 /* VoiceRecorder.swift */; };
+		AA0000070000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* Assets.xcassets */; };
+		AA0000110000000000000001 /* AntigravityRemoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000001 /* AntigravityRemoteApp.swift */; };
+		AA0000120000000000000001 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* Models.swift */; };
+		AA0000130000000000000001 /* iOSBridgeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000001 /* iOSBridgeClient.swift */; };
+		AA0000140000000000000001 /* iOSContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000140000000000000001 /* iOSContentView.swift */; };
+		AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000001 /* AntigravityLiveActivity.swift */; };
+		AA0000180000000000000001 /* AntigravityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000180000000000000001 /* AntigravityIntents.swift */; };
+		AA0000190000000000000001 /* iOSVoiceRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000190000000000000001 /* iOSVoiceRecorder.swift */; };
+		AA0000200000000000000001 /* AntigravityLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000200000000000000001 /* AntigravityLiveActivityWidget.swift */; };
+		AA0000210000000000000001 /* AntigravityLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000001 /* AntigravityLiveActivity.swift */; };
+		AA0000220000000000000001 /* AntigravityWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC0000030000000000000001 /* AntigravityWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA0000230000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
+		AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000230000000000000001 /* LivePreviewsHubView.swift */; };
+		AA0000300000000000000001 /* AnalyticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000300000000000000001 /* AnalyticsView.swift */; };
+		AA0000250000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
+		AA0000260000000000000001 /* AntigravityHomeWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000240000000000000001 /* AntigravityHomeWidgets.swift */; };
+		AA0000270000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000270000000000000001 /* ShareViewController.swift */; };
+		AA0000280000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
+		AA0000290000000000000001 /* AntigravityShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC0000040000000000000001 /* AntigravityShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA0000150000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000001 /* Assets.xcassets */; };
+		AA0000160000000000000001 /* AntigravityWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = CC0000010000000000000001 /* AntigravityWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		550000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FF0000010000000000000001;
+			remoteInfo = AntigravityWatch;
+		};
+		550000020000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FF0000030000000000000001;
+			remoteInfo = AntigravityWidgets;
+		};
+		550000030000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FF0000040000000000000001;
+			remoteInfo = AntigravityShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		660000010000000000000001 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				AA0000160000000000000001 /* AntigravityWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		660000020000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA0000220000000000000001 /* AntigravityWidgets.appex in Embed Foundation Extensions */,
+				AA0000290000000000000001 /* AntigravityShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		BB0000010000000000000001 /* AntigravityWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityWatchApp.swift; sourceTree = "<group>"; };
+		BB0000020000000000000001 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		BB0000030000000000000001 /* BridgeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeClient.swift; sourceTree = "<group>"; };
+		BB0000040000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		BB0000050000000000000001 /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatDetailView.swift; sourceTree = "<group>"; };
+		BB0000060000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		BB0000090000000000000001 /* VoiceRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecorder.swift; sourceTree = "<group>"; };
+		BB0000070000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BB0000080000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0000110000000000000001 /* AntigravityRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityRemoteApp.swift; sourceTree = "<group>"; };
+		BB0000130000000000000001 /* iOSBridgeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSBridgeClient.swift; sourceTree = "<group>"; };
+		BB0000140000000000000001 /* iOSContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSContentView.swift; sourceTree = "<group>"; };
+		BB0000170000000000000001 /* AntigravityLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityLiveActivity.swift; sourceTree = "<group>"; };
+		BB0000180000000000000001 /* AntigravityIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityIntents.swift; sourceTree = "<group>"; };
+		BB0000190000000000000001 /* iOSVoiceRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSVoiceRecorder.swift; sourceTree = "<group>"; };
+		BB0000200000000000000001 /* AntigravityLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityLiveActivityWidget.swift; sourceTree = "<group>"; };
+		BB0000210000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0000220000000000000001 /* SharedBridgeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedBridgeStore.swift; sourceTree = "<group>"; };
+		BB0000230000000000000001 /* LivePreviewsHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePreviewsHubView.swift; sourceTree = "<group>"; };
+		BB0000300000000000000001 /* AnalyticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsView.swift; sourceTree = "<group>"; };
+		BB0000240000000000000001 /* AntigravityHomeWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityHomeWidgets.swift; sourceTree = "<group>"; };
+		BB0000250000000000000001 /* AntigravityRemote.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityRemote.entitlements; sourceTree = "<group>"; };
+		BB0000260000000000000001 /* AntigravityWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityWidgets.entitlements; sourceTree = "<group>"; };
+		BB0000270000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		BB0000280000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0000290000000000000001 /* AntigravityShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityShare.entitlements; sourceTree = "<group>"; };
+		BB0000150000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BB0000160000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CC0000010000000000000001 /* AntigravityWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AntigravityWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0000020000000000000001 /* AntigravityRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AntigravityRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0000030000000000000001 /* AntigravityWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AntigravityWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0000040000000000000001 /* AntigravityShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AntigravityShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DD0000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD0000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD0000030000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD0000040000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		EE0000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				EE0000060000000000000001 /* Shared */,
+				EE0000040000000000000001 /* AntigravityRemote */,
+				EE0000020000000000000001 /* AntigravityWatch */,
+				EE0000050000000000000001 /* AntigravityWidgets */,
+				EE0000070000000000000001 /* AntigravityShare */,
+				EE0000030000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		EE0000060000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000220000000000000001 /* SharedBridgeStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		EE0000070000000000000001 /* AntigravityShare */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000270000000000000001 /* ShareViewController.swift */,
+				BB0000280000000000000001 /* Info.plist */,
+				BB0000290000000000000001 /* AntigravityShare.entitlements */,
+			);
+			path = AntigravityShare;
+			sourceTree = "<group>";
+		};
+		EE0000020000000000000001 /* AntigravityWatch */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000010000000000000001 /* AntigravityWatchApp.swift */,
+				BB0000020000000000000001 /* Models.swift */,
+				BB0000030000000000000001 /* BridgeClient.swift */,
+				BB0000040000000000000001 /* ContentView.swift */,
+				BB0000050000000000000001 /* ChatDetailView.swift */,
+				BB0000060000000000000001 /* SettingsView.swift */,
+				BB0000090000000000000001 /* VoiceRecorder.swift */,
+				BB0000070000000000000001 /* Assets.xcassets */,
+				BB0000080000000000000001 /* Info.plist */,
+			);
+			path = AntigravityWatch;
+			sourceTree = "<group>";
+		};
+		EE0000030000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				CC0000020000000000000001 /* AntigravityRemote.app */,
+				CC0000010000000000000001 /* AntigravityWatch.app */,
+				CC0000030000000000000001 /* AntigravityWidgets.appex */,
+				CC0000040000000000000001 /* AntigravityShare.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EE0000040000000000000001 /* AntigravityRemote */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000110000000000000001 /* AntigravityRemoteApp.swift */,
+				BB0000130000000000000001 /* iOSBridgeClient.swift */,
+				BB0000140000000000000001 /* iOSContentView.swift */,
+				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
+				BB0000300000000000000001 /* AnalyticsView.swift */,
+				BB0000170000000000000001 /* AntigravityLiveActivity.swift */,
+				BB0000180000000000000001 /* AntigravityIntents.swift */,
+				BB0000190000000000000001 /* iOSVoiceRecorder.swift */,
+				BB0000150000000000000001 /* Assets.xcassets */,
+				BB0000160000000000000001 /* Info.plist */,
+				BB0000250000000000000001 /* AntigravityRemote.entitlements */,
+			);
+			path = AntigravityRemote;
+			sourceTree = "<group>";
+		};
+		EE0000050000000000000001 /* AntigravityWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000200000000000000001 /* AntigravityLiveActivityWidget.swift */,
+				BB0000240000000000000001 /* AntigravityHomeWidgets.swift */,
+				BB0000210000000000000001 /* Info.plist */,
+				BB0000260000000000000001 /* AntigravityWidgets.entitlements */,
+			);
+			path = AntigravityWidgets;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FF0000010000000000000001 /* AntigravityWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000020000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityWatch" */;
+			buildPhases = (
+				220000010000000000000001 /* Sources */,
+				DD0000010000000000000001 /* Frameworks */,
+				330000010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AntigravityWatch;
+			productName = AntigravityWatch;
+			productReference = CC0000010000000000000001 /* AntigravityWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		FF0000020000000000000001 /* AntigravityRemote */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000030000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityRemote" */;
+			buildPhases = (
+				220000020000000000000001 /* Sources */,
+				DD0000020000000000000001 /* Frameworks */,
+				330000020000000000000001 /* Resources */,
+				660000010000000000000001 /* Embed Watch Content */,
+				660000020000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				770000010000000000000001 /* PBXTargetDependency */,
+				770000020000000000000001 /* PBXTargetDependency */,
+				770000030000000000000001 /* PBXTargetDependency */,
+			);
+			name = AntigravityRemote;
+			productName = AntigravityRemote;
+			productReference = CC0000020000000000000001 /* AntigravityRemote.app */;
+			productType = "com.apple.product-type.application";
+		};
+		FF0000030000000000000001 /* AntigravityWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000040000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityWidgets" */;
+			buildPhases = (
+				220000030000000000000001 /* Sources */,
+				DD0000030000000000000001 /* Frameworks */,
+				330000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AntigravityWidgets;
+			productName = AntigravityWidgets;
+			productReference = CC0000030000000000000001 /* AntigravityWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		FF0000040000000000000001 /* AntigravityShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000050000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityShare" */;
+			buildPhases = (
+				220000040000000000000001 /* Sources */,
+				DD0000040000000000000001 /* Frameworks */,
+				330000040000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AntigravityShare;
+			productName = AntigravityShare;
+			productReference = CC0000040000000000000001 /* AntigravityShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		000000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 110000010000000000000001 /* Build configuration list for PBXProject "AntigravityWatch" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ru,
+				en,
+				Base,
+			);
+			mainGroup = EE0000010000000000000001;
+			productRefGroup = EE0000030000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				FF0000020000000000000001 /* AntigravityRemote */,
+				FF0000010000000000000001 /* AntigravityWatch */,
+				FF0000030000000000000001 /* AntigravityWidgets */,
+				FF0000040000000000000001 /* AntigravityShare */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		330000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000070000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		330000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000150000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		330000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		330000040000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		220000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000010000000000000001 /* AntigravityWatchApp.swift in Sources */,
+				AA0000020000000000000001 /* Models.swift in Sources */,
+				AA0000030000000000000001 /* BridgeClient.swift in Sources */,
+				AA0000040000000000000001 /* ContentView.swift in Sources */,
+				AA0000050000000000000001 /* ChatDetailView.swift in Sources */,
+				AA0000060000000000000001 /* SettingsView.swift in Sources */,
+				AA0000080000000000000001 /* VoiceRecorder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		220000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000110000000000000001 /* AntigravityRemoteApp.swift in Sources */,
+				AA0000120000000000000001 /* Models.swift in Sources */,
+				AA0000230000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000130000000000000001 /* iOSBridgeClient.swift in Sources */,
+				AA0000140000000000000001 /* iOSContentView.swift in Sources */,
+				AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */,
+				AA0000300000000000000001 /* AnalyticsView.swift in Sources */,
+				AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */,
+				AA0000180000000000000001 /* AntigravityIntents.swift in Sources */,
+				AA0000190000000000000001 /* iOSVoiceRecorder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		220000030000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000250000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000200000000000000001 /* AntigravityLiveActivityWidget.swift in Sources */,
+				AA0000260000000000000001 /* AntigravityHomeWidgets.swift in Sources */,
+				AA0000210000000000000001 /* AntigravityLiveActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		220000040000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000280000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000270000000000000001 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		770000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FF0000010000000000000001 /* AntigravityWatch */;
+			targetProxy = 550000010000000000000001 /* PBXContainerItemProxy */;
+		};
+		770000020000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FF0000030000000000000001 /* AntigravityWidgets */;
+			targetProxy = 550000020000000000000001 /* PBXContainerItemProxy */;
+		};
+		770000030000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FF0000040000000000000001 /* AntigravityShare */;
+			targetProxy = 550000030000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		440000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 19;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		440000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 19;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				MARKETING_VERSION = 1.0;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		440000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		440000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		440000050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AntigravityRemote/AntigravityRemote.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityRemote/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		440000060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AntigravityRemote/AntigravityRemote.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityRemote/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		440000070000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AntigravityWidgets/AntigravityWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.Widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG WIDGET_EXTENSION $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		440000080000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AntigravityWidgets/AntigravityWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.Widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "WIDGET_EXTENSION $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		440000090000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AntigravityShare/AntigravityShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.Share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG SHARE_EXTENSION $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		440000100000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AntigravityShare/AntigravityShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravityShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.Share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "SHARE_EXTENSION $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		110000010000000000000001 /* Build configuration list for PBXProject "AntigravityWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				440000010000000000000001 /* Debug */,
+				440000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		110000020000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				440000030000000000000001 /* Debug */,
+				440000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		110000030000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityRemote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				440000050000000000000001 /* Debug */,
+				440000060000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		110000040000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				440000070000000000000001 /* Debug */,
+				440000080000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		110000050000000000000001 /* Build configuration list for PBXNativeTarget "AntigravityShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				440000090000000000000001 /* Debug */,
+				440000100000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 000000010000000000000001 /* Project object */;
+}

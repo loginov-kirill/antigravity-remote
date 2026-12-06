@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>AntigravityHUD</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.solotounicorn.AntigravityHUD</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Antigravity HUD</string>
+    <key>CFBundleDisplayName</key>
+    <string>Antigravity HUD</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Antigravity HUD uses the local network so your Apple Watch and iPhone can monitor active agents and send voice replies.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Antigravity HUD uses your microphone to listen for your wake word and dictate new chat messages hands-free.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Antigravity HUD uses speech recognition to detect your wake word and transcribe voice commands into text for Antigravity chats.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_antigravity-hud._tcp</string>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.solotounicorn.AntigravityHUD.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>antigravity-hud</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

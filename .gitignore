@@ -1,0 +1,35 @@
+# Build & Derived Artifacts
+build/
+.build/
+bin/
+DerivedData/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Xcode User State & Local Code Signing Overrides
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+LocalSigning.xcconfig
+LocalBootstrap.plist
+LocalSecrets.json
+
+# Signed Local Shortcuts (generated per-host via build_shortcut.py)
+*.shortcut
+
+# macOS & Editor Metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+*~
+.swp
+
+# Environment & Local Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision

@@ -1,0 +1,5703 @@
+import Foundation
+import Network
+import SwiftUI
+import UIKit
+import UserNotifications
+import BackgroundTasks
+import WatchConnectivity
+import WidgetKit
+
+enum BridgeTransport: String {
+    case lan
+    case internet
+    case offline
+
+    var label: String {
+        switch self {
+        case .lan: return "Wi-Fi (LAN)"
+        case .internet: return "Internet (HTTPS)"
+        case .offline: return "Offline"
+        }
+    }
+}
+
+struct PendingAttachment: Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    let data: Data
+    let thumbnail: UIImage?
+
+    init(id: UUID = UUID(), name: String, data: Data, thumbnail: UIImage?) {
+        self.id = id
+        self.name = name
+        self.data = data
+        self.thumbnail = thumbnail
+    }
+
+    static func == (lhs: PendingAttachment, rhs: PendingAttachment) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
+struct PersistedAttachmentRef: Codable, Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    let fileNameOnDisk: String
+    let byteCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, fileNameOnDisk, byteCount
+    }
+
+    init(id: UUID, name: String, fileNameOnDisk: String, byteCount: Int) {
+        self.id = id
+        self.name = name
+        self.fileNameOnDisk = fileNameOnDisk
+        self.byteCount = byteCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Attachment"
+        self.fileNameOnDisk = try c.decode(String.self, forKey: .fileNameOnDisk)
+        self.byteCount = try c.decodeIfPresent(Int.self, forKey: .byteCount) ?? 0
+    }
+}
+
+struct OutboxMessage: Codable, Identifiable, Equatable {
+    enum Status: String, Codable, Equatable {
+        case sending
+        case failed
+    }
+
+    let id: UUID
+    let chatId: String
+    let projectId: String
+    let text: String
+    let attachments: [PersistedAttachmentRef]
+    let createdAt: Date
+    var status: Status
+    var lastError: String?
+    let forceSend: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, chatId, projectId, text, attachments, createdAt, status, lastError, forceSend
+    }
+
+    init(
+        id: UUID,
+        chatId: String,
+        projectId: String,
+        text: String,
+        attachments: [PersistedAttachmentRef],
+        createdAt: Date,
+        status: Status,
+        lastError: String?,
+        forceSend: Bool = false
+    ) {
+        self.id = id
+        self.chatId = chatId
+        self.projectId = projectId
+        self.text = text
+        self.attachments = attachments
+        self.createdAt = createdAt
+        self.status = status
+        self.lastError = lastError
+        self.forceSend = forceSend
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.chatId = try c.decode(String.self, forKey: .chatId)
+        self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? ""
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.attachments = try c.decodeIfPresent([PersistedAttachmentRef].self, forKey: .attachments) ?? []
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .failed
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.forceSend = try c.decodeIfPresent(Bool.self, forKey: .forceSend) ?? false
+    }
+}
+
+struct SavedChatDraft: Codable, Equatable {
+    let chatId: String
+    var text: String
+    var attachments: [PersistedAttachmentRef]
+    var updatedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case chatId, text, attachments, updatedAt
+    }
+
+    init(chatId: String, text: String, attachments: [PersistedAttachmentRef], updatedAt: Date) {
+        self.chatId = chatId
+        self.text = text
+        self.attachments = attachments
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.chatId = try c.decode(String.self, forKey: .chatId)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.attachments = try c.decodeIfPresent([PersistedAttachmentRef].self, forKey: .attachments) ?? []
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+}
+
+struct CachedChatStream: Codable, Equatable {
+    var messages: [WatchMessage]
+    var liveThinking: String?
+    var liveTools: [String]?
+    var queuedMessages: [QueuedMessage]?
+    var pendingQuestions: [PendingQuestion]?
+    var agentError: AgentErrorInfo?
+    var etag: String?
+    var savedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case messages, liveThinking, liveTools, queuedMessages, pendingQuestions, agentError, etag, savedAt
+    }
+
+    init(
+        messages: [WatchMessage],
+        liveThinking: String? = nil,
+        liveTools: [String]? = nil,
+        queuedMessages: [QueuedMessage]? = nil,
+        pendingQuestions: [PendingQuestion]? = nil,
+        agentError: AgentErrorInfo? = nil,
+        etag: String? = nil,
+        savedAt: Date? = Date()
+    ) {
+        self.messages = messages
+        self.liveThinking = liveThinking
+        self.liveTools = liveTools
+        self.queuedMessages = queuedMessages
+        self.pendingQuestions = pendingQuestions
+        self.agentError = agentError
+        self.etag = etag
+        self.savedAt = savedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self),
+           let msgs = try? c.decodeIfPresent([WatchMessage].self, forKey: .messages) {
+            self.messages = msgs
+            self.liveThinking = try? c.decodeIfPresent(String.self, forKey: .liveThinking)
+            self.liveTools = try? c.decodeIfPresent([String].self, forKey: .liveTools)
+            self.queuedMessages = try? c.decodeIfPresent([QueuedMessage].self, forKey: .queuedMessages)
+            self.pendingQuestions = try? c.decodeIfPresent([PendingQuestion].self, forKey: .pendingQuestions)
+            self.agentError = try? c.decodeIfPresent(AgentErrorInfo.self, forKey: .agentError)
+            self.etag = try? c.decodeIfPresent(String.self, forKey: .etag)
+            self.savedAt = try? c.decodeIfPresent(Date.self, forKey: .savedAt)
+            return
+        }
+        // Backward compatibility with v1 flat `[WatchMessage]` cache files
+        let single = try decoder.singleValueContainer()
+        self.messages = try single.decode([WatchMessage].self)
+        self.liveThinking = nil
+        self.liveTools = nil
+        self.queuedMessages = nil
+        self.pendingQuestions = nil
+        self.agentError = nil
+        self.etag = nil
+        self.savedAt = nil
+    }
+}
+
+@MainActor
+final class iOSBridgeClient: NSObject, ObservableObject {
+    static let shared = iOSBridgeClient()
+
+    private static let defaultHostKey = "bridgeHostAddress"
+    private static let remoteURLKey = "bridgeRemoteURL"
+    private static let authTokenKey = "bridgeAuthToken"
+    private static let rendezvousGistIdKey = "bridgeRendezvousGistIdV1"
+    private static let hostNameKey = "bridgeHostNameV1"
+    private static let lastWorkingTransportKey = "bridgeLastWorkingTransportV1"
+    private static let analyticsRangeDaysKey = "analyticsRangeDaysV1"
+    private static let notifyCompleteKey = "notifyOnComplete"
+    private static let notifyWaitingKey = "notifyOnWaiting"
+    private static let savedPhasesKey = "savedChatPhasesV1"
+    private static let didMigrateCacheV2Key = "didMigrateCacheToAppSupportV2"
+    static let bgRefreshTaskId = "com.solotounicorn.AntigravityRemote.refresh"
+    private static let fallbackDefaultHost = ""
+
+    @Published var hostAddress: String {
+        didSet {
+            UserDefaults.standard.set(hostAddress, forKey: Self.defaultHostKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var remoteURL: String {
+        didSet {
+            UserDefaults.standard.set(remoteURL, forKey: Self.remoteURLKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var authToken: String {
+        didSet {
+            UserDefaults.standard.set(authToken, forKey: Self.authTokenKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var rendezvousGistId: String {
+        didSet {
+            UserDefaults.standard.set(rendezvousGistId, forKey: Self.rendezvousGistIdKey)
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var isAutoDiscovering = false
+
+    @Published var activeTransport: BridgeTransport = .offline
+    @Published var isConnected = false
+    @Published var hostName = "Mac" {
+        didSet {
+            if !hostName.isEmpty {
+                UserDefaults.standard.set(hostName, forKey: Self.hostNameKey)
+            }
+        }
+    }
+    @Published var activeChats: [WatchChatItem] = []
+    @Published var recentChats: [WatchChatItem] = []
+    @Published var pinnedChats: [WatchChatItem] = []
+    @Published var recentChatsTotal = 0
+    @Published var hasMoreRecentChats = false
+    @Published var isLoadingMoreRecentChats = false
+    @Published var lastRecentLoadFailed = false
+    @Published var recentPaginationRetryTick = 0
+    @Published var searchedRecentChats: [WatchChatItem] = []
+    @Published var searchedRecentTotal = 0
+    @Published var hasMoreSearchedRecentChats = false
+    @Published var isLoadingSearchedRecentChats = false
+    @Published var archivedChats: [WatchChatItem] = []
+    @Published var archivedChatsTotal = 0
+    @Published var hasMoreArchivedChats = false
+    @Published var isLoadingArchivedChats = false
+    @Published var projects: [WatchProjectGroup] = []
+    @Published var activeCount = 0
+    @Published var waitingCount = 0
+    @Published var completedCount = 0
+    @Published var lastError: String?
+    @Published var discoveredMacs: [DiscoveredMac] = []
+    @Published var availableModels: [WatchModelOption] = []
+    @Published var currentModel: String = ""
+    @Published var isSwitchingModel = false
+    @Published var accountStatus: AccountStatusResponse?
+    @Published var isLoadingAccount = false
+    @Published var accountError: String?
+    @Published var slashCommands: [WatchSlashCommand] = WatchSlashCommand.defaultBuiltIns
+    @Published var pairingNotice: String?
+    @Published var notificationsAuthorized = false
+    @Published var notifyOnComplete: Bool {
+        didSet { UserDefaults.standard.set(notifyOnComplete, forKey: Self.notifyCompleteKey) }
+    }
+    @Published var notifyOnWaiting: Bool {
+        didSet { UserDefaults.standard.set(notifyOnWaiting, forKey: Self.notifyWaitingKey) }
+    }
+    @Published var pendingDeepLinkChatId: String?
+    @Published var pendingSharedPrompt: String?
+    @Published var pendingNewChatProjectId: String = "outside-of-project"
+    @Published var pendingOpenNewChat: Bool = false
+    @Published var pendingOpenLivePreviews: Bool = false
+    @Published var showInstantNewChat: Bool = false
+    @Published var quickNewChatFocusTrigger: Int = 0
+    @Published var didRestoreDrafts: Bool = false
+    @Published var pendingGoHome: Bool = false
+    @Published var isSSEConnected = false
+    @Published var outboxMessages: [OutboxMessage] = []
+    @Published var chatDrafts: [String: SavedChatDraft] = [:]
+    @Published var activeDevPreviewURL: URL? = nil
+    @Published var activeDevPreviewSession: DevPreviewSession? = nil
+    @Published var devPreviewStatus: String? = nil
+    @Published var devPreviewError: String? = nil
+    @Published var localPorts: [LocalPortItem] = []
+    @Published var localPortsCount: Int = 0
+    @Published var activeDevTunnelsCount: Int = 0
+    @Published var isLoadingLocalPorts = false
+    @Published var analytics: AnalyticsResponse? = nil
+    @Published var analyticsRangeDays: Int = 7 {
+        didSet {
+            UserDefaults.standard.set(analyticsRangeDays, forKey: Self.analyticsRangeDaysKey)
+        }
+    }
+    @Published var isLoadingAnalytics = false
+    @Published var analyticsError: String? = nil
+    @Published var analyticsLastFetchedAt: Date? = nil
+    @Published var analyticsShowingCachedFallback = false
+    var currentlyViewedChatId: String?
+
+    private var lastWidgetReloadAt: Date = .distantPast
+
+    private var pollTask: Task<Void, Never>?
+    private var sseTask: Task<Void, Never>?
+    private var ntfyRendezvousStreamTask: Task<Void, Never>?
+    private var inFlightRefreshTask: Task<Void, Never>?
+    private var browser: NWBrowser?
+    private var pathMonitor: NWPathMonitor?
+    private var isWiFiAvailable: Bool = true
+    private var lastWorkingTransport: BridgeTransport? {
+        didSet {
+            if let t = lastWorkingTransport, t != .offline {
+                UserDefaults.standard.set(t.rawValue, forKey: Self.lastWorkingTransportKey)
+            }
+        }
+    }
+    private var lastNetworkPathSignature: String = ""
+    private var connectionGeneration: Int = 0
+    private var previousPhases: [String: String] = [:]
+    private var locallySeenCompletedAt: [String: Date] = [:]
+    private var locallySeenCompletedModAt: [String: String] = [:]
+    private var locallyStoppedChatIds: [String: Date] = [:]
+    private var pendingReadSyncChatIds: Set<String> = []
+    private var inFlightReadSyncChatIds: Set<String> = []
+    private var lastAppliedServerTimestamp: Date?
+    private var lastAppliedServerSeq: Int64?
+    private var locallyArchivedAt: [String: Date] = [:]
+    private var locallyRestoredChats: [String: (chat: WatchChatItem, at: Date)] = [:]
+    private var locallyPinnedOverrides: [String: (pinned: Bool, at: Date)] = [:]
+    private var locallyColoredOverrides: [String: (color: String?, at: Date)] = [:]
+    private var pendingColorSyncByChatId: [String: String] = [:]
+    private var inFlightColorSyncChatIds: Set<String> = []
+    private var persistedColorTagsBackup: [String: String] = [:]
+    private var serverChatColors: [String: String] = [:]
+    private var hasReceivedServerChatColors = false
+    private var hasSyncedColorTagsThisSession = false
+    private var hasCompletedFirstPoll = false
+    private var recentChatsNextOffset: Int = 0
+    private var recentChatsReachedEnd: Bool = false
+    private var hasReceivedLiveStatusThisSession: Bool = false
+    private var hasRestoredUnverifiedBootRecentTail: Bool = false
+    private var inFlightLoadMoreRecentTask: Task<Bool, Never>?
+    private var searchedRecentQuery: String = ""
+    private var searchedRecentNextOffset: Int = 0
+    private var searchedRecentGeneration: Int = 0
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var bgGracePollTask: Task<Void, Never>?
+    private var deferredBecomeActiveWorkItem: DispatchWorkItem?
+
+    // Performance caches (O(1) lookups, ETag tracking, RAM stream cache, debounced disk writes)
+    private var chatByIdCache: [String: WatchChatItem] = [:]
+    private var failedOutboxCountCache: [String: Int] = [:]
+    private var chatStreamsMemoryCache: [String: CachedChatStream] = [:]
+    private var chatMessagesLRUOrder: [String] = []
+    private var chatETags: [String: String] = [:]
+    private var endpointETags: [String: String] = [:]
+    private var inMemoryAttachmentData: [String: Data] = [:]
+    private var statusDiskPersistTask: Task<Void, Never>?
+    private var extendedCachePersistTask: Task<Void, Never>?
+    private var syncStatePersistTask: Task<Void, Never>?
+    private var draftDiskPersistTask: Task<Void, Never>?
+    private var slashCommandsFetchedAt: [String: Date] = [:]
+    private var prefetchedChatIds: Set<String> = []
+    private var hasRefreshedModelsThisSession = false
+    private var hasRefreshedAccountThisSession = false
+    private var didRunStorageMaintenanceThisSession = false
+
+    private let lanSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.5
+        cfg.timeoutIntervalForResource = 3.5
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.httpShouldUsePipelining = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
+
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10.0
+        cfg.timeoutIntervalForResource = 18.0
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.httpShouldUsePipelining = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
+
+    private let sseSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 45.0
+        cfg.timeoutIntervalForResource = 3600.0
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 2
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
+
+    private nonisolated static func decodeInBackground<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
+        try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(type, from: data)
+        }.value
+    }
+
+    private func rebuildChatLookupCache() {
+        var map: [String: WatchChatItem] = [:]
+        map.reserveCapacity(activeChats.count + recentChats.count + searchedRecentChats.count + pinnedChats.count + archivedChats.count + 32)
+        for item in archivedChats {
+            map[item.id] = item
+        }
+        for item in searchedRecentChats {
+            map[item.id] = item
+        }
+        for group in projects {
+            for item in group.chats {
+                map[item.id] = item
+            }
+        }
+        for item in pinnedChats {
+            map[item.id] = item
+        }
+        for item in recentChats {
+            map[item.id] = item
+        }
+        for item in activeChats {
+            map[item.id] = item
+        }
+        chatByIdCache = map
+    }
+
+    private func rebuildFailedOutboxCache() {
+        var counts: [String: Int] = [:]
+        for msg in outboxMessages where msg.status == .failed {
+            counts[msg.chatId, default: 0] += 1
+        }
+        failedOutboxCountCache = counts
+    }
+
+    func chat(byId id: String) -> WatchChatItem? {
+        guard let item = chatByIdCache[id] else { return nil }
+        let targetColor = effectiveColorTag(
+            for: id,
+            fallback: item.colorTag,
+            serverColors: hasReceivedServerChatColors ? serverChatColors : nil
+        )
+        if item.resolvedColorTag?.rawValue != targetColor {
+            return item.withColorTag(targetColor)
+        }
+        return item
+    }
+
+    private func effectiveColorTag(
+        for chatId: String,
+        fallback: String?,
+        serverColors: [String: String]?
+    ) -> String? {
+        if let queuedRaw = pendingColorSyncByChatId[chatId] {
+            return ChatColorTag.from(queuedRaw)?.rawValue
+        }
+        if let cov = locallyColoredOverrides[chatId] {
+            return cov.color
+        }
+        if let serverColors {
+            return ChatColorTag.from(serverColors[chatId])?.rawValue
+        }
+        return ChatColorTag.from(fallback)?.rawValue
+    }
+
+    private static func cleanColorMap(_ rawMap: [String: String]?) -> [String: String]? {
+        guard let rawMap else { return nil }
+        var cleaned: [String: String] = [:]
+        cleaned.reserveCapacity(rawMap.count)
+        for (cid, raw) in rawMap where !cid.isEmpty {
+            if let valid = ChatColorTag.from(raw)?.rawValue {
+                cleaned[cid] = valid
+            }
+        }
+        return cleaned
+    }
+
+    private func updateServerColorState(from cleanedServer: [String: String]?) {
+        guard let cleanedServer else { return }
+        let isInitialEmptyLoss = cleanedServer.isEmpty
+            && !self.hasReceivedServerChatColors
+            && !self.hasSyncedColorTagsThisSession
+            && !self.persistedColorTagsBackup.isEmpty
+        if isInitialEmptyLoss {
+            return
+        }
+        self.hasReceivedServerChatColors = true
+        self.serverChatColors = cleanedServer
+
+        var mergedBackup = cleanedServer
+        for (cid, pendingVal) in self.pendingColorSyncByChatId {
+            if let valid = ChatColorTag.from(pendingVal)?.rawValue {
+                mergedBackup[cid] = valid
+            } else {
+                mergedBackup.removeValue(forKey: cid)
+            }
+        }
+        if self.persistedColorTagsBackup != mergedBackup {
+            self.persistedColorTagsBackup = mergedBackup
+            self.scheduleSyncStatePersist()
+        }
+    }
+
+    private override init() {
+        let defaults = UserDefaults.standard
+        let keychainCreds = SharedBridgeStore.loadCredentials()
+
+        var savedHost = defaults.string(forKey: Self.defaultHostKey) ?? ""
+        if savedHost.isEmpty || (savedHost == Self.fallbackDefaultHost && !keychainCreds.hostAddress.isEmpty) {
+            if !keychainCreds.hostAddress.isEmpty {
+                savedHost = keychainCreds.hostAddress
+            }
+        }
+        let isValidURL = savedHost.hasPrefix("http://") || savedHost.hasPrefix("https://")
+        let colonCount = savedHost.filter { $0 == ":" }.count
+        if savedHost.isEmpty || (!isValidURL && (colonCount > 1 || savedHost.contains("%"))) {
+            self.hostAddress = Self.fallbackDefaultHost
+            defaults.set(Self.fallbackDefaultHost, forKey: Self.defaultHostKey)
+        } else {
+            self.hostAddress = savedHost
+            defaults.set(savedHost, forKey: Self.defaultHostKey)
+        }
+
+        let udRemote = defaults.string(forKey: Self.remoteURLKey) ?? ""
+        let resolvedRemote = udRemote.isEmpty ? keychainCreds.remoteURL : udRemote
+        self.remoteURL = resolvedRemote
+        if udRemote.isEmpty && !resolvedRemote.isEmpty {
+            defaults.set(resolvedRemote, forKey: Self.remoteURLKey)
+        }
+
+        let udToken = (defaults.string(forKey: Self.authTokenKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let kcToken = keychainCreds.authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedToken = !udToken.isEmpty
+            ? udToken
+            : (!kcToken.isEmpty ? kcToken : SharedBridgeStore.defaultBootstrapAuthToken)
+        self.authToken = resolvedToken
+        if udToken != resolvedToken {
+            defaults.set(resolvedToken, forKey: Self.authTokenKey)
+        }
+
+        let udGist = (defaults.string(forKey: Self.rendezvousGistIdKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let kcGist = keychainCreds.rendezvousGistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedGist = !udGist.isEmpty
+            ? udGist
+            : (!kcGist.isEmpty ? kcGist : SharedBridgeStore.defaultRendezvousGistId)
+        self.rendezvousGistId = resolvedGist
+        if udGist != resolvedGist {
+            defaults.set(resolvedGist, forKey: Self.rendezvousGistIdKey)
+        }
+
+        let udHostName = defaults.string(forKey: Self.hostNameKey) ?? ""
+        let resolvedHostName = !udHostName.isEmpty
+            ? udHostName
+            : (!keychainCreds.hostName.isEmpty ? keychainCreds.hostName : "Mac")
+        self.hostName = resolvedHostName
+
+        let savedRange = defaults.integer(forKey: Self.analyticsRangeDaysKey)
+        if [7, 14, 30, 90].contains(savedRange) {
+            self.analyticsRangeDays = savedRange
+        }
+
+        if let rawTransport = defaults.string(forKey: Self.lastWorkingTransportKey),
+           let parsedTransport = BridgeTransport(rawValue: rawTransport),
+           parsedTransport != .offline {
+            self.lastWorkingTransport = parsedTransport
+        } else if keychainCreds.preferInternet && !resolvedRemote.isEmpty {
+            self.lastWorkingTransport = .internet
+        }
+
+        if defaults.object(forKey: Self.notifyCompleteKey) == nil {
+            defaults.set(true, forKey: Self.notifyCompleteKey)
+        }
+        if defaults.object(forKey: Self.notifyWaitingKey) == nil {
+            defaults.set(true, forKey: Self.notifyWaitingKey)
+        }
+        self.notifyOnComplete = defaults.bool(forKey: Self.notifyCompleteKey)
+        self.notifyOnWaiting = defaults.bool(forKey: Self.notifyWaitingKey)
+        if let savedPhases = defaults.dictionary(forKey: Self.savedPhasesKey) as? [String: String],
+           !savedPhases.isEmpty {
+            self.previousPhases = savedPhases
+            self.hasCompletedFirstPoll = true
+        }
+
+        super.init()
+        syncCredentialsToSharedStore()
+        restoreBootSnapshotSync()
+        startNetworkPathMonitor()
+        restoreExtendedAndMigrateCacheAsync()
+        restoreOutboxAndDraftsAsync()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.configureNotifications()
+            self?.activateWatchConnectivity()
+        }
+    }
+
+    private func startNetworkPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            let ifaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
+            let sig = "\(path.status)|\(wifi)|\(ifaces)|\(path.isExpensive)"
+            let isSatisfied = (path.status == .satisfied)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wifiChanged = (self.isWiFiAvailable != wifi)
+                let pathChanged = (!self.lastNetworkPathSignature.isEmpty && self.lastNetworkPathSignature != sig)
+                self.isWiFiAvailable = wifi
+                self.lastNetworkPathSignature = sig
+
+                if wifiChanged || pathChanged {
+                    if !wifi && !self.remoteBaseURLString.isEmpty {
+                        self.activeTransport = .internet
+                        self.restartSSEStream()
+                        await self.refreshStatus()
+                    } else if isSatisfied {
+                        self.restartSSEStream()
+                        await self.refreshStatus()
+                    }
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.solotounicorn.AntigravityRemote.PathMonitor"))
+        self.pathMonitor = monitor
+    }
+
+    // MARK: - URL Normalization & Auth
+
+    private func normalizedBaseURL(from raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        if trimmed.isEmpty { return "" }
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return trimmed
+        }
+        return "http://\(trimmed)"
+    }
+
+    var lanBaseURLString: String {
+        normalizedBaseURL(from: hostAddress)
+    }
+
+    var remoteBaseURLString: String {
+        normalizedBaseURL(from: remoteURL)
+    }
+
+    /// Currently active endpoint (uses Internet HTTPS on cellular or when internet transport is active/last-working).
+    var baseURLString: String {
+        let preferInternet = !isWiFiAvailable
+            || activeTransport == .internet
+            || (activeTransport == .offline && lastWorkingTransport == .internet)
+        if preferInternet, !remoteBaseURLString.isEmpty {
+            return remoteBaseURLString
+        }
+        if !lanBaseURLString.isEmpty {
+            return lanBaseURLString
+        }
+        return remoteBaseURLString
+    }
+
+    private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
+        req.setValue("keep-alive", forHTTPHeaderField: "Connection")
+        if let timeout {
+            req.timeoutInterval = timeout
+        }
+        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tok.isEmpty {
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    // MARK: - QR & Deep-Link Pairing
+
+    func openNewChatInstantly(projectId: String? = nil) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            if let projectId, !projectId.isEmpty {
+                self.pendingNewChatProjectId = projectId
+            } else {
+                self.pendingNewChatProjectId = "outside-of-project"
+            }
+            self.showInstantNewChat = true
+            self.quickNewChatFocusTrigger &+= 1
+        }
+    }
+
+    @discardableResult
+    func handlePairingURL(_ url: URL) -> Bool {
+        if url.scheme?.lowercased() == "antigravity-remote" {
+            let host = url.host?.lowercased() ?? ""
+            if host == "chat" {
+                let chatId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !chatId.isEmpty {
+                    self.showInstantNewChat = false
+                    self.pendingDeepLinkChatId = chatId
+                    return true
+                }
+            } else if host == "share" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let text = comps?.queryItems?.first(where: { $0.name == "text" })?.value ?? ""
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.pendingSharedPrompt = text
+                    self.openNewChatInstantly()
+                    return true
+                }
+            } else if host == "new-chat" || host == "newchat" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let projectId = comps?.queryItems?.first(where: { $0.name == "projectId" })?.value
+                self.openNewChatInstantly(projectId: projectId)
+                return true
+            } else if host == "previews" || host == "ports" {
+                self.showInstantNewChat = false
+                self.pendingOpenLivePreviews = true
+                return true
+            } else if host == "home" || host == "chats" {
+                self.showInstantNewChat = false
+                self.pendingGoHome = true
+                return true
+            }
+        }
+        let result = applyPairingString(url.absoluteString)
+        return result.ok
+    }
+
+    /// Validates whether a scanned QR code or pasted string is an Antigravity pairing payload
+    /// (prevents accidentally scanning unrelated QR codes such as `https://accounts.google.com/...`).
+    static func isValidPairingString(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            return false
+        }
+
+        if let comps = URLComponents(string: trimmed), let scheme = comps.scheme?.lowercased() {
+            if scheme == "antigravity-remote" {
+                let host = comps.host?.lowercased() ?? ""
+                if host == "pair" {
+                    let items = comps.queryItems ?? []
+                    let hasEndpoint = items.contains { ($0.name == "url" || $0.name == "lan") && !($0.value ?? "").isEmpty }
+                    return hasEndpoint
+                }
+                return false
+            }
+
+            if scheme == "https" || scheme == "http" {
+                let items = comps.queryItems ?? []
+                let hasToken = items.contains { $0.name == "token" && !($0.value ?? "").isEmpty }
+                if hasToken { return true }
+
+                let host = (comps.host ?? "").lowercased()
+                if host.hasSuffix(".trycloudflare.com")
+                    || host.hasSuffix(".ts.net")
+                    || host.hasSuffix(".local")
+                    || host == "127.0.0.1"
+                    || host == "localhost"
+                    || host.hasPrefix("192.168.")
+                    || host.hasPrefix("10.")
+                    || comps.port == 17389 {
+                    return true
+                }
+                return false
+            }
+
+            return false
+        }
+
+        // Raw host:port fallback (e.g. 192.168.1.100:17389 or mac.local:17389)
+        let parts = trimmed.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2,
+           !parts[0].isEmpty,
+           !parts[0].contains("/"),
+           let port = Int(parts[1]),
+           (1...65535).contains(port) {
+            return true
+        }
+        return false
+    }
+
+    func applyPairingString(_ raw: String) -> (ok: Bool, message: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (false, "Empty QR code")
+        }
+
+        if let comps = URLComponents(string: trimmed) {
+            // 1. Custom scheme: antigravity-remote://pair?url=...&lan=...&token=...&name=...
+            if comps.scheme?.lowercased() == "antigravity-remote" {
+                let items = comps.queryItems ?? []
+                let dict = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+
+                var appliedAny = false
+                if let urlStr = dict["url"], !urlStr.isEmpty {
+                    self.remoteURL = normalizedBaseURL(from: urlStr)
+                    self.activeTransport = .internet
+                    appliedAny = true
+                }
+                if let lanStr = dict["lan"], !lanStr.isEmpty {
+                    self.hostAddress = lanStr
+                    if !appliedAny { self.activeTransport = .lan }
+                    appliedAny = true
+                }
+                if let tokenStr = dict["token"], !tokenStr.isEmpty {
+                    self.authToken = tokenStr
+                }
+                if let gistStr = dict["gist"], !gistStr.isEmpty {
+                    self.rendezvousGistId = gistStr
+                }
+                if let nameStr = dict["name"], !nameStr.isEmpty {
+                    self.hostName = nameStr
+                }
+
+                if appliedAny {
+                    self.connectionGeneration &+= 1
+                    self.lastAppliedServerTimestamp = nil
+                    self.lastAppliedServerSeq = nil
+                    let expectedGen = self.connectionGeneration
+                    self.lastError = nil
+                    self.restartSSEStream()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    self.pairingNotice = "Connecting to \(self.hostName)..."
+                    Task {
+                        await self.refreshStatus()
+                        if !self.isConnected && self.connectionGeneration == expectedGen {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            if self.connectionGeneration == expectedGen {
+                                await self.refreshStatus()
+                            }
+                        }
+                        guard self.connectionGeneration == expectedGen else { return }
+                        if self.isConnected {
+                            self.restartSSEStream()
+                            self.pairingNotice = "✓ Connected (\(self.activeTransport.label))"
+                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                            if self.connectionGeneration == expectedGen {
+                                self.pairingNotice = nil
+                            }
+                        } else {
+                            self.pairingNotice = self.lastError ?? "Connection failed"
+                            try? await Task.sleep(nanoseconds: 4_000_000_000)
+                            if self.connectionGeneration == expectedGen {
+                                self.pairingNotice = nil
+                            }
+                        }
+                    }
+                    return (true, "QR code accepted")
+                }
+            }
+
+            // 2. Direct HTTPS link: https://xxx.trycloudflare.com/?token=SECRET
+            if comps.scheme?.lowercased() == "https" || comps.scheme?.lowercased() == "http" {
+                guard Self.isValidPairingString(trimmed) else {
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    return (false, "Not an Antigravity QR code. Open Antigravity HUD on Mac → Connect iPhone.")
+                }
+
+                let items = comps.queryItems ?? []
+                let dict = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+                var cleanComps = comps
+                cleanComps.query = nil
+                cleanComps.path = ""
+                let base = normalizedBaseURL(from: cleanComps.string ?? trimmed)
+
+                if comps.scheme?.lowercased() == "https" {
+                    self.remoteURL = base
+                    self.activeTransport = .internet
+                } else {
+                    self.hostAddress = base
+                    self.activeTransport = .lan
+                }
+                if let tokenStr = dict["token"], !tokenStr.isEmpty {
+                    self.authToken = tokenStr
+                }
+
+                self.connectionGeneration &+= 1
+                self.lastAppliedServerTimestamp = nil
+                self.lastAppliedServerSeq = nil
+                self.lastError = nil
+                self.restartSSEStream()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, "Address saved")
+            }
+        }
+
+        // 3. Raw IP:port fallback
+        guard Self.isValidPairingString(trimmed) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Not an Antigravity QR code. Open Antigravity HUD on Mac → Connect iPhone.")
+        }
+
+        self.connectionGeneration &+= 1
+        self.lastAppliedServerTimestamp = nil
+        self.lastAppliedServerSeq = nil
+        self.hostAddress = trimmed
+        self.activeTransport = .lan
+        self.lastError = nil
+        self.restartSSEStream()
+        Task { await self.refreshStatus() }
+        return (true, "Address saved")
+    }
+
+    // MARK: - Mac Localhost Preview Tunnel (Open localhost:PORT links from iPhone over Internet)
+
+    static func extractLocalhostPort(from url: URL) -> Int? {
+        guard let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+        guard host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "::1" || host == "[::1]" else {
+            return nil
+        }
+        return url.port ?? (scheme == "https" ? 443 : 80)
+    }
+
+    func openMacLocalhostURL(_ originalURL: URL) {
+        guard let port = Self.extractLocalhostPort(from: originalURL) else { return }
+        let base = baseURLString
+        guard !base.isEmpty, let endpoint = URL(string: "\(base)/api/dev-tunnel") else {
+            showDevPreviewError("Not connected to Mac")
+            return
+        }
+
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        self.devPreviewError = nil
+        self.devPreviewStatus = "Opening localhost:\(port)..."
+
+        var req = makeRequest(url: endpoint, method: "POST", timeout: 30.0)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["port": port])
+
+        Task {
+            do {
+                let (data, response) = try await session.data(for: req)
+                let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+
+                guard httpCode == 200,
+                      (obj["ok"] as? Bool) == true,
+                      let tunnelBase = obj["url"] as? String,
+                      let tunnelComps = URLComponents(string: tunnelBase) else {
+                    let msg = (obj["error"] as? String) ?? "Cannot open localhost:\(port) (HTTP \(httpCode))"
+                    self.devPreviewStatus = nil
+                    self.showDevPreviewError(msg)
+                    return
+                }
+
+                var rewritten = URLComponents(url: originalURL, resolvingAgainstBaseURL: false)
+                rewritten?.scheme = tunnelComps.scheme ?? "https"
+                rewritten?.host = tunnelComps.host
+                rewritten?.port = tunnelComps.port
+
+                self.devPreviewStatus = nil
+                if let finalURL = rewritten?.url ?? URL(string: tunnelBase) {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    let currentChat = self.currentlyViewedChatId.flatMap { self.chat(byId: $0) }
+                    self.activeDevPreviewURL = finalURL
+                    self.activeDevPreviewSession = DevPreviewSession(
+                        url: finalURL,
+                        port: port,
+                        label: "localhost:\(port)",
+                        sourceChatId: currentChat?.id ?? self.currentlyViewedChatId,
+                        sourceProjectId: currentChat?.projectId
+                    )
+                } else {
+                    self.showDevPreviewError("Invalid preview URL")
+                }
+            } catch {
+                self.devPreviewStatus = nil
+                self.showDevPreviewError("Failed to open localhost:\(port): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func fetchLocalPorts(includeSystem: Bool = false) async {
+        let base = baseURLString
+        guard !base.isEmpty,
+              let url = URL(string: "\(base)/api/local-ports\(includeSystem ? "?all=1" : "")") else {
+            return
+        }
+        isLoadingLocalPorts = true
+        defer { isLoadingLocalPorts = false }
+
+        do {
+            let (data, response) = try await session.data(for: makeRequest(url: url, timeout: 10.0))
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
+            let decoded = try await Self.decodeInBackground(LocalPortsResponse.self, from: data)
+            if decoded.ok {
+                let nextPorts = decoded.ports ?? []
+                let portsChanged = (self.localPorts != nextPorts)
+                self.localPorts = nextPorts
+                if let devCount = decoded.devCount {
+                    self.localPortsCount = devCount
+                } else if !includeSystem {
+                    self.localPortsCount = self.localPorts.count
+                }
+                if let activeTunnels = decoded.activeTunnelCount {
+                    self.activeDevTunnelsCount = activeTunnels
+                }
+                if portsChanged && !includeSystem {
+                    scheduleExtendedCachePersist()
+                }
+            }
+        } catch {
+            // Keep cached list on transient error
+        }
+    }
+
+    private var analyticsCacheByRange: [Int: AnalyticsResponse] = [:]
+    private var analyticsFetchedAtByRange: [Int: Date] = [:]
+    private var analyticsRequestGeneration: Int = 0
+
+    func refreshAnalyticsIfStale(maxAge: TimeInterval = 30.0) async {
+        let targetDays = analyticsRangeDays
+        if let lastFetched = analyticsFetchedAtByRange[targetDays],
+           Date().timeIntervalSince(lastFetched) < maxAge,
+           let cached = analyticsCacheByRange[targetDays],
+           cached.storage?.persistedOnMac == true {
+            if self.analytics != cached {
+                self.analytics = cached
+            }
+            return
+        }
+        await fetchAnalytics(days: targetDays, forceRefresh: false)
+    }
+
+    func fetchAnalytics(days: Int? = nil, forceRefresh: Bool = false) async {
+        let targetDays = days ?? analyticsRangeDays
+        analyticsRangeDays = targetDays
+        analyticsRequestGeneration &+= 1
+        let requestGen = analyticsRequestGeneration
+
+        if let cached = analyticsCacheByRange[targetDays] {
+            self.analytics = cached
+            self.analyticsLastFetchedAt = analyticsFetchedAtByRange[targetDays]
+        }
+
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else {
+            if self.analytics == nil {
+                self.analyticsError = "Not connected to Mac"
+            } else {
+                self.analyticsShowingCachedFallback = true
+            }
+            return
+        }
+
+        isLoadingAnalytics = true
+        analyticsError = nil
+        defer {
+            if self.analyticsRequestGeneration == requestGen {
+                self.isLoadingAnalytics = false
+            }
+        }
+
+        let etagKey = "analytics:\(targetDays)"
+        // Only send ETag when we already have a modern snapshot with storage metadata
+        let canUseETag = !forceRefresh
+            && (self.analyticsCacheByRange[targetDays]?.storage?.persistedOnMac == true)
+
+        var lastHTTPCode: Int? = nil
+        var hadNetworkError = false
+
+        for base in candidates {
+            guard let url = URL(string: "\(base)/api/analytics?days=\(targetDays)\(forceRefresh ? "&refresh=1" : "")") else {
+                continue
+            }
+            var req = makeRequest(url: url, timeout: 15.0)
+            if canUseETag, let tag = endpointETags[etagKey] {
+                req.setValue(tag, forHTTPHeaderField: "If-None-Match")
+            }
+
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+
+                if http.statusCode == 304 {
+                    guard self.analyticsRequestGeneration == requestGen || self.analyticsRangeDays == targetDays else {
+                        return
+                    }
+                    let now = Date()
+                    self.analyticsFetchedAtByRange[targetDays] = now
+                    if self.analyticsRangeDays == targetDays {
+                        self.analyticsLastFetchedAt = now
+                        self.analyticsShowingCachedFallback = false
+                        self.analyticsError = nil
+                    }
+                    return
+                }
+
+                guard http.statusCode == 200 else {
+                    lastHTTPCode = http.statusCode
+                    continue
+                }
+
+                let decoded = try await Self.decodeInBackground(AnalyticsResponse.self, from: data)
+                guard decoded.ok else {
+                    lastHTTPCode = 503
+                    continue
+                }
+
+                // Zero-regression guard: never overwrite real cached analytics with a degraded all-zero snapshot
+                let existing = self.analyticsCacheByRange[targetDays]
+                let isSuspiciousZeroDrop = (decoded.storage?.isDegraded == true && decoded.period.totalMessages == 0)
+                    || (decoded.allTime.totalChats == 0 && (existing?.allTime.totalChats ?? 0) > 0)
+                if isSuspiciousZeroDrop, let existing {
+                    if self.analyticsRangeDays == targetDays {
+                        self.analytics = existing
+                        self.analyticsShowingCachedFallback = true
+                    }
+                    return
+                }
+
+                if let newTag = http.value(forHTTPHeaderField: "ETag"), !newTag.isEmpty {
+                    endpointETags[etagKey] = newTag
+                }
+
+                let now = Date()
+                let prev = self.analyticsCacheByRange[targetDays]
+                self.analyticsCacheByRange[targetDays] = decoded
+                self.analyticsFetchedAtByRange[targetDays] = now
+
+                if self.analyticsRangeDays == targetDays {
+                    self.analytics = decoded
+                    self.analyticsLastFetchedAt = now
+                    self.analyticsShowingCachedFallback = false
+                    self.analyticsError = nil
+                }
+                if prev != decoded {
+                    scheduleExtendedCachePersist()
+                }
+                return
+            } catch {
+                hadNetworkError = true
+                continue
+            }
+        }
+
+        // All candidate endpoints failed
+        guard self.analyticsRequestGeneration == requestGen else { return }
+        if self.analytics == nil {
+            if let code = lastHTTPCode {
+                self.analyticsError = "Analytics unavailable (HTTP \(code))"
+            } else if hadNetworkError {
+                self.analyticsError = "Could not load analytics"
+            } else {
+                self.analyticsError = "Not connected to Mac"
+            }
+        } else {
+            self.analyticsShowingCachedFallback = true
+        }
+    }
+
+    func openDevPreview(
+        port: Int,
+        label: String? = nil,
+        path: String = "",
+        sourceChatId: String? = nil,
+        sourceProjectId: String? = nil
+    ) async -> (ok: Bool, url: URL?, error: String?) {
+        let base = baseURLString
+        guard !base.isEmpty, let endpoint = URL(string: "\(base)/api/dev-tunnel") else {
+            return (false, nil, "Not connected to Mac")
+        }
+
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        var req = makeRequest(url: endpoint, method: "POST", timeout: 30.0)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["port": port])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+
+            guard httpCode == 200,
+                  (obj["ok"] as? Bool) == true,
+                  let tunnelBase = obj["url"] as? String else {
+                let msg = (obj["error"] as? String) ?? "Cannot open localhost:\(port) (HTTP \(httpCode))"
+                return (false, nil, msg)
+            }
+
+            let finalStr = path.isEmpty ? tunnelBase : "\(tunnelBase)\(path.hasPrefix("/") ? path : "/\(path)")"
+            guard let finalURL = URL(string: finalStr) else {
+                return (false, nil, "Invalid preview URL")
+            }
+
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let resolvedChat = (sourceChatId ?? currentlyViewedChatId).flatMap { chat(byId: $0) }
+            self.activeDevPreviewURL = finalURL
+            self.activeDevPreviewSession = DevPreviewSession(
+                url: finalURL,
+                port: port,
+                label: label ?? "localhost:\(port)",
+                sourceChatId: sourceChatId ?? resolvedChat?.id,
+                sourceProjectId: sourceProjectId ?? resolvedChat?.projectId
+            )
+            Task { await self.fetchLocalPorts(includeSystem: false) }
+            return (true, finalURL, nil)
+        } catch {
+            return (false, nil, "Failed to open localhost:\(port): \(error.localizedDescription)")
+        }
+    }
+
+    func stopDevTunnel(port: Int) async -> Bool {
+        let base = baseURLString
+        guard !base.isEmpty, let endpoint = URL(string: "\(base)/api/dev-tunnel/stop") else {
+            return false
+        }
+        var req = makeRequest(url: endpoint, method: "POST", timeout: 8.0)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["port": port])
+        do {
+            let (_, resp) = try await session.data(for: req)
+            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+            if ok {
+                await fetchLocalPorts(includeSystem: false)
+            }
+            return ok
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Shared Store Sync (Widgets & Share Extension)
+
+    func syncCredentialsToSharedStore() {
+        let creds = SharedBridgeCredentials(
+            hostAddress: hostAddress,
+            remoteURL: remoteURL,
+            authToken: authToken,
+            hostName: hostName,
+            preferInternet: activeTransport == .internet,
+            rendezvousGistId: rendezvousGistId
+        )
+        SharedBridgeStore.saveCredentials(creds)
+    }
+
+    func syncSnapshotToSharedStore(forceWidgetReload: Bool = false) {
+        let activeSummaries = activeChats.prefix(8).map {
+            SharedChatSummary(
+                id: $0.id,
+                title: $0.title,
+                projectName: $0.projectName,
+                projectId: $0.projectId,
+                phase: $0.phase,
+                currentAction: $0.currentAction,
+                stepCount: $0.stepCount,
+                activeSubagents: $0.activeSubagents,
+                pendingQuestionText: $0.pendingQuestionText
+            )
+        }
+        let recentSummaries = recentChats.prefix(8).map {
+            SharedChatSummary(
+                id: $0.id,
+                title: $0.title,
+                projectName: $0.projectName,
+                projectId: $0.projectId,
+                phase: $0.phase,
+                currentAction: $0.currentAction,
+                stepCount: $0.stepCount,
+                activeSubagents: $0.activeSubagents,
+                pendingQuestionText: $0.pendingQuestionText
+            )
+        }
+        let projectSummaries = projects.prefix(12).map {
+            SharedProjectSummary(
+                id: $0.id,
+                name: $0.name,
+                projectId: $0.projectId,
+                activeCount: $0.activeCount,
+                totalCount: $0.displayTotalCount
+            )
+        }
+
+        let existing = SharedBridgeStore.loadSnapshot()
+        let quotas: [SharedModelQuota]
+        if let rawQuotas = accountStatus?.modelQuotas, !rawQuotas.isEmpty {
+            quotas = rawQuotas.prefix(6).map {
+                SharedModelQuota(
+                    id: $0.id,
+                    name: $0.name,
+                    shortName: SharedModelQuota.deriveShortName(from: $0.name),
+                    remainingFraction: $0.remainingFraction,
+                    remainingPercent: $0.remainingPercent,
+                    resetTime: $0.resetTime
+                )
+            }
+        } else {
+            quotas = existing?.modelQuotas ?? []
+        }
+
+        let tier = accountStatus?.account?.tierName ?? accountStatus?.account?.planName ?? existing?.accountTier
+        let snap = SharedWidgetSnapshot(
+            hostName: hostName,
+            isConnected: isConnected,
+            activeCount: activeCount,
+            waitingCount: waitingCount,
+            localPortsCount: localPortsCount,
+            activeDevTunnelsCount: activeDevTunnelsCount,
+            activeChats: activeSummaries,
+            recentChats: recentSummaries,
+            projects: projectSummaries,
+            modelQuotas: quotas,
+            accountTier: tier,
+            updatedAt: Date()
+        )
+        SharedBridgeStore.saveSnapshot(snap)
+
+        let now = Date()
+        if forceWidgetReload || now.timeIntervalSince(lastWidgetReloadAt) >= 12 {
+            lastWidgetReloadAt = now
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func showDevPreviewError(_ message: String) {
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        self.devPreviewError = message
+        Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            if self.devPreviewError == message {
+                self.devPreviewError = nil
+            }
+        }
+    }
+
+    // MARK: - Polling & Live SSE Stream Lifecycle
+
+    func startPolling() {
+        startBonjourDiscovery()
+        startSSEStream()
+        guard pollTask == nil else { return }
+
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshStatus()
+                let sleepNanos: UInt64 = (self?.isSSEConnected == true) ? 10_000_000_000 : 2_000_000_000
+                try? await Task.sleep(nanoseconds: sleepNanos)
+            }
+        }
+    }
+
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+        stopSSEStream()
+        stopOfflineRendezvousStream()
+    }
+
+    // MARK: - Zero-QR Encrypted Cloud Auto-Discovery & Live Wake Listener
+
+    @discardableResult
+    func discoverAndApplyRendezvousEndpoint(force: Bool = false) async -> Bool {
+        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tok.count >= 16 else { return false }
+        let gist = rendezvousGistId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        isAutoDiscovering = true
+        defer { isAutoDiscovering = false }
+
+        guard let beacon = await SharedRendezvousResolver.shared.resolveLatestEndpoint(
+            authToken: tok,
+            gistId: gist.isEmpty ? SharedBridgeStore.defaultRendezvousGistId : gist,
+            force: force
+        ) else {
+            return false
+        }
+
+        var changed = false
+        let freshRemote = normalizedBaseURL(from: beacon.url)
+        if !freshRemote.isEmpty && freshRemote != remoteBaseURLString {
+            self.remoteURL = freshRemote
+            changed = true
+        }
+        let freshLAN = beacon.lan.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !freshLAN.isEmpty && freshLAN != "127.0.0.1:17389" && self.hostAddress != freshLAN {
+            self.hostAddress = freshLAN
+            changed = true
+        }
+        let freshHost = beacon.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !freshHost.isEmpty && self.hostName != freshHost {
+            self.hostName = freshHost
+        }
+        return changed
+    }
+
+    func forceReconnectNow() async {
+        lastError = "Reconnecting to Mac..."
+        _ = await discoverAndApplyRendezvousEndpoint(force: true)
+        restartSSEStream()
+        await refreshStatus()
+    }
+
+    private func startOfflineRendezvousStreamIfNeeded() {
+        guard pollTask != nil, !isConnected, ntfyRendezvousStreamTask == nil else { return }
+        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tok.count >= 16 else { return }
+        let topic = SharedRendezvousCrypto.deriveNtfyTopic(authToken: tok)
+        guard let streamURL = URL(string: "https://ntfy.sh/\(topic)/json") else { return }
+
+        ntfyRendezvousStreamTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, !self.isConnected, self.pollTask != nil else { break }
+                var req = URLRequest(url: streamURL)
+                req.httpMethod = "GET"
+                req.timeoutInterval = 90
+                do {
+                    let (bytes, resp) = try await self.sseSession.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                        continue
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled || self.isConnected { break }
+                        guard let lineData = line.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                              (obj["event"] as? String) == "message",
+                              let msg = obj["message"] as? String,
+                              let beacon = SharedRendezvousCrypto.decryptBeacon(from: msg, authToken: tok) else {
+                            continue
+                        }
+                        let freshRemote = self.normalizedBaseURL(from: beacon.url)
+                        if !freshRemote.isEmpty && self.remoteURL != freshRemote {
+                            self.remoteURL = freshRemote
+                        }
+                        let freshLAN = beacon.lan.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !freshLAN.isEmpty && freshLAN != "127.0.0.1:17389" && self.hostAddress != freshLAN {
+                            self.hostAddress = freshLAN
+                        }
+                        if !beacon.host.isEmpty && self.hostName != beacon.host {
+                            self.hostName = beacon.host
+                        }
+                        self.restartSSEStream()
+                        await self.refreshStatus()
+                        if self.isConnected { break }
+                    }
+                } catch {
+                    // Transient disconnect on wake stream; back off quietly
+                }
+                if Task.isCancelled || self.isConnected { break }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+            await MainActor.run { [weak self] in
+                self?.ntfyRendezvousStreamTask = nil
+            }
+        }
+    }
+
+    private func stopOfflineRendezvousStream() {
+        ntfyRendezvousStreamTask?.cancel()
+        ntfyRendezvousStreamTask = nil
+    }
+
+    private func startSSEStream() {
+        guard sseTask == nil else { return }
+        sseTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let base = self.baseURLString
+                guard !base.isEmpty, let url = URL(string: "\(base)/api/stream") else {
+                    self.isSSEConnected = false
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    continue
+                }
+                let streamTransport: BridgeTransport = (!self.remoteBaseURLString.isEmpty && base == self.remoteBaseURLString) ? .internet : .lan
+
+                var req = self.makeRequest(url: url, method: "GET", timeout: 45)
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+                do {
+                    let (bytes, response) = try await self.sseSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                        self.isSSEConnected = false
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        continue
+                    }
+                    self.isSSEConnected = true
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if line.hasPrefix("data: ") {
+                            let jsonStr = String(line.dropFirst(6))
+                            if let data = jsonStr.data(using: .utf8),
+                               let decoded = try? await Self.decodeInBackground(WatchStatusResponse.self, from: data),
+                               decoded.ok {
+                                self.applySSEStatus(decoded, transport: streamTransport)
+                            }
+                        }
+                    }
+                } catch {
+                    self.isSSEConnected = false
+                }
+                self.isSSEConnected = false
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
+        }
+    }
+
+    private func stopSSEStream() {
+        sseTask?.cancel()
+        sseTask = nil
+        isSSEConnected = false
+    }
+
+    private func restartSSEStream() {
+        stopSSEStream()
+        if pollTask != nil {
+            startSSEStream()
+        }
+    }
+
+    private static func makeIdleCopy(of chat: WatchChatItem) -> WatchChatItem {
+        WatchChatItem(
+            id: chat.id,
+            title: chat.title,
+            projectName: chat.projectName,
+            projectId: chat.projectId,
+            stepCount: chat.stepCount,
+            activeSubagents: 0,
+            currentAction: "Idle",
+            actionIcon: "bubble.left",
+            phase: "idle",
+            startedAt: chat.startedAt,
+            lastModifiedAt: chat.lastModifiedAt,
+            pendingQuestionText: nil,
+            isPinned: chat.isPinned,
+            colorTag: chat.colorTag
+        )
+    }
+
+    func asIdleIfCompleted(_ chat: WatchChatItem) -> WatchChatItem {
+        chat.isCompleted ? Self.makeIdleCopy(of: chat) : chat
+    }
+
+    private static let serverTimestampBasicFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let serverTimestampFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static func parseServerTimestamp(_ raw: String) -> Date? {
+        guard !raw.isEmpty else { return nil }
+        return serverTimestampBasicFormatter.date(from: raw)
+            ?? serverTimestampFractionalFormatter.date(from: raw)
+    }
+
+    private func shouldAcceptServerSnapshot(seq: Int64?, rawTimestamp: String) -> Bool {
+        let incomingTime = Self.parseServerTimestamp(rawTimestamp)
+
+        // If the Mac server restarted, seq resets to 1 while incomingTime jumps ahead.
+        if let incomingTime, let lastTime = lastAppliedServerTimestamp,
+           incomingTime.timeIntervalSince(lastTime) >= 1.0 {
+            lastAppliedServerTimestamp = incomingTime
+            if let seq { lastAppliedServerSeq = seq }
+            return true
+        }
+
+        if let seq, let lastSeq = lastAppliedServerSeq {
+            if seq < lastSeq {
+                return false
+            }
+            lastAppliedServerSeq = seq
+            if let incomingTime {
+                if let lastTime = lastAppliedServerTimestamp {
+                    lastAppliedServerTimestamp = max(lastTime, incomingTime)
+                } else {
+                    lastAppliedServerTimestamp = incomingTime
+                }
+            }
+            return true
+        }
+
+        if let incomingTime {
+            if let lastTime = lastAppliedServerTimestamp, incomingTime < lastTime.addingTimeInterval(-0.05) {
+                return false
+            }
+            lastAppliedServerTimestamp = incomingTime
+        }
+        if let seq {
+            lastAppliedServerSeq = seq
+        }
+        return true
+    }
+
+    private static func insertChronologically(_ item: WatchChatItem, into list: [WatchChatItem]) -> [WatchChatItem] {
+        var next = list.filter { $0.id != item.id }
+        if let insertIdx = next.firstIndex(where: { $0.lastModifiedAt <= item.lastModifiedAt }) {
+            next.insert(item, at: insertIdx)
+        } else {
+            next.append(item)
+        }
+        return next
+    }
+
+    @discardableResult
+    private func recalculateDerivedCounts() -> Bool {
+        let nextActive = activeChats.filter(\.isLiveActive).count
+        let nextWaiting = activeChats.filter(\.isWaiting).count
+        let nextCompleted = activeChats.filter(\.isCompleted).count
+        var changed = false
+        if self.activeCount != nextActive { self.activeCount = nextActive; changed = true }
+        if self.waitingCount != nextWaiting { self.waitingCount = nextWaiting; changed = true }
+        if self.completedCount != nextCompleted { self.completedCount = nextCompleted; changed = true }
+        return changed
+    }
+
+    private func readSyncCandidateBaseURLs() -> [String] {
+        var urls: [String] = []
+        let primary = baseURLString
+        if !primary.isEmpty { urls.append(primary) }
+        let remote = remoteBaseURLString
+        if !remote.isEmpty && !urls.contains(remote) { urls.append(remote) }
+        let lan = lanBaseURLString
+        if isWiFiAvailable && !lan.isEmpty && !urls.contains(lan) { urls.append(lan) }
+        return urls
+    }
+
+    private func sendReadReceipt(chatId: String) {
+        guard !chatId.isEmpty else { return }
+        pendingReadSyncChatIds.insert(chatId)
+        guard !inFlightReadSyncChatIds.contains(chatId) else { return }
+
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else { return }
+
+        inFlightReadSyncChatIds.insert(chatId)
+        let requests: [URLRequest] = candidates.compactMap { base in
+            guard let url = URL(string: "\(base)/api/chat/\(chatId)/read") else { return nil }
+            return makeRequest(url: url, method: "POST", timeout: 6.0)
+        }
+        guard !requests.isEmpty else {
+            inFlightReadSyncChatIds.remove(chatId)
+            return
+        }
+
+        let activeSession = session
+        Task.detached(priority: .utility) { [weak self] in
+            var delivered = false
+            for req in requests {
+                if let (_, resp) = try? await activeSession.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode) || http.statusCode == 404 || http.statusCode == 410 {
+                    delivered = true
+                    break
+                }
+            }
+            if !delivered {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                for req in requests {
+                    if let (_, resp) = try? await activeSession.data(for: req),
+                       let http = resp as? HTTPURLResponse,
+                       (200..<300).contains(http.statusCode) || http.statusCode == 404 || http.statusCode == 410 {
+                        delivered = true
+                        break
+                    }
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.inFlightReadSyncChatIds.remove(chatId)
+                if delivered {
+                    self.pendingReadSyncChatIds.remove(chatId)
+                    self.scheduleSyncStatePersist()
+                }
+            }
+        }
+    }
+
+    private func flushPendingReadReceipts() {
+        if isConnected, !pendingReadSyncChatIds.isEmpty {
+            let pending = Array(pendingReadSyncChatIds)
+            for cid in pending {
+                sendReadReceipt(chatId: cid)
+            }
+        }
+        flushPendingColorSyncs()
+    }
+
+    private func flushPendingColorSyncs() {
+        guard isConnected, !pendingColorSyncByChatId.isEmpty else { return }
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else { return }
+
+        for (chatId, rawColor) in pendingColorSyncByChatId where !inFlightColorSyncChatIds.contains(chatId) {
+            inFlightColorSyncChatIds.insert(chatId)
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let requests: [URLRequest] = candidates.compactMap { base in
+                guard let url = URL(string: "\(base)/api/chat/\(chatId)/color") else { return nil }
+                var req = makeRequest(url: url, method: "POST", timeout: 6.0)
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: [
+                    "color": rawColor,
+                    "ts": nowMs
+                ])
+                return req
+            }
+            let activeSession = session
+            Task.detached(priority: .utility) { [weak self] in
+                var delivered = false
+                for req in requests {
+                    if let (data, resp) = try? await activeSession.data(for: req),
+                       let http = resp as? HTTPURLResponse,
+                       http.statusCode == 200,
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       (obj["ok"] as? Bool) == true {
+                        delivered = true
+                        break
+                    }
+                }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.inFlightColorSyncChatIds.remove(chatId)
+                    if delivered, self.pendingColorSyncByChatId[chatId] == rawColor {
+                        self.pendingColorSyncByChatId.removeValue(forKey: chatId)
+                        self.scheduleSyncStatePersist()
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncColorTagsBackupWithMac() async {
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else { return }
+        var fetchedServerColors: [String: String]?
+        for base in candidates {
+            guard let url = URL(string: "\(base)/api/chat-colors") else { continue }
+            if let (data, resp) = try? await session.data(for: makeRequest(url: url, timeout: 8.0)),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (obj["ok"] as? Bool) == true,
+               let serverColors = obj["colors"] as? [String: String] {
+                fetchedServerColors = serverColors
+                break
+            }
+        }
+        guard let serverColors = fetchedServerColors else { return }
+
+        var cleanedServer: [String: String] = [:]
+        for (cid, raw) in serverColors {
+            if let valid = ChatColorTag.from(raw)?.rawValue {
+                cleanedServer[cid] = valid
+            }
+        }
+
+        // If Mac lost its UserDefaults color tags while iPhone holds a non-empty backup, restore them to Mac!
+        if cleanedServer.isEmpty && !self.hasReceivedServerChatColors && !self.persistedColorTagsBackup.isEmpty {
+            for (cid, tag) in self.persistedColorTagsBackup where self.pendingColorSyncByChatId[cid] == nil {
+                self.pendingColorSyncByChatId[cid] = tag
+            }
+            self.flushPendingColorSyncs()
+            return
+        }
+
+        self.hasReceivedServerChatColors = true
+        self.serverChatColors = cleanedServer
+
+        for (cid, pendingVal) in self.pendingColorSyncByChatId {
+            if let valid = ChatColorTag.from(pendingVal)?.rawValue {
+                cleanedServer[cid] = valid
+            } else {
+                cleanedServer.removeValue(forKey: cid)
+            }
+        }
+        if self.persistedColorTagsBackup != cleanedServer {
+            self.persistedColorTagsBackup = cleanedServer
+            self.scheduleSyncStatePersist()
+        }
+        let effectiveMap = self.serverChatColors
+        var anyListUpdated = false
+        let nextActive = self.activeChats.map { item -> WatchChatItem in
+            let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+            return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
+        }
+        if nextActive != self.activeChats { self.activeChats = nextActive; anyListUpdated = true }
+        let nextRecent = self.recentChats.map { item -> WatchChatItem in
+            let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+            return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
+        }
+        if nextRecent != self.recentChats { self.recentChats = nextRecent; anyListUpdated = true }
+        let nextPinned = self.pinnedChats.map { item -> WatchChatItem in
+            let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+            return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
+        }
+        if nextPinned != self.pinnedChats { self.pinnedChats = nextPinned; anyListUpdated = true }
+        let nextArchived = self.archivedChats.map { item -> WatchChatItem in
+            let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+            return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
+        }
+        if nextArchived != self.archivedChats { self.archivedChats = nextArchived; anyListUpdated = true }
+        let nextProjects = self.projects.map { group -> WatchProjectGroup in
+            let nextChats = group.chats.map { item -> WatchChatItem in
+                let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+                return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
+            }
+            guard nextChats != group.chats else { return group }
+            return group.replacingChats(nextChats, activeCount: group.activeCount, totalCount: group.totalCount)
+        }
+        if nextProjects != self.projects { self.projects = nextProjects; anyListUpdated = true }
+        if anyListUpdated {
+            self.rebuildChatLookupCache()
+            self.persistStatusToDiskCache()
+        }
+    }
+
+    /// Immediately transitions a green "completed" chat to gray ("idle") in local UI state
+    /// and ensures the Mac server marks it as seen even if the user navigates back immediately
+    /// or is momentarily offline.
+    func markCompletedAsSeenLocally(chatId: String) {
+        guard !chatId.isEmpty else { return }
+        let now = Date()
+        locallySeenCompletedAt[chatId] = now
+
+        let candidateModTimes: [String] = [
+            activeChats.first(where: { $0.id == chatId })?.lastModifiedAt,
+            pinnedChats.first(where: { $0.id == chatId })?.lastModifiedAt,
+            projects.lazy.flatMap(\.chats).first(where: { $0.id == chatId })?.lastModifiedAt,
+            recentChats.first(where: { $0.id == chatId })?.lastModifiedAt,
+            chatByIdCache[chatId]?.lastModifiedAt,
+            locallySeenCompletedModAt[chatId]
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        if let newestMod = candidateModTimes.max(by: { lhs, rhs in
+            if let lDate = Self.parseServerTimestamp(lhs),
+               let rDate = Self.parseServerTimestamp(rhs) {
+                return lDate < rDate
+            }
+            return lhs < rhs
+        }) {
+            locallySeenCompletedModAt[chatId] = newestMod
+        }
+
+        var changed = false
+        var demotedChat: WatchChatItem?
+
+        if let idx = activeChats.firstIndex(where: { $0.id == chatId && $0.isCompleted }) {
+            let item = activeChats.remove(at: idx)
+            demotedChat = Self.makeIdleCopy(of: item)
+            changed = true
+        }
+
+        if let idleItem = demotedChat {
+            let wasAlreadyInRecent = recentChats.contains(where: { $0.id == chatId })
+            let nextRecent = Self.insertChronologically(idleItem, into: recentChats)
+            recentChats = nextRecent
+            recentChatsTotal = max(recentChatsTotal + (wasAlreadyInRecent ? 0 : 1), nextRecent.count)
+            changed = true
+        } else if let rIdx = recentChats.firstIndex(where: { $0.id == chatId && $0.isCompleted }) {
+            recentChats[rIdx] = Self.makeIdleCopy(of: recentChats[rIdx])
+            changed = true
+        }
+
+        if let pIdx = pinnedChats.firstIndex(where: { $0.id == chatId && $0.isCompleted }) {
+            pinnedChats[pIdx] = Self.makeIdleCopy(of: pinnedChats[pIdx])
+            changed = true
+        }
+
+        let updatedProjects = projects.map { group -> WatchProjectGroup in
+            guard group.chats.contains(where: { $0.id == chatId && $0.isCompleted }) else {
+                return group
+            }
+            changed = true
+            let nextChats = group.chats.map { item -> WatchChatItem in
+                (item.id == chatId && item.isCompleted) ? Self.makeIdleCopy(of: item) : item
+            }
+            return group.replacingChats(
+                nextChats,
+                activeCount: nextChats.filter(\.isLiveActive).count,
+                totalCount: group.totalCount
+            )
+        }
+        if changed {
+            projects = updatedProjects
+            recalculateDerivedCounts()
+            rebuildChatLookupCache()
+            previousPhases.removeValue(forKey: chatId)
+            LiveActivityManager.shared.sync(activeChats: activeChats, hostName: hostName)
+            persistStatusToDiskCache()
+        }
+
+        // Reliably notify Mac server via POST /api/chat/{id}/read with LAN+Internet fallback
+        sendReadReceipt(chatId: chatId)
+        scheduleSyncStatePersist()
+    }
+
+    /// Marks all currently completed (green) chats as read immediately on iPhone, Mac HUD, and Desktop.
+    func markAllCompletedAsReadLocally() {
+        let completedItems = activeChats.filter(\.isCompleted)
+        let extraCompletedIds = Set(
+            recentChats.filter(\.isCompleted).map(\.id)
+            + pinnedChats.filter(\.isCompleted).map(\.id)
+            + projects.flatMap(\.chats).filter(\.isCompleted).map(\.id)
+        )
+        let allIds = Set(completedItems.map(\.id)).union(extraCompletedIds)
+        guard !allIds.isEmpty else { return }
+
+        let now = Date()
+        for item in completedItems {
+            locallySeenCompletedAt[item.id] = now
+            locallySeenCompletedModAt[item.id] = item.lastModifiedAt
+            pendingReadSyncChatIds.insert(item.id)
+        }
+        for id in extraCompletedIds {
+            locallySeenCompletedAt[id] = now
+            if let existing = chatByIdCache[id] {
+                locallySeenCompletedModAt[id] = existing.lastModifiedAt
+            }
+            pendingReadSyncChatIds.insert(id)
+        }
+
+        activeChats.removeAll { $0.isCompleted }
+        var nextRecent = recentChats.map { $0.isCompleted ? Self.makeIdleCopy(of: $0) : $0 }
+        for item in completedItems {
+            nextRecent = Self.insertChronologically(Self.makeIdleCopy(of: item), into: nextRecent)
+        }
+        recentChats = nextRecent
+        recentChatsTotal = max(recentChatsTotal, nextRecent.count)
+        pinnedChats = pinnedChats.map { $0.isCompleted ? Self.makeIdleCopy(of: $0) : $0 }
+        projects = projects.map { group in
+            let nextChats = group.chats.map { $0.isCompleted ? Self.makeIdleCopy(of: $0) : $0 }
+            return group.replacingChats(
+                nextChats,
+                activeCount: nextChats.filter(\.isLiveActive).count,
+                totalCount: group.totalCount
+            )
+        }
+        for id in allIds {
+            previousPhases.removeValue(forKey: id)
+        }
+        recalculateDerivedCounts()
+        rebuildChatLookupCache()
+        LiveActivityManager.shared.sync(activeChats: activeChats, hostName: hostName)
+        persistStatusToDiskCache()
+        scheduleSyncStatePersist()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        let candidates = readSyncCandidateBaseURLs()
+        let requests: [URLRequest] = candidates.compactMap { base in
+            guard let url = URL(string: "\(base)/api/chats/read-all") else { return nil }
+            return makeRequest(url: url, method: "POST", timeout: 6.0)
+        }
+        let activeSession = session
+        let syncedIds = allIds
+        Task.detached(priority: .utility) { [weak self] in
+            var delivered = false
+            for req in requests {
+                if let (_, resp) = try? await activeSession.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode) {
+                    delivered = true
+                    break
+                }
+            }
+            if delivered {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.pendingReadSyncChatIds.subtract(syncedIds)
+                    self.scheduleSyncStatePersist()
+                }
+            }
+        }
+    }
+
+    private func sanitizeStatusPayload(_ decoded: WatchStatusResponse) -> (
+        activeChats: [WatchChatItem],
+        recentChats: [WatchChatItem],
+        pinnedChats: [WatchChatItem],
+        projects: [WatchProjectGroup]?
+    ) {
+        let now = Date()
+        let completedGraceSeconds: TimeInterval = 60.0
+        let archivedGraceSeconds: TimeInterval = 15.0
+        let restoredGraceSeconds: TimeInterval = 15.0
+        let pinnedGraceSeconds: TimeInterval = 15.0
+
+        // Prune expired grace entries or chats that started a new active run / received newer messages
+        let liveActiveIds = Set(
+            decoded.chats
+                .filter(\.isLiveActive)
+                .map(\.id)
+        )
+        let serverCompletedModById = Dictionary(
+            decoded.chats.filter(\.isCompleted).map { ($0.id, $0.lastModifiedAt) },
+            uniquingKeysWith: { _, last in last }
+        )
+        let serverReturnedIds = Set(decoded.chats.map(\.id)).union(decoded.recentChats.map(\.id))
+
+        locallyStoppedChatIds = locallyStoppedChatIds.filter { _, ts in
+            now.timeIntervalSince(ts) < 15.0
+        }
+
+        locallySeenCompletedAt = locallySeenCompletedAt.filter { id, ts in
+            if liveActiveIds.contains(id) {
+                locallySeenCompletedModAt.removeValue(forKey: id)
+                pendingReadSyncChatIds.remove(id)
+                return false
+            }
+            if let serverMod = serverCompletedModById[id], !serverMod.isEmpty {
+                let isNewerTurn: Bool = {
+                    if let sDate = Self.parseServerTimestamp(serverMod) {
+                        // A turn is only genuinely newer if it completed AFTER the user marked this chat read (`ts`)
+                        // AND after the previously recorded `seenMod` timestamp.
+                        guard sDate > ts.addingTimeInterval(0.5) else { return false }
+                        if let seenMod = locallySeenCompletedModAt[id],
+                           let seenDate = Self.parseServerTimestamp(seenMod) {
+                            return sDate > seenDate.addingTimeInterval(0.5)
+                        }
+                        return true
+                    }
+                    if let seenMod = locallySeenCompletedModAt[id], !seenMod.isEmpty {
+                        return serverMod > seenMod && now.timeIntervalSince(ts) > 2.0
+                    }
+                    return false
+                }()
+                if isNewerTurn {
+                    // Chat completed a brand-new turn after the user read the previous one
+                    locallySeenCompletedModAt.removeValue(forKey: id)
+                    pendingReadSyncChatIds.remove(id)
+                    return false
+                }
+            }
+            return pendingReadSyncChatIds.contains(id) || now.timeIntervalSince(ts) < completedGraceSeconds
+        }
+        locallySeenCompletedModAt = locallySeenCompletedModAt.filter { locallySeenCompletedAt[$0.key] != nil }
+
+        locallyArchivedAt = locallyArchivedAt.filter { _, ts in
+            now.timeIntervalSince(ts) < archivedGraceSeconds
+        }
+        locallyRestoredChats = locallyRestoredChats.filter { id, entry in
+            !serverReturnedIds.contains(id) && now.timeIntervalSince(entry.at) < restoredGraceSeconds
+        }
+        locallyPinnedOverrides = locallyPinnedOverrides.filter { _, entry in
+            now.timeIntervalSince(entry.at) < pinnedGraceSeconds
+        }
+        locallyColoredOverrides = locallyColoredOverrides.filter { _, entry in
+            now.timeIntervalSince(entry.at) < pinnedGraceSeconds
+        }
+
+        // If the user is actively viewing a chat that just transitioned to "completed",
+        // auto-mark it seen so it never flashes green when navigating back.
+        if let viewedId = currentlyViewedChatId,
+           decoded.chats.contains(where: { $0.id == viewedId && $0.isCompleted }) {
+            locallySeenCompletedAt[viewedId] = now
+            if let mod = serverCompletedModById[viewedId] {
+                locallySeenCompletedModAt[viewedId] = mod
+            }
+            sendReadReceipt(chatId: viewedId)
+        }
+
+        let archivedIds = Set(locallyArchivedAt.keys)
+        let suppressedCompletedIds = Set(locallySeenCompletedAt.keys)
+        let restoredOverrides = locallyRestoredChats
+        let pinOverrides = locallyPinnedOverrides
+        let colorOverrides = locallyColoredOverrides
+        let queuedColors = pendingColorSyncByChatId
+
+        let serverColorMap = Self.cleanColorMap(decoded.chatColors)
+        updateServerColorState(from: serverColorMap)
+        let effectiveServerColors: [String: String]? = serverColorMap
+            ?? (hasReceivedServerChatColors ? serverChatColors : nil)
+
+        let serverPinned = decoded.pinnedChats ?? []
+
+        func applyOverrides(to item: WatchChatItem) -> WatchChatItem {
+            var next = (item.isCompleted && suppressedCompletedIds.contains(item.id))
+                ? Self.makeIdleCopy(of: item)
+                : item
+            if let ov = pinOverrides[next.id], next.pinned != ov.pinned {
+                next = next.withPinned(ov.pinned)
+            }
+            if let queuedRaw = queuedColors[next.id] {
+                let targetTag = ChatColorTag.from(queuedRaw)?.rawValue
+                if next.resolvedColorTag?.rawValue != targetTag {
+                    next = next.withColorTag(targetTag)
+                }
+            } else if let cov = colorOverrides[next.id] {
+                if next.resolvedColorTag?.rawValue != cov.color {
+                    next = next.withColorTag(cov.color)
+                }
+            } else if let effectiveServerColors {
+                let targetTag = effectiveServerColors[next.id]
+                if next.resolvedColorTag?.rawValue != targetTag {
+                    next = next.withColorTag(targetTag)
+                }
+            }
+            return next
+        }
+
+        let normalizedProjects: [WatchProjectGroup]? = decoded.projects?.compactMap { group -> WatchProjectGroup? in
+            let nextChats = group.chats
+                .filter { !archivedIds.contains($0.id) }
+                .map { applyOverrides(to: $0) }
+            let isNamedProject = !group.projectId.isEmpty && group.projectId != "outside-of-project"
+            if nextChats.isEmpty && !isNamedProject && group.chats.contains(where: { archivedIds.contains($0.id) }) {
+                return nil
+            }
+            let archivedRemovedCount = group.chats.count - nextChats.count
+            let nextTotal = group.totalCount.map { max(nextChats.count, $0 - archivedRemovedCount) }
+            return group.replacingChats(
+                nextChats,
+                activeCount: nextChats.filter(\.isLiveActive).count,
+                totalCount: nextTotal
+            )
+        }
+
+        guard !suppressedCompletedIds.isEmpty || !archivedIds.isEmpty || !restoredOverrides.isEmpty || !pinOverrides.isEmpty || !colorOverrides.isEmpty || !queuedColors.isEmpty || effectiveServerColors != nil else {
+            return (decoded.chats, decoded.recentChats, serverPinned, normalizedProjects)
+        }
+
+        var demotedFromActive: [WatchChatItem] = []
+        let filteredActive = decoded.chats.compactMap { item -> WatchChatItem? in
+            if archivedIds.contains(item.id) {
+                return nil
+            }
+            if item.isCompleted && suppressedCompletedIds.contains(item.id) {
+                demotedFromActive.append(applyOverrides(to: item))
+                return nil
+            }
+            return applyOverrides(to: item)
+        }
+
+        var mergedRecent = decoded.recentChats
+            .filter { !archivedIds.contains($0.id) }
+            .map { applyOverrides(to: $0) }
+        if !demotedFromActive.isEmpty {
+            let existingRecentIds = Set(mergedRecent.map(\.id))
+            for demoted in demotedFromActive where !existingRecentIds.contains(demoted.id) {
+                mergedRecent = Self.insertChronologically(demoted, into: mergedRecent)
+            }
+        }
+        if !restoredOverrides.isEmpty {
+            let activeIdSet = Set(filteredActive.map(\.id))
+            let existingRecentIds = Set(mergedRecent.map(\.id))
+            let restoredToPrepend = restoredOverrides
+                .filter { !archivedIds.contains($0.key) && !activeIdSet.contains($0.key) && !existingRecentIds.contains($0.key) }
+                .sorted { $0.value.at > $1.value.at }
+                .map { applyOverrides(to: $0.value.chat) }
+            if !restoredToPrepend.isEmpty {
+                mergedRecent = restoredToPrepend + mergedRecent
+            }
+        }
+
+        var nextPinned = serverPinned
+            .filter { item in
+                guard !archivedIds.contains(item.id) else { return false }
+                if let ov = pinOverrides[item.id], !ov.pinned { return false }
+                return true
+            }
+            .map { applyOverrides(to: $0).withPinned(true) }
+
+        // Prepend any chat optimistically pinned locally that hasn't landed in server payload yet
+        let existingPinnedIds = Set(nextPinned.map(\.id))
+        let locallyPinnedAdditions = pinOverrides
+            .filter { $0.value.pinned && !archivedIds.contains($0.key) && !existingPinnedIds.contains($0.key) }
+            .sorted { $0.value.at > $1.value.at }
+        if !locallyPinnedAdditions.isEmpty {
+            var lookup: [String: WatchChatItem] = chatByIdCache
+            for g in normalizedProjects ?? [] {
+                for c in g.chats { lookup[c.id] = c }
+            }
+            for c in mergedRecent { lookup[c.id] = c }
+            for c in filteredActive { lookup[c.id] = c }
+            var toPrepend: [WatchChatItem] = []
+            for (cid, _) in locallyPinnedAdditions {
+                if let found = lookup[cid] {
+                    toPrepend.append(applyOverrides(to: found).withPinned(true))
+                }
+            }
+            if !toPrepend.isEmpty {
+                nextPinned = toPrepend + nextPinned
+            }
+        }
+
+        return (filteredActive, mergedRecent, nextPinned, normalizedProjects)
+    }
+
+    private func handlePhaseTransitions(sanitizedActive: [WatchChatItem], sanitizedRecent: [WatchChatItem]) {
+        let activeIds = Set(sanitizedActive.map(\.id))
+        if hasCompletedFirstPoll {
+            let generator = UINotificationFeedbackGenerator()
+            for chat in sanitizedActive {
+                let prev = previousPhases[chat.id]
+                if prev != chat.phase {
+                    if chat.phase == "waitingForUser" {
+                        generator.notificationOccurred(.warning)
+                        if notifyOnWaiting {
+                            postAgentNotification(chat: chat, isWaiting: true)
+                        }
+                    } else if chat.phase == "completed" && (prev == "running" || prev == "waitingForUser") {
+                        let isSuppressed = (chat.id == currentlyViewedChatId) || (locallyStoppedChatIds[chat.id] != nil)
+                        if !isSuppressed {
+                            generator.notificationOccurred(.success)
+                            if notifyOnComplete {
+                                postAgentNotification(chat: chat, isWaiting: false)
+                            }
+                        }
+                    }
+                }
+            }
+            // Also catch chats that transitioned from running/waiting directly to recentChats (idle)
+            for (prevId, prevPhase) in previousPhases where (prevPhase == "running" || prevPhase == "waitingForUser") && !activeIds.contains(prevId) {
+                if prevId == currentlyViewedChatId || locallyStoppedChatIds[prevId] != nil {
+                    continue
+                }
+                if let doneChat = sanitizedRecent.first(where: { $0.id == prevId }) {
+                    generator.notificationOccurred(.success)
+                    if notifyOnComplete {
+                        postAgentNotification(chat: doneChat, isWaiting: false)
+                    }
+                }
+            }
+        }
+
+        var nextPhases: [String: String] = [:]
+        for chat in sanitizedActive {
+            nextPhases[chat.id] = chat.phase
+        }
+        if previousPhases != nextPhases {
+            previousPhases = nextPhases
+            UserDefaults.standard.set(nextPhases, forKey: Self.savedPhasesKey)
+        }
+        hasCompletedFirstPoll = true
+    }
+
+    private func mergeRecentChats(
+        freshRecent: [WatchChatItem],
+        activeIds: Set<String>,
+        serverFreshCount: Int
+    ) -> [WatchChatItem] {
+        let isFirstLiveMerge = !hasReceivedLiveStatusThisSession
+        hasReceivedLiveStatusThisSession = true
+
+        // If `boot_snapshot.json` restored >20 chats from an earlier session, drop that unverified tail
+        // on the first live server sync so newly created chats never leave a gap in pagination offsets.
+        if isFirstLiveMerge && hasRestoredUnverifiedBootRecentTail {
+            hasRestoredUnverifiedBootRecentTail = false
+            recentChatsNextOffset = serverFreshCount
+            recentChatsReachedEnd = false
+            return freshRecent
+        }
+
+        if recentChatsNextOffset == 0 && serverFreshCount > 0 {
+            recentChatsNextOffset = serverFreshCount
+        }
+
+        if self.recentChats.count <= freshRecent.count {
+            recentChatsNextOffset = max(recentChatsNextOffset, serverFreshCount)
+            return freshRecent
+        }
+        let freshIds = Set(freshRecent.map(\.id))
+        let archivedIds = Set(locallyArchivedAt.keys)
+        let effectiveMap: [String: String]? = hasReceivedServerChatColors ? serverChatColors : nil
+        let preservedTail = self.recentChats
+            .filter { !freshIds.contains($0.id) && !activeIds.contains($0.id) && !archivedIds.contains($0.id) }
+            .map { rawItem -> WatchChatItem in
+                var item = rawItem.isCompleted ? Self.makeIdleCopy(of: rawItem) : rawItem
+                if let ov = locallyPinnedOverrides[item.id], item.pinned != ov.pinned {
+                    item = item.withPinned(ov.pinned)
+                }
+                let targetColor = effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+                if item.resolvedColorTag?.rawValue != targetColor {
+                    item = item.withColorTag(targetColor)
+                }
+                return item
+            }
+        return freshRecent + preservedTail
+    }
+
+    private func sanitizeRecentPageItem(_ rawItem: WatchChatItem, effectiveColorMap: [String: String]?) -> WatchChatItem {
+        var item = rawItem.isCompleted ? Self.makeIdleCopy(of: rawItem) : rawItem
+        if let ov = locallyPinnedOverrides[item.id], item.pinned != ov.pinned {
+            item = item.withPinned(ov.pinned)
+        }
+        let targetColor = effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveColorMap)
+        if item.resolvedColorTag?.rawValue != targetColor {
+            item = item.withColorTag(targetColor)
+        }
+        return item
+    }
+
+    private func reconcileArchivedChatsColors() -> Bool {
+        guard !archivedChats.isEmpty else { return false }
+        let effectiveMap: [String: String]? = hasReceivedServerChatColors ? serverChatColors : nil
+        let updated = archivedChats.map { item -> WatchChatItem in
+            let targetColor = effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+            return item.resolvedColorTag?.rawValue != targetColor ? item.withColorTag(targetColor) : item
+        }
+        guard updated != archivedChats else { return false }
+        archivedChats = updated
+        return true
+    }
+
+    private func applySSEStatus(_ decoded: WatchStatusResponse, transport: BridgeTransport) {
+        stopOfflineRendezvousStream()
+        if !self.isConnected { self.isConnected = true }
+        if self.activeTransport != transport { self.activeTransport = transport }
+        self.lastWorkingTransport = transport
+        if self.lastError != nil { self.lastError = nil }
+
+        guard shouldAcceptServerSnapshot(seq: decoded.seq, rawTimestamp: decoded.timestamp) else {
+            flushPendingReadReceipts()
+            return
+        }
+
+        let sanitized = sanitizeStatusPayload(decoded)
+        let activeIds = Set(sanitized.activeChats.map(\.id))
+        let nextRecent = mergeRecentChats(
+            freshRecent: sanitized.recentChats,
+            activeIds: activeIds,
+            serverFreshCount: decoded.recentChats.count
+        )
+        let reportedTotal = decoded.recentChatsTotal ?? nextRecent.count
+        let nextTotal = recentChatsReachedEnd ? nextRecent.count : max(reportedTotal, nextRecent.count)
+        let nextHasMore = !recentChatsReachedEnd && (nextRecent.count < nextTotal)
+
+        var changed = false
+        if self.hostName != decoded.hostName { self.hostName = decoded.hostName; changed = true }
+        if self.activeChats != sanitized.activeChats { self.activeChats = sanitized.activeChats; changed = true }
+        if self.recentChats != nextRecent { self.recentChats = nextRecent; changed = true }
+        if decoded.pinnedChats != nil && self.pinnedChats != sanitized.pinnedChats {
+            self.pinnedChats = sanitized.pinnedChats
+            changed = true
+        }
+        if self.recentChatsTotal != nextTotal { self.recentChatsTotal = nextTotal; changed = true }
+        if let archivedTotal = decoded.archivedChatsTotal, self.archivedChatsTotal != archivedTotal {
+            self.archivedChatsTotal = archivedTotal
+        }
+        if let lpCount = decoded.localPortsCount, self.localPortsCount != lpCount {
+            self.localPortsCount = lpCount
+            changed = true
+        }
+        if let dtCount = decoded.activeDevTunnelsCount, self.activeDevTunnelsCount != dtCount {
+            self.activeDevTunnelsCount = dtCount
+            changed = true
+        }
+        if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           rawTunnel.hasPrefix("https://") {
+            var cleanTunnel = rawTunnel
+            while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
+            if !cleanTunnel.isEmpty && self.remoteURL != cleanTunnel {
+                self.remoteURL = cleanTunnel
+            }
+        }
+        if self.hasMoreRecentChats != nextHasMore { self.hasMoreRecentChats = nextHasMore }
+        if recalculateDerivedCounts() { changed = true }
+        if let projects = sanitized.projects, self.projects != projects { self.projects = projects; changed = true }
+        if reconcileArchivedChatsColors() { changed = true }
+
+        if changed {
+            rebuildChatLookupCache()
+            LiveActivityManager.shared.sync(activeChats: sanitized.activeChats, hostName: decoded.hostName)
+            persistStatusToDiskCache()
+            syncSnapshotToSharedStore()
+        }
+        handlePhaseTransitions(sanitizedActive: sanitized.activeChats, sanitizedRecent: sanitized.recentChats)
+        flushPendingReadReceipts()
+        flushPendingColorSyncs()
+    }
+
+    func startBonjourDiscovery() {
+        guard browser == nil else { return }
+        let params = NWParameters()
+        params.includePeerToPeer = true
+        let descriptor = NWBrowser.Descriptor.bonjour(type: "_antigravity-hud._tcp", domain: "local.")
+        let browser = NWBrowser(for: descriptor, using: params)
+
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                var found: [DiscoveredMac] = []
+                for result in results {
+                    if case .service(let name, _, _, _) = result.endpoint {
+                        let cleanHost = name
+                            .replacingOccurrences(of: " ", with: "-")
+                            .replacingOccurrences(of: "’", with: "")
+                            .replacingOccurrences(of: "'", with: "")
+                        let candidate = "\(cleanHost).local:17389"
+                        found.append(DiscoveredMac(id: name, name: name, endpoint: candidate))
+                    }
+                }
+                self.discoveredMacs = found
+                if !self.isConnected, let first = results.first {
+                    self.resolveAndSwitchIfReachable(result: first)
+                }
+            }
+        }
+
+        browser.start(queue: DispatchQueue(label: "com.solotounicorn.AntigravityRemote.Bonjour"))
+        self.browser = browser
+    }
+
+    private func resolveAndSwitchIfReachable(result: NWBrowser.Result) {
+        let params = NWParameters.tcp
+        if let ipOptions = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+            ipOptions.version = .v4
+        }
+        let conn = NWConnection(to: result.endpoint, using: params)
+        conn.stateUpdateHandler = { [weak self] state in
+            if case .ready = state {
+                if let remote = conn.currentPath?.remoteEndpoint,
+                   case .hostPort(let host, let port) = remote,
+                   case .ipv4(let ipv4) = host {
+                    let hostStr = "\(ipv4)"
+                    let addr = "\(hostStr):\(port.rawValue)"
+                    Task { @MainActor in
+                        guard let self, !self.isConnected else { return }
+                        if let testURL = URL(string: "http://\(addr)/api/ping"),
+                           let (_, resp) = try? await self.lanSession.data(for: self.makeRequest(url: testURL)),
+                           (resp as? HTTPURLResponse)?.statusCode == 200 {
+                            self.hostAddress = addr
+                            self.activeTransport = .lan
+                            await self.refreshStatus()
+                        }
+                    }
+                }
+                conn.cancel()
+            } else if case .failed = state {
+                conn.cancel()
+            }
+        }
+        conn.start(queue: DispatchQueue.global(qos: .utility))
+    }
+
+    // MARK: - Smart Dual-Mode Status Refresh (Happy-Eyeballs Parallel Race)
+
+    private struct StatusFetchAttempt: Sendable {
+        let transport: BridgeTransport
+        let decoded: WatchStatusResponse?
+        let errorMessage: String?
+    }
+
+    private func fetchStatusCandidate(
+        transport: BridgeTransport,
+        base: String,
+        useFastLAN: Bool
+    ) async -> StatusFetchAttempt {
+        guard let url = URL(string: "\(base)/api/status") else {
+            return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Invalid address")
+        }
+        let req = makeRequest(url: url)
+        let activeSession = useFastLAN ? lanSession : session
+        do {
+            let (data, response) = try await activeSession.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "No response from Mac")
+            }
+            if http.statusCode == 401 {
+                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Access key mismatch — check Settings")
+            }
+            if http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 530 {
+                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Mac is offline or sleeping")
+            }
+            guard http.statusCode == 200 else {
+                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Server error (\(http.statusCode))")
+            }
+            let decoded = try await Self.decodeInBackground(WatchStatusResponse.self, from: data)
+            return StatusFetchAttempt(transport: transport, decoded: decoded, errorMessage: nil)
+        } catch let urlErr as URLError {
+            let msg: String
+            switch urlErr.code {
+            case .notConnectedToInternet, .dataNotAllowed:
+                msg = "No internet connection"
+            case .cannotFindHost, .dnsLookupFailed:
+                msg = "Mac is offline or reconnecting"
+            case .timedOut:
+                msg = "Connection timed out"
+            case .secureConnectionFailed, .serverCertificateUntrusted:
+                msg = "HTTPS connection error — retrying"
+            default:
+                msg = "Cannot reach Mac"
+            }
+            return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: msg)
+        } catch {
+            return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Cannot reach Mac")
+        }
+    }
+
+    func refreshStatus() async {
+        if let existing = inFlightRefreshTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefreshStatus()
+        }
+        inFlightRefreshTask = task
+        await task.value
+        if inFlightRefreshTask == task {
+            inFlightRefreshTask = nil
+        }
+    }
+
+    private func performRefreshStatus() async {
+        let gen = self.connectionGeneration
+
+        // Bootstrap live tunnel URL via Encrypted Cloud Rendezvous if we have none saved yet
+        if remoteBaseURLString.isEmpty {
+            _ = await discoverAndApplyRendezvousEndpoint(force: false)
+        }
+
+        // Order candidates: on cellular skip LAN completely; on Wi-Fi prefer whichever worked last
+        var candidates: [(transport: BridgeTransport, base: String, useFastLAN: Bool)] = []
+        let lan = lanBaseURLString
+        let remote = remoteBaseURLString
+        let preferInternetOnWiFi = (activeTransport == .internet)
+            || (activeTransport == .offline && lastWorkingTransport == .internet)
+
+        if !isWiFiAvailable {
+            if !remote.isEmpty {
+                candidates.append((.internet, remote, false))
+            }
+        } else if preferInternetOnWiFi {
+            if !remote.isEmpty { candidates.append((.internet, remote, false)) }
+            if !lan.isEmpty && lan != remote { candidates.append((.lan, lan, true)) }
+        } else {
+            if !lan.isEmpty { candidates.append((.lan, lan, !remote.isEmpty)) }
+            if !remote.isEmpty && remote != lan { candidates.append((.internet, remote, false)) }
+        }
+
+        guard !candidates.isEmpty else {
+            guard gen == self.connectionGeneration else { return }
+            if isConnected { isConnected = false }
+            if activeTransport != .offline { activeTransport = .offline }
+            let nextErr = "Waiting for Mac to come online..."
+            if lastError != nextErr { lastError = nextErr }
+            startOfflineRendezvousStreamIfNeeded()
+            return
+        }
+
+        var winningAttempt: StatusFetchAttempt?
+        var lastFailureMessage = "Cannot reach Mac"
+
+        // Happy-Eyeballs: when 2 candidates exist (e.g. Wi-Fi LAN + Internet tunnel),
+        // give primary a 150ms head start, then race the secondary in parallel!
+        if candidates.count == 2 {
+            let primary = candidates[0]
+            let secondary = candidates[1]
+            let raceResult: (winner: StatusFetchAttempt?, fallbackError: String) = await withTaskGroup(
+                of: StatusFetchAttempt.self
+            ) { group in
+                group.addTask {
+                    await self.fetchStatusCandidate(
+                        transport: primary.transport,
+                        base: primary.base,
+                        useFastLAN: primary.useFastLAN
+                    )
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled else {
+                        return StatusFetchAttempt(transport: secondary.transport, decoded: nil, errorMessage: nil)
+                    }
+                    return await self.fetchStatusCandidate(
+                        transport: secondary.transport,
+                        base: secondary.base,
+                        useFastLAN: secondary.useFastLAN
+                    )
+                }
+
+                var errMsg = "Cannot reach Mac"
+                for await attempt in group {
+                    if attempt.decoded != nil {
+                        group.cancelAll()
+                        return (attempt, errMsg)
+                    }
+                    if let e = attempt.errorMessage {
+                        errMsg = e
+                    }
+                }
+                return (nil, errMsg)
+            }
+            winningAttempt = raceResult.winner
+            lastFailureMessage = raceResult.fallbackError
+        } else {
+            let primary = candidates[0]
+            let attempt = await fetchStatusCandidate(
+                transport: primary.transport,
+                base: primary.base,
+                useFastLAN: primary.useFastLAN
+            )
+            if attempt.decoded != nil {
+                winningAttempt = attempt
+            } else if let e = attempt.errorMessage {
+                lastFailureMessage = e
+            }
+        }
+
+        guard gen == self.connectionGeneration else { return }
+
+        // If all known endpoints failed (e.g. Quick Tunnel rotated its random trycloudflare.com URL),
+        // automatically query the Encrypted Cloud Rendezvous beacon and immediately retry!
+        if winningAttempt == nil {
+            if lastFailureMessage.contains("key mismatch") && authToken != SharedBridgeStore.defaultBootstrapAuthToken {
+                self.authToken = SharedBridgeStore.defaultBootstrapAuthToken
+            }
+            let triedBases = Set(candidates.map(\.base))
+            let discoveredNew = await discoverAndApplyRendezvousEndpoint(force: false)
+            guard gen == self.connectionGeneration else { return }
+
+            let freshRemote = remoteBaseURLString
+            let freshLAN = lanBaseURLString
+            if discoveredNew || (!freshRemote.isEmpty && !triedBases.contains(freshRemote)) {
+                if !freshRemote.isEmpty && !triedBases.contains(freshRemote) {
+                    let retryAttempt = await fetchStatusCandidate(
+                        transport: .internet,
+                        base: freshRemote,
+                        useFastLAN: false
+                    )
+                    if retryAttempt.decoded != nil {
+                        winningAttempt = retryAttempt
+                        self.restartSSEStream()
+                    } else if let e = retryAttempt.errorMessage {
+                        lastFailureMessage = e
+                    }
+                }
+                if winningAttempt == nil && isWiFiAvailable && !freshLAN.isEmpty && !triedBases.contains(freshLAN) {
+                    let retryLAN = await fetchStatusCandidate(
+                        transport: .lan,
+                        base: freshLAN,
+                        useFastLAN: true
+                    )
+                    if retryLAN.decoded != nil {
+                        winningAttempt = retryLAN
+                        self.restartSSEStream()
+                    }
+                }
+            }
+        }
+
+        guard gen == self.connectionGeneration else { return }
+
+        guard let winner = winningAttempt, let decoded = winner.decoded else {
+            let wasConnected = self.isConnected
+            if self.isConnected { self.isConnected = false }
+            if self.activeTransport != .offline { self.activeTransport = .offline }
+            if self.lastError != lastFailureMessage { self.lastError = lastFailureMessage }
+            if wasConnected {
+                syncSnapshotToSharedStore(forceWidgetReload: true)
+            }
+            startOfflineRendezvousStreamIfNeeded()
+            return
+        }
+
+        stopOfflineRendezvousStream()
+        let previousTransport = self.activeTransport
+        if !self.isConnected { self.isConnected = true }
+        if self.activeTransport != winner.transport { self.activeTransport = winner.transport }
+        self.lastWorkingTransport = winner.transport
+        if self.lastError != nil { self.lastError = nil }
+        if self.hostName != decoded.hostName { self.hostName = decoded.hostName }
+        if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           rawTunnel.hasPrefix("https://") {
+            var cleanTunnel = rawTunnel
+            while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
+            if !cleanTunnel.isEmpty && self.remoteURL != cleanTunnel {
+                self.remoteURL = cleanTunnel
+            }
+        }
+        if previousTransport != winner.transport {
+            self.restartSSEStream()
+        }
+
+        guard shouldAcceptServerSnapshot(seq: decoded.seq, rawTimestamp: decoded.timestamp) else {
+            flushPendingReadReceipts()
+            return
+        }
+
+        let sanitized = sanitizeStatusPayload(decoded)
+        let activeIds = Set(sanitized.activeChats.map(\.id))
+        let nextRecent = mergeRecentChats(
+            freshRecent: sanitized.recentChats,
+            activeIds: activeIds,
+            serverFreshCount: decoded.recentChats.count
+        )
+        let reportedTotal = decoded.recentChatsTotal ?? nextRecent.count
+        let nextTotal = recentChatsReachedEnd ? nextRecent.count : max(reportedTotal, nextRecent.count)
+        let nextHasMore = !recentChatsReachedEnd && (nextRecent.count < nextTotal)
+
+        var snapshotChanged = false
+        if self.activeChats != sanitized.activeChats { self.activeChats = sanitized.activeChats; snapshotChanged = true }
+        if self.recentChats != nextRecent { self.recentChats = nextRecent; snapshotChanged = true }
+        if decoded.pinnedChats != nil && self.pinnedChats != sanitized.pinnedChats {
+            self.pinnedChats = sanitized.pinnedChats
+            snapshotChanged = true
+        }
+        if self.recentChatsTotal != nextTotal { self.recentChatsTotal = nextTotal; snapshotChanged = true }
+        if let archivedTotal = decoded.archivedChatsTotal, self.archivedChatsTotal != archivedTotal {
+            self.archivedChatsTotal = archivedTotal
+        }
+        if let lpCount = decoded.localPortsCount, self.localPortsCount != lpCount {
+            self.localPortsCount = lpCount
+            snapshotChanged = true
+        }
+        if let dtCount = decoded.activeDevTunnelsCount, self.activeDevTunnelsCount != dtCount {
+            self.activeDevTunnelsCount = dtCount
+            snapshotChanged = true
+        }
+        if self.hasMoreRecentChats != nextHasMore { self.hasMoreRecentChats = nextHasMore }
+        if let projects = sanitized.projects, self.projects != projects { self.projects = projects; snapshotChanged = true }
+        if reconcileArchivedChatsColors() { snapshotChanged = true }
+        if recalculateDerivedCounts() { snapshotChanged = true }
+
+        if snapshotChanged {
+            rebuildChatLookupCache()
+            persistStatusToDiskCache()
+            scheduleTopChatsPrefetch()
+            syncCredentialsToSharedStore()
+            syncSnapshotToSharedStore()
+        }
+
+        if !self.hasRefreshedModelsThisSession || self.availableModels.isEmpty {
+            self.hasRefreshedModelsThisSession = true
+            Task { await self.fetchModels(forceRefresh: false) }
+        }
+        if !self.hasRefreshedAccountThisSession || self.accountStatus == nil {
+            self.hasRefreshedAccountThisSession = true
+            Task { await self.fetchAccountStatus(forceRefresh: false) }
+        }
+        if !self.hasSyncedColorTagsThisSession {
+            self.hasSyncedColorTagsThisSession = true
+            Task { await self.syncColorTagsBackupWithMac() }
+        }
+        if !self.didRunStorageMaintenanceThisSession {
+            self.didRunStorageMaintenanceThisSession = true
+            self.scheduleStorageMaintenance()
+        }
+
+        handlePhaseTransitions(sanitizedActive: sanitized.activeChats, sanitizedRecent: sanitized.recentChats)
+        flushPendingReadReceipts()
+        flushPendingColorSyncs()
+        LiveActivityManager.shared.sync(activeChats: sanitized.activeChats, hostName: decoded.hostName)
+    }
+
+    @discardableResult
+    func loadMoreRecentChats(pageSize: Int = 50) async -> Bool {
+        if let existing = inFlightLoadMoreRecentTask {
+            return await existing.value
+        }
+        guard hasMoreRecentChats && !recentChatsReachedEnd else { return false }
+
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.performLoadMoreRecentChats(pageSize: pageSize)
+        }
+        inFlightLoadMoreRecentTask = task
+        let ok = await task.value
+        if inFlightLoadMoreRecentTask == task {
+            inFlightLoadMoreRecentTask = nil
+        }
+        return ok
+    }
+
+    private func fetchRecentChatsPageWithFailover(
+        offset: Int,
+        limit: Int,
+        query: String? = nil
+    ) async -> RecentChatsPageResponse? {
+        var candidates = readSyncCandidateBaseURLs()
+        if candidates.isEmpty && remoteBaseURLString.isEmpty {
+            _ = await discoverAndApplyRendezvousEndpoint(force: false)
+            candidates = readSyncCandidateBaseURLs()
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        for base in candidates {
+            var comps = URLComponents(string: "\(base)/api/recent-chats")
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "offset", value: "\(max(0, offset))"),
+                URLQueryItem(name: "limit", value: "\(max(1, min(limit, 200)))")
+            ]
+            if !trimmedQuery.isEmpty {
+                items.append(URLQueryItem(name: "q", value: trimmedQuery))
+            }
+            comps?.queryItems = items
+            guard let url = comps?.url else { continue }
+
+            let isLAN = (base == lanBaseURLString && base != remoteBaseURLString)
+            let useFastLAN = isLAN && candidates.count > 1
+            let activeSession = useFastLAN ? lanSession : session
+            let req = makeRequest(url: url, method: "GET", timeout: useFastLAN ? 2.5 : 10.0)
+            do {
+                let (data, response) = try await activeSession.data(for: req)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
+                let decoded = try await Self.decodeInBackground(RecentChatsPageResponse.self, from: data)
+                if !self.isConnected {
+                    self.isConnected = true
+                    self.lastError = nil
+                }
+                let winningTransport: BridgeTransport = isLAN ? .lan : .internet
+                if self.activeTransport != winningTransport {
+                    self.activeTransport = winningTransport
+                    self.lastWorkingTransport = winningTransport
+                }
+                return decoded
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
+    private func performLoadMoreRecentChats(pageSize: Int) async -> Bool {
+        isLoadingMoreRecentChats = true
+        defer { isLoadingMoreRecentChats = false }
+
+        if hasRestoredUnverifiedBootRecentTail && !hasReceivedLiveStatusThisSession {
+            await refreshStatus()
+            guard hasMoreRecentChats && !recentChatsReachedEnd else {
+                return true
+            }
+        }
+
+        let baseCursor = recentChatsNextOffset > 0 ? recentChatsNextOffset : recentChats.count
+        let overlap = baseCursor >= 4 ? 4 : 0
+        var cursor = max(0, min(baseCursor, recentChats.count) - overlap)
+        let fetchLimit = min(200, max(20, pageSize) + overlap)
+
+        var existingIds = Set(recentChats.map(\.id)).union(activeChats.map(\.id))
+        let archivedIds = Set(locallyArchivedAt.keys)
+        let effectiveMap: [String: String]? = hasReceivedServerChatColors ? serverChatColors : nil
+        var didAppendAny = false
+
+        // Advance up to 4 hops if a page contained only already-loaded IDs so pagination never stalls.
+        for _ in 0..<4 {
+            guard let decoded = await fetchRecentChatsPageWithFailover(offset: cursor, limit: fetchLimit) else {
+                lastRecentLoadFailed = true
+                if didAppendAny {
+                    rebuildChatLookupCache()
+                    persistStatusToDiskCache()
+                }
+                return didAppendAny
+            }
+
+            let appended = decoded.chats
+                .filter { !existingIds.contains($0.id) && !archivedIds.contains($0.id) }
+                .map { sanitizeRecentPageItem($0, effectiveColorMap: effectiveMap) }
+
+            cursor += decoded.chats.count
+            recentChatsNextOffset = max(recentChatsNextOffset, cursor)
+
+            if !appended.isEmpty {
+                recentChats.append(contentsOf: appended)
+                existingIds.formUnion(appended.map(\.id))
+                didAppendAny = true
+            }
+
+            if !decoded.hasMore || decoded.chats.isEmpty {
+                recentChatsReachedEnd = true
+                hasMoreRecentChats = false
+                recentChatsTotal = recentChats.count
+                break
+            } else {
+                recentChatsTotal = max(decoded.total, recentChats.count)
+                hasMoreRecentChats = true
+                if didAppendAny {
+                    break
+                }
+            }
+        }
+
+        lastRecentLoadFailed = false
+        if didAppendAny {
+            rebuildChatLookupCache()
+            persistStatusToDiskCache()
+        }
+        return didAppendAny || recentChatsReachedEnd
+    }
+
+    func triggerRecentPaginationRetry() {
+        recentPaginationRetryTick &+= 1
+        Task { _ = await loadMoreRecentChats() }
+    }
+
+    func searchRecentChats(query: String, reset: Bool = true, pageSize: Int = 50) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            searchedRecentGeneration &+= 1
+            searchedRecentQuery = ""
+            searchedRecentNextOffset = 0
+            if !searchedRecentChats.isEmpty { searchedRecentChats = [] }
+            if searchedRecentTotal != 0 { searchedRecentTotal = 0 }
+            if hasMoreSearchedRecentChats { hasMoreSearchedRecentChats = false }
+            if isLoadingSearchedRecentChats { isLoadingSearchedRecentChats = false }
+            return
+        }
+
+        if !reset {
+            guard hasMoreSearchedRecentChats, !isLoadingSearchedRecentChats, searchedRecentQuery == trimmed else {
+                return
+            }
+        }
+
+        let gen: Int
+        let offset: Int
+        if reset || searchedRecentQuery != trimmed {
+            searchedRecentGeneration &+= 1
+            gen = searchedRecentGeneration
+            searchedRecentQuery = trimmed
+            searchedRecentNextOffset = 0
+            offset = 0
+        } else {
+            gen = searchedRecentGeneration
+            offset = searchedRecentNextOffset
+        }
+
+        isLoadingSearchedRecentChats = true
+        defer {
+            if self.searchedRecentGeneration == gen {
+                self.isLoadingSearchedRecentChats = false
+            }
+        }
+
+        guard let decoded = await fetchRecentChatsPageWithFailover(offset: offset, limit: pageSize, query: trimmed) else {
+            return
+        }
+        guard self.searchedRecentGeneration == gen else { return }
+
+        let activeIds = Set(activeChats.map(\.id))
+        let archivedIds = Set(locallyArchivedAt.keys)
+        let effectiveMap: [String: String]? = hasReceivedServerChatColors ? serverChatColors : nil
+        let sanitizedItems = decoded.chats
+            .filter { !activeIds.contains($0.id) && !archivedIds.contains($0.id) }
+            .map { sanitizeRecentPageItem($0, effectiveColorMap: effectiveMap) }
+
+        searchedRecentNextOffset = offset + decoded.chats.count
+        if offset == 0 {
+            searchedRecentChats = sanitizedItems
+        } else {
+            let existing = Set(searchedRecentChats.map(\.id))
+            let newItems = sanitizedItems.filter { !existing.contains($0.id) }
+            if !newItems.isEmpty {
+                searchedRecentChats.append(contentsOf: newItems)
+            }
+        }
+        hasMoreSearchedRecentChats = decoded.hasMore && !decoded.chats.isEmpty
+        searchedRecentTotal = hasMoreSearchedRecentChats
+            ? max(decoded.total, searchedRecentChats.count)
+            : searchedRecentChats.count
+        rebuildChatLookupCache()
+    }
+
+    enum ChatStreamFetchResult {
+        case updated(MessagesResponse)
+        case notModified
+        case failed
+    }
+
+    func fetchMessages(chatId: String, limit: Int = 12) async -> [WatchMessage] {
+        (await fetchChatStream(chatId: chatId, limit: limit))?.messages ?? []
+    }
+
+    func fetchChatStream(chatId: String, limit: Int = 14) async -> MessagesResponse? {
+        switch await fetchChatStreamDelta(chatId: chatId, limit: limit, useETag: false) {
+        case .updated(let resp):
+            return resp
+        case .notModified, .failed:
+            return nil
+        }
+    }
+
+    /// Ultra-fast chat stream fetch using ETag (`If-None-Match` -> `304 Not Modified`),
+    /// gzip compression, background JSON decoding, and RAM + upgrade-safe Disk caching.
+    func fetchChatStreamDelta(chatId: String, limit: Int = 14, useETag: Bool = true, isPrefetch: Bool = false) async -> ChatStreamFetchResult {
+        let prefetchParam = isPrefetch ? "&prefetch=1" : ""
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/messages?limit=\(limit)\(prefetchParam)") else {
+            return .failed
+        }
+        var req = makeRequest(url: url)
+        let etagKey = "\(chatId):\(limit)"
+        let resolvedETag = chatETags[etagKey] ?? (limit == 14 ? chatStreamsMemoryCache[chatId]?.etag : nil)
+        if useETag, let tag = resolvedETag, !tag.isEmpty {
+            req.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return .failed
+            }
+            if http.statusCode == 304 {
+                return .notModified
+            }
+            guard http.statusCode == 200 else {
+                return .failed
+            }
+            let newTag = http.value(forHTTPHeaderField: "ETag")
+            if let newTag, !newTag.isEmpty {
+                if chatETags[etagKey] != newTag {
+                    chatETags[etagKey] = newTag
+                    scheduleExtendedCachePersist()
+                }
+            }
+            let decoded = try await Self.decodeInBackground(MessagesResponse.self, from: data)
+            let stream = CachedChatStream(
+                messages: decoded.messages,
+                liveThinking: decoded.liveThinking,
+                liveTools: decoded.liveTools,
+                queuedMessages: decoded.queuedMessages,
+                pendingQuestions: decoded.pendingQuestions,
+                agentError: decoded.agentError,
+                etag: (limit == 14) ? (newTag ?? resolvedETag) : chatStreamsMemoryCache[chatId]?.etag,
+                savedAt: Date()
+            )
+            let previousCached = chatStreamsMemoryCache[chatId]
+            storeStreamInMemoryCache(chatId: chatId, stream: stream)
+            if previousCached?.messages != stream.messages
+                || previousCached?.pendingQuestions != stream.pendingQuestions
+                || previousCached?.agentError != stream.agentError
+                || previousCached?.queuedMessages != stream.queuedMessages
+                || previousCached?.etag != stream.etag {
+                persistChatStreamToDiskCache(chatId: chatId, stream: stream)
+            }
+            return .updated(decoded)
+        } catch {
+            return .failed
+        }
+    }
+
+    func invalidateChatETag(for chatId: String) {
+        chatETags = chatETags.filter { !$0.key.hasPrefix("\(chatId):") }
+        if var existing = chatStreamsMemoryCache[chatId] {
+            existing.etag = nil
+            chatStreamsMemoryCache[chatId] = existing
+        }
+    }
+
+    private func storeStreamInMemoryCache(chatId: String, stream: CachedChatStream) {
+        guard !stream.messages.isEmpty || !(stream.pendingQuestions ?? []).isEmpty || stream.agentError != nil else { return }
+        chatStreamsMemoryCache[chatId] = stream
+        if let tag = stream.etag, !tag.isEmpty, chatETags["\(chatId):14"] == nil {
+            chatETags["\(chatId):14"] = tag
+        }
+        chatMessagesLRUOrder.removeAll { $0 == chatId }
+        chatMessagesLRUOrder.append(chatId)
+        if chatMessagesLRUOrder.count > 60, let evicted = chatMessagesLRUOrder.first {
+            chatMessagesLRUOrder.removeFirst()
+            chatStreamsMemoryCache.removeValue(forKey: evicted)
+        }
+    }
+
+    /// Silently warms up RAM cache from disk for Pinned + Active + Recent chats so tapping any chat is 0.0ms,
+    /// and prefetches up to 3 active/pinned chats over the network in low-priority background tasks.
+    private func scheduleTopChatsPrefetch() {
+        var seen = Set<String>()
+        var topIds: [String] = []
+        for cid in (pinnedChats.prefix(10) + activeChats.prefix(6) + recentChats.prefix(12)).map(\.id) {
+            if seen.insert(cid).inserted {
+                topIds.append(cid)
+            }
+        }
+        let diskWarmIds = topIds.filter { chatStreamsMemoryCache[$0] == nil }
+        if !diskWarmIds.isEmpty {
+            Self.cacheQueue.async(qos: .userInitiated) { [weak self] in
+                let decoder = JSONDecoder()
+                var loaded: [(String, CachedChatStream)] = []
+                for cid in diskWarmIds {
+                    let url = Self.chatCacheURL(for: cid)
+                    if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                       let stream = try? decoder.decode(CachedChatStream.self, from: data),
+                       (!stream.messages.isEmpty || !(stream.pendingQuestions ?? []).isEmpty) {
+                        loaded.append((cid, stream))
+                    }
+                }
+                guard !loaded.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    for (cid, stream) in loaded where self.chatStreamsMemoryCache[cid] == nil {
+                        self.storeStreamInMemoryCache(chatId: cid, stream: stream)
+                    }
+                }
+            }
+        }
+
+        guard isConnected else { return }
+        let netCandidates = (activeChats.prefix(3) + pinnedChats.prefix(2)).map(\.id)
+        var uniqueNetIds: [String] = []
+        var netSeen = Set<String>()
+        for cid in netCandidates where netSeen.insert(cid).inserted && !prefetchedChatIds.contains(cid) {
+            uniqueNetIds.append(cid)
+        }
+        for cid in uniqueNetIds.prefix(3) {
+            prefetchedChatIds.insert(cid)
+            Task(priority: .utility) { [weak self] in
+                _ = await self?.fetchChatStreamDelta(chatId: cid, limit: 14, useETag: true, isPrefetch: true)
+            }
+        }
+    }
+
+    // MARK: - Upgrade-Safe Persistent Store (Application Support — Survives App & iOS Updates, 0ms Frame-0 Boot)
+
+    private struct CachedBootSnapshot: Codable {
+        var hostName: String
+        var activeChats: [WatchChatItem]
+        var recentChats: [WatchChatItem]
+        var pinnedChats: [WatchChatItem]?
+        var archivedChats: [WatchChatItem]?
+        var recentChatsTotal: Int
+        var archivedChatsTotal: Int?
+        var hasMoreArchivedChats: Bool?
+        var projects: [WatchProjectGroup]
+        var currentModel: String
+        var availableModels: [WatchModelOption]?
+        var slashCommands: [WatchSlashCommand]?
+        var localPortsCount: Int?
+        var activeDevTunnelsCount: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case hostName, activeChats, recentChats, pinnedChats, archivedChats
+            case recentChatsTotal, archivedChatsTotal, hasMoreArchivedChats
+            case projects, currentModel, availableModels, slashCommands
+            case localPortsCount, activeDevTunnelsCount
+        }
+
+        init(
+            hostName: String,
+            activeChats: [WatchChatItem],
+            recentChats: [WatchChatItem],
+            pinnedChats: [WatchChatItem]?,
+            archivedChats: [WatchChatItem]?,
+            recentChatsTotal: Int,
+            archivedChatsTotal: Int?,
+            hasMoreArchivedChats: Bool?,
+            projects: [WatchProjectGroup],
+            currentModel: String,
+            availableModels: [WatchModelOption]?,
+            slashCommands: [WatchSlashCommand]?,
+            localPortsCount: Int?,
+            activeDevTunnelsCount: Int?
+        ) {
+            self.hostName = hostName
+            self.activeChats = activeChats
+            self.recentChats = recentChats
+            self.pinnedChats = pinnedChats
+            self.archivedChats = archivedChats
+            self.recentChatsTotal = recentChatsTotal
+            self.archivedChatsTotal = archivedChatsTotal
+            self.hasMoreArchivedChats = hasMoreArchivedChats
+            self.projects = projects
+            self.currentModel = currentModel
+            self.availableModels = availableModels
+            self.slashCommands = slashCommands
+            self.localPortsCount = localPortsCount
+            self.activeDevTunnelsCount = activeDevTunnelsCount
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "Mac"
+            self.activeChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .activeChats) ?? []
+            self.recentChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .recentChats) ?? []
+            self.pinnedChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .pinnedChats)
+            self.archivedChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .archivedChats)
+            self.recentChatsTotal = try c.decodeIfPresent(Int.self, forKey: .recentChatsTotal) ?? self.recentChats.count
+            self.archivedChatsTotal = try c.decodeIfPresent(Int.self, forKey: .archivedChatsTotal)
+            self.hasMoreArchivedChats = try c.decodeIfPresent(Bool.self, forKey: .hasMoreArchivedChats)
+            self.projects = try c.decodeIfPresent([WatchProjectGroup].self, forKey: .projects) ?? []
+            self.currentModel = try c.decodeIfPresent(String.self, forKey: .currentModel) ?? ""
+            self.availableModels = try c.decodeIfPresent([WatchModelOption].self, forKey: .availableModels)
+            self.slashCommands = try c.decodeIfPresent([WatchSlashCommand].self, forKey: .slashCommands)
+            self.localPortsCount = try c.decodeIfPresent(Int.self, forKey: .localPortsCount)
+            self.activeDevTunnelsCount = try c.decodeIfPresent(Int.self, forKey: .activeDevTunnelsCount)
+        }
+    }
+
+    private struct CachedExtendedSnapshot: Codable {
+        var accountStatus: AccountStatusResponse?
+        var analyticsByRange: [Int: AnalyticsResponse]?
+        var localPorts: [LocalPortItem]?
+        var chatETags: [String: String]?
+        var endpointETags: [String: String]?
+
+        enum CodingKeys: String, CodingKey {
+            case accountStatus, analyticsByRange, localPorts, chatETags, endpointETags
+        }
+
+        init(
+            accountStatus: AccountStatusResponse?,
+            analyticsByRange: [Int: AnalyticsResponse]?,
+            localPorts: [LocalPortItem]?,
+            chatETags: [String: String]?,
+            endpointETags: [String: String]?
+        ) {
+            self.accountStatus = accountStatus
+            self.analyticsByRange = analyticsByRange
+            self.localPorts = localPorts
+            self.chatETags = chatETags
+            self.endpointETags = endpointETags
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.accountStatus = try? c.decodeIfPresent(AccountStatusResponse.self, forKey: .accountStatus)
+            self.analyticsByRange = try? c.decodeIfPresent([Int: AnalyticsResponse].self, forKey: .analyticsByRange)
+            self.localPorts = try? c.decodeIfPresent([LocalPortItem].self, forKey: .localPorts)
+            self.chatETags = try? c.decodeIfPresent([String: String].self, forKey: .chatETags)
+            self.endpointETags = try? c.decodeIfPresent([String: String].self, forKey: .endpointETags)
+        }
+    }
+
+    private struct PersistedReadSyncState: Codable {
+        var seenCompletedEpochs: [String: Double]
+        var seenCompletedModAt: [String: String]
+        var pendingReadSyncChatIds: [String]
+        var pendingColorSyncByChatId: [String: String]
+        var colorTagsBackup: [String: String]
+
+        init(
+            seenCompletedEpochs: [String: Double] = [:],
+            seenCompletedModAt: [String: String] = [:],
+            pendingReadSyncChatIds: [String] = [],
+            pendingColorSyncByChatId: [String: String] = [:],
+            colorTagsBackup: [String: String] = [:]
+        ) {
+            self.seenCompletedEpochs = seenCompletedEpochs
+            self.seenCompletedModAt = seenCompletedModAt
+            self.pendingReadSyncChatIds = pendingReadSyncChatIds
+            self.pendingColorSyncByChatId = pendingColorSyncByChatId
+            self.colorTagsBackup = colorTagsBackup
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case seenCompletedEpochs, seenCompletedModAt, pendingReadSyncChatIds
+            case pendingColorSyncByChatId, colorTagsBackup
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.seenCompletedEpochs = (try? c.decodeIfPresent([String: Double].self, forKey: .seenCompletedEpochs)) ?? [:]
+            self.seenCompletedModAt = (try? c.decodeIfPresent([String: String].self, forKey: .seenCompletedModAt)) ?? [:]
+            self.pendingReadSyncChatIds = (try? c.decodeIfPresent([String].self, forKey: .pendingReadSyncChatIds)) ?? []
+            self.pendingColorSyncByChatId = (try? c.decodeIfPresent([String: String].self, forKey: .pendingColorSyncByChatId)) ?? [:]
+            self.colorTagsBackup = (try? c.decodeIfPresent([String: String].self, forKey: .colorTagsBackup)) ?? [:]
+        }
+    }
+
+    private static let cacheQueue = DispatchQueue(label: "com.solotounicorn.AntigravityRemote.DiskCache", qos: .userInitiated)
+
+    /// Stored in `Application Support` so iOS NEVER purges startup snapshots or chat history during app/OS updates.
+    nonisolated private static var cacheRootURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("AntigravityStore", isDirectory: true)
+    }
+
+    nonisolated private static var legacyCachesRootURL: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("AntigravityCache", isDirectory: true)
+    }
+
+    nonisolated private static var statusCacheURL: URL {
+        cacheRootURL.appendingPathComponent("boot_snapshot.json")
+    }
+
+    nonisolated private static var extendedCacheURL: URL {
+        cacheRootURL.appendingPathComponent("extended_cache.json")
+    }
+
+    nonisolated private static var syncStateURL: URL {
+        cacheRootURL.appendingPathComponent("sync_state.json")
+    }
+
+    nonisolated private static var chatsCacheDirectoryURL: URL {
+        cacheRootURL.appendingPathComponent("chats", isDirectory: true)
+    }
+
+    nonisolated private static func chatCacheURL(for chatId: String) -> URL {
+        let safe = chatId.replacingOccurrences(of: "/", with: "_")
+        return chatsCacheDirectoryURL.appendingPathComponent("chat_\(safe).json")
+    }
+
+    nonisolated private static func ensureExcludedFromBackup(_ dirURL: URL) {
+        var url = dirURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    nonisolated private static func prepareStoreDirectoriesIfNeeded() {
+        let fm = FileManager.default
+        let root = cacheRootURL
+        let chatsDir = chatsCacheDirectoryURL
+        let mediaDir = mediaCacheRootURL
+        if !fm.fileExists(atPath: root.path) {
+            try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        if !fm.fileExists(atPath: chatsDir.path) {
+            try? fm.createDirectory(at: chatsDir, withIntermediateDirectories: true)
+            ensureExcludedFromBackup(chatsDir)
+        }
+        if !fm.fileExists(atPath: mediaDir.path) {
+            try? fm.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+            ensureExcludedFromBackup(mediaDir)
+        }
+    }
+
+    /// Synchronously restores `sync_state.json` + `boot_snapshot.json` via memory-mapped I/O (< 2ms)
+    /// so Frame 0 of the app already renders all chats, color tags, pins, projects, and model with zero flash.
+    private func restoreBootSnapshotSync() {
+        let now = Date()
+        let maxSyncRetention: TimeInterval = 7 * 86400
+
+        if let syncData = try? Data(contentsOf: Self.syncStateURL, options: .mappedIfSafe),
+           let syncState = try? JSONDecoder().decode(PersistedReadSyncState.self, from: syncData) {
+            let pendingSet = Set(syncState.pendingReadSyncChatIds.filter { !$0.isEmpty })
+            var restoredSeenAt: [String: Date] = [:]
+            for (cid, epoch) in syncState.seenCompletedEpochs where !cid.isEmpty {
+                let d = Date(timeIntervalSince1970: epoch)
+                if now.timeIntervalSince(d) < maxSyncRetention {
+                    restoredSeenAt[cid] = d
+                }
+            }
+            self.locallySeenCompletedAt = restoredSeenAt
+            self.locallySeenCompletedModAt = syncState.seenCompletedModAt.filter { restoredSeenAt[$0.key] != nil }
+            self.pendingReadSyncChatIds = pendingSet.filter { restoredSeenAt[$0] != nil }
+            self.pendingColorSyncByChatId = syncState.pendingColorSyncByChatId
+            self.persistedColorTagsBackup = syncState.colorTagsBackup
+            self.serverChatColors = syncState.colorTagsBackup
+        }
+
+        let bootCandidates = [
+            Self.statusCacheURL,
+            Self.legacyCachesRootURL.appendingPathComponent("status_snapshot.json")
+        ]
+        for candidateURL in bootCandidates {
+            if let data = try? Data(contentsOf: candidateURL, options: .mappedIfSafe),
+               let snap = try? JSONDecoder().decode(CachedBootSnapshot.self, from: data) {
+                applyBootSnapshot(snap)
+                break
+            }
+        }
+    }
+
+    private func applyBootSnapshot(_ snap: CachedBootSnapshot) {
+        if !snap.hostName.isEmpty {
+            self.hostName = snap.hostName
+        }
+        self.activeChats = snap.activeChats
+        self.recentChats = snap.recentChats
+        self.recentChatsNextOffset = snap.recentChats.count
+        self.recentChatsReachedEnd = false
+        self.hasRestoredUnverifiedBootRecentTail = snap.recentChats.count > 20
+        self.pinnedChats = snap.pinnedChats ?? []
+        if let archived = snap.archivedChats, !archived.isEmpty {
+            self.archivedChats = archived
+        }
+        self.recentChatsTotal = max(snap.recentChatsTotal, snap.recentChats.count)
+        self.hasMoreRecentChats = snap.recentChats.count < self.recentChatsTotal
+        if let archTotal = snap.archivedChatsTotal {
+            self.archivedChatsTotal = max(archTotal, self.archivedChats.count)
+        }
+        if let moreArch = snap.hasMoreArchivedChats {
+            self.hasMoreArchivedChats = moreArch
+        }
+        self.projects = snap.projects
+        if let lpCount = snap.localPortsCount {
+            self.localPortsCount = lpCount
+        }
+        if let dtCount = snap.activeDevTunnelsCount {
+            self.activeDevTunnelsCount = dtCount
+        }
+        if !snap.currentModel.isEmpty {
+            self.currentModel = snap.currentModel
+        }
+        if let models = snap.availableModels, !models.isEmpty {
+            self.availableModels = models
+        }
+        if let cmds = snap.slashCommands, !cmds.isEmpty {
+            self.slashCommands = cmds
+        }
+        self.recalculateDerivedCounts()
+        self.rebuildChatLookupCache()
+    }
+
+    private func restoreExtendedAndMigrateCacheAsync() {
+        let needsMigration = !UserDefaults.standard.bool(forKey: Self.didMigrateCacheV2Key)
+        let extURL = Self.extendedCacheURL
+        let newBootURL = Self.statusCacheURL
+        let legacyRoot = Self.legacyCachesRootURL
+        let newChatsDir = Self.chatsCacheDirectoryURL
+        let newMediaDir = Self.mediaCacheRootURL
+
+        Self.cacheQueue.async(qos: .userInteractive) { [weak self] in
+            Self.prepareStoreDirectoriesIfNeeded()
+
+            if needsMigration {
+                let fm = FileManager.default
+                let legacyStatus = legacyRoot.appendingPathComponent("status_snapshot.json")
+                if !fm.fileExists(atPath: newBootURL.path), fm.fileExists(atPath: legacyStatus.path) {
+                    try? fm.copyItem(at: legacyStatus, to: newBootURL)
+                }
+                let legacyChatsDir = legacyRoot.appendingPathComponent("chats", isDirectory: true)
+                if let chatFiles = try? fm.contentsOfDirectory(at: legacyChatsDir, includingPropertiesForKeys: nil) {
+                    for file in chatFiles {
+                        let dest = newChatsDir.appendingPathComponent(file.lastPathComponent)
+                        if !fm.fileExists(atPath: dest.path) {
+                            try? fm.copyItem(at: file, to: dest)
+                        }
+                    }
+                }
+                let legacyMediaDir = legacyRoot.appendingPathComponent("media", isDirectory: true)
+                if let mediaFiles = try? fm.contentsOfDirectory(at: legacyMediaDir, includingPropertiesForKeys: nil) {
+                    for file in mediaFiles {
+                        let dest = newMediaDir.appendingPathComponent(file.lastPathComponent)
+                        if !fm.fileExists(atPath: dest.path) {
+                            try? fm.copyItem(at: file, to: dest)
+                        }
+                    }
+                }
+            }
+
+            let loadedExt: CachedExtendedSnapshot? = {
+                guard let data = try? Data(contentsOf: extURL, options: .mappedIfSafe) else { return nil }
+                return try? JSONDecoder().decode(CachedExtendedSnapshot.self, from: data)
+            }()
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if needsMigration {
+                    UserDefaults.standard.set(true, forKey: Self.didMigrateCacheV2Key)
+                }
+                if let ext = loadedExt {
+                    if self.accountStatus == nil, let acct = ext.accountStatus {
+                        self.accountStatus = acct
+                    }
+                    if let map = ext.analyticsByRange, !map.isEmpty {
+                        for (days, resp) in map where self.analyticsCacheByRange[days] == nil {
+                            self.analyticsCacheByRange[days] = resp
+                        }
+                        if self.analytics == nil, let current = self.analyticsCacheByRange[self.analyticsRangeDays] {
+                            self.analytics = current
+                        }
+                    }
+                    if self.localPorts.isEmpty, let ports = ext.localPorts, !ports.isEmpty {
+                        self.localPorts = ports
+                    }
+                    if let cTags = ext.chatETags {
+                        for (k, v) in cTags where self.chatETags[k] == nil {
+                            self.chatETags[k] = v
+                        }
+                    }
+                    if let eTags = ext.endpointETags {
+                        for (k, v) in eTags where self.endpointETags[k] == nil {
+                            self.endpointETags[k] = v
+                        }
+                    }
+                }
+                self.scheduleTopChatsPrefetch()
+            }
+        }
+    }
+
+    private func makeBootSnapshot() -> CachedBootSnapshot {
+        CachedBootSnapshot(
+            hostName: hostName,
+            activeChats: activeChats,
+            recentChats: Array(recentChats.prefix(100)),
+            pinnedChats: pinnedChats,
+            archivedChats: Array(archivedChats.prefix(40)),
+            recentChatsTotal: recentChatsTotal,
+            archivedChatsTotal: archivedChatsTotal,
+            hasMoreArchivedChats: hasMoreArchivedChats,
+            projects: projects,
+            currentModel: currentModel,
+            availableModels: availableModels.isEmpty ? nil : availableModels,
+            slashCommands: slashCommands.isEmpty ? nil : slashCommands,
+            localPortsCount: localPortsCount,
+            activeDevTunnelsCount: activeDevTunnelsCount
+        )
+    }
+
+    private func makeExtendedSnapshot() -> CachedExtendedSnapshot {
+        CachedExtendedSnapshot(
+            accountStatus: accountStatus,
+            analyticsByRange: analyticsCacheByRange.isEmpty ? nil : analyticsCacheByRange,
+            localPorts: localPorts.isEmpty ? nil : Array(localPorts.prefix(40)),
+            chatETags: chatETags.isEmpty ? nil : chatETags,
+            endpointETags: endpointETags.isEmpty ? nil : endpointETags
+        )
+    }
+
+    private func makeSyncStateSnapshot() -> PersistedReadSyncState {
+        var epochs: [String: Double] = [:]
+        epochs.reserveCapacity(locallySeenCompletedAt.count)
+        for (cid, d) in locallySeenCompletedAt {
+            epochs[cid] = d.timeIntervalSince1970
+        }
+        return PersistedReadSyncState(
+            seenCompletedEpochs: epochs,
+            seenCompletedModAt: locallySeenCompletedModAt,
+            pendingReadSyncChatIds: Array(pendingReadSyncChatIds),
+            pendingColorSyncByChatId: pendingColorSyncByChatId,
+            colorTagsBackup: persistedColorTagsBackup
+        )
+    }
+
+    private func persistStatusToDiskCache(immediate: Bool = false) {
+        statusDiskPersistTask?.cancel()
+        let snap = makeBootSnapshot()
+        if immediate {
+            Self.cacheQueue.async {
+                Self.prepareStoreDirectoriesIfNeeded()
+                if let data = try? JSONEncoder().encode(snap) {
+                    try? data.write(to: Self.statusCacheURL, options: .atomic)
+                }
+            }
+            return
+        }
+        statusDiskPersistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let latest = self.makeBootSnapshot()
+            Self.cacheQueue.async {
+                Self.prepareStoreDirectoriesIfNeeded()
+                if let data = try? JSONEncoder().encode(latest) {
+                    try? data.write(to: Self.statusCacheURL, options: .atomic)
+                }
+            }
+        }
+    }
+
+    private func scheduleExtendedCachePersist(immediate: Bool = false) {
+        extendedCachePersistTask?.cancel()
+        if immediate {
+            let ext = makeExtendedSnapshot()
+            Self.cacheQueue.async {
+                Self.prepareStoreDirectoriesIfNeeded()
+                if let data = try? JSONEncoder().encode(ext) {
+                    try? data.write(to: Self.extendedCacheURL, options: .atomic)
+                }
+            }
+            return
+        }
+        extendedCachePersistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let ext = self.makeExtendedSnapshot()
+            Self.cacheQueue.async {
+                Self.prepareStoreDirectoriesIfNeeded()
+                if let data = try? JSONEncoder().encode(ext) {
+                    try? data.write(to: Self.extendedCacheURL, options: .atomic)
+                }
+            }
+        }
+    }
+
+    private func scheduleSyncStatePersist(immediate: Bool = false) {
+        syncStatePersistTask?.cancel()
+        if immediate {
+            let state = makeSyncStateSnapshot()
+            Self.cacheQueue.async {
+                Self.prepareStoreDirectoriesIfNeeded()
+                if let data = try? JSONEncoder().encode(state) {
+                    try? data.write(to: Self.syncStateURL, options: .atomic)
+                }
+            }
+            return
+        }
+        syncStatePersistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let state = self.makeSyncStateSnapshot()
+            Self.cacheQueue.async {
+                Self.prepareStoreDirectoriesIfNeeded()
+                if let data = try? JSONEncoder().encode(state) {
+                    try? data.write(to: Self.syncStateURL, options: .atomic)
+                }
+            }
+        }
+    }
+
+    /// Immediately flushes any pending debounced disk writes (drafts, boot snapshot, extended cache, sync state)
+    /// when the app resigns active, enters background, or prepares for an update.
+    func flushPendingDiskWrites() {
+        if draftDiskPersistTask != nil {
+            draftDiskPersistTask?.cancel()
+            draftDiskPersistTask = nil
+            persistDraftsToDisk(immediate: true)
+        }
+        if statusDiskPersistTask != nil {
+            statusDiskPersistTask?.cancel()
+            statusDiskPersistTask = nil
+            persistStatusToDiskCache(immediate: true)
+        }
+        if extendedCachePersistTask != nil {
+            extendedCachePersistTask?.cancel()
+            extendedCachePersistTask = nil
+            scheduleExtendedCachePersist(immediate: true)
+        }
+        if syncStatePersistTask != nil {
+            syncStatePersistTask?.cancel()
+            syncStatePersistTask = nil
+            scheduleSyncStatePersist(immediate: true)
+        }
+    }
+
+    /// Low-priority bounded LRU cleanup so disk storage stays compact and fast forever.
+    private func scheduleStorageMaintenance() {
+        let protectedChatIds = Set(
+            pinnedChats.map(\.id)
+                + activeChats.map(\.id)
+                + recentChats.prefix(100).map(\.id)
+                + archivedChats.prefix(30).map(\.id)
+        )
+        let chatsDir = Self.chatsCacheDirectoryURL
+        let mediaDir = Self.mediaCacheRootURL
+        Self.cacheQueue.async(qos: .background) {
+            let fm = FileManager.default
+            let keys: [URLResourceKey] = [.contentModificationDateKey]
+
+            if let chatFiles = try? fm.contentsOfDirectory(at: chatsDir, includingPropertiesForKeys: keys),
+               chatFiles.count > 180 {
+                let sorted = chatFiles.sorted { lhs, rhs in
+                    let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return lDate > rDate
+                }
+                for file in sorted.dropFirst(180) {
+                    let name = file.deletingPathExtension().lastPathComponent
+                    let rawId = name.hasPrefix("chat_") ? String(name.dropFirst(5)) : name
+                    if !protectedChatIds.contains(rawId) {
+                        try? fm.removeItem(at: file)
+                    }
+                }
+            }
+
+            if let mediaFiles = try? fm.contentsOfDirectory(at: mediaDir, includingPropertiesForKeys: keys),
+               mediaFiles.count > 250 {
+                let sorted = mediaFiles.sorted { lhs, rhs in
+                    let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return lDate > rDate
+                }
+                for file in sorted.dropFirst(250) {
+                    try? fm.removeItem(at: file)
+                }
+            }
+        }
+    }
+
+    /// Zero-latency RAM lookup for full chat stream (messages + live thinking + pending questions + ETag).
+    func cachedChatStream(for chatId: String) -> CachedChatStream? {
+        chatStreamsMemoryCache[chatId]
+    }
+
+    /// Zero-latency RAM lookup (no main-thread disk I/O).
+    func cachedMessages(for chatId: String) -> [WatchMessage] {
+        chatStreamsMemoryCache[chatId]?.messages ?? []
+    }
+
+    /// Async disk cache fallback for chats not yet in RAM (never blocks MainActor).
+    func loadCachedChatStreamAsync(for chatId: String) async -> CachedChatStream? {
+        if let inMem = chatStreamsMemoryCache[chatId],
+           (!inMem.messages.isEmpty || !(inMem.pendingQuestions ?? []).isEmpty || inMem.agentError != nil) {
+            return inMem
+        }
+        let primaryURL = Self.chatCacheURL(for: chatId)
+        let safe = chatId.replacingOccurrences(of: "/", with: "_")
+        let legacyURL = Self.legacyCachesRootURL
+            .appendingPathComponent("chats", isDirectory: true)
+            .appendingPathComponent("chat_\(safe).json")
+        let loaded: CachedChatStream? = await Task.detached(priority: .userInitiated) {
+            for candidate in [primaryURL, legacyURL] {
+                if let data = try? Data(contentsOf: candidate, options: .mappedIfSafe),
+                   let stream = try? JSONDecoder().decode(CachedChatStream.self, from: data),
+                   (!stream.messages.isEmpty || !(stream.pendingQuestions ?? []).isEmpty || stream.agentError != nil) {
+                    return stream
+                }
+            }
+            return nil
+        }.value
+        if let loaded {
+            storeStreamInMemoryCache(chatId: chatId, stream: loaded)
+        }
+        return loaded
+    }
+
+    func loadCachedMessagesAsync(for chatId: String) async -> [WatchMessage] {
+        (await loadCachedChatStreamAsync(for: chatId))?.messages ?? []
+    }
+
+    private func persistChatStreamToDiskCache(chatId: String, stream: CachedChatStream) {
+        guard !stream.messages.isEmpty || !(stream.pendingQuestions ?? []).isEmpty || stream.agentError != nil else { return }
+        let url = Self.chatCacheURL(for: chatId)
+        Self.cacheQueue.async {
+            Self.prepareStoreDirectoriesIfNeeded()
+            if let data = try? JSONEncoder().encode(stream) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    // MARK: - Persistent Outbox & Drafts (Never lose typed text or photos on disconnect)
+
+    private static let outboxQueue = DispatchQueue(label: "com.solotounicorn.AntigravityRemote.Outbox", qos: .userInitiated)
+
+    nonisolated private static var outboxRootURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("AntigravityOutbox", isDirectory: true)
+    }
+
+    nonisolated private static var outboxFilesURL: URL {
+        outboxRootURL.appendingPathComponent("files", isDirectory: true)
+    }
+
+    nonisolated private static var outboxIndexURL: URL {
+        outboxRootURL.appendingPathComponent("outbox.json")
+    }
+
+    nonisolated private static var draftsIndexURL: URL {
+        outboxRootURL.appendingPathComponent("drafts.json")
+    }
+
+    private let outboxThumbCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 60
+        return cache
+    }()
+
+    private func restoreOutboxAndDraftsAsync() {
+        let outboxURL = Self.outboxIndexURL
+        let draftsURL = Self.draftsIndexURL
+        let filesURL = Self.outboxFilesURL
+        Self.outboxQueue.async(qos: .userInteractive) { [weak self] in
+            let fm = FileManager.default
+            var loadedOutbox: [OutboxMessage]? = nil
+            var outboxChanged = false
+            if let data = try? Data(contentsOf: outboxURL),
+               var loaded = try? JSONDecoder().decode([OutboxMessage].self, from: data) {
+                for idx in loaded.indices where loaded[idx].status == .sending {
+                    loaded[idx].status = .failed
+                    loaded[idx].lastError = "Send interrupted"
+                    outboxChanged = true
+                }
+                loadedOutbox = loaded
+            }
+            var loadedDrafts: [String: SavedChatDraft]? = nil
+            if let data = try? Data(contentsOf: draftsURL),
+               let drafts = try? JSONDecoder().decode([String: SavedChatDraft].self, from: data) {
+                loadedDrafts = drafts
+            }
+            if !fm.fileExists(atPath: filesURL.path) {
+                try? fm.createDirectory(at: filesURL, withIntermediateDirectories: true)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let loadedOutbox {
+                    if self.outboxMessages.isEmpty {
+                        self.outboxMessages = loadedOutbox
+                        self.rebuildFailedOutboxCache()
+                    }
+                    if outboxChanged {
+                        self.persistOutboxToDisk()
+                    }
+                }
+                if let loadedDrafts {
+                    for (k, v) in loadedDrafts where self.chatDrafts[k] == nil {
+                        self.chatDrafts[k] = v
+                    }
+                }
+                self.didRestoreDrafts = true
+            }
+        }
+    }
+
+    private func persistOutboxToDisk() {
+        rebuildFailedOutboxCache()
+        let snapshot = outboxMessages
+        Self.outboxQueue.async {
+            try? FileManager.default.createDirectory(at: Self.outboxRootURL, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.outboxIndexURL, options: .atomic)
+            }
+        }
+    }
+
+    private func persistDraftsToDisk(immediate: Bool = false) {
+        draftDiskPersistTask?.cancel()
+        let snapshot = chatDrafts
+        if immediate {
+            Self.outboxQueue.async {
+                try? FileManager.default.createDirectory(at: Self.outboxRootURL, withIntermediateDirectories: true)
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: Self.draftsIndexURL, options: .atomic)
+                }
+            }
+            return
+        }
+        draftDiskPersistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let latest = self.chatDrafts
+            Self.outboxQueue.async {
+                try? FileManager.default.createDirectory(at: Self.outboxRootURL, withIntermediateDirectories: true)
+                if let data = try? JSONEncoder().encode(latest) {
+                    try? data.write(to: Self.draftsIndexURL, options: .atomic)
+                }
+            }
+            self.cleanupOrphanedOutboxFiles()
+        }
+    }
+
+    private func sanitizedDiskFileName(id: UUID, originalName: String) -> String {
+        let safe = originalName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        return "\(id.uuidString)_\(safe)"
+    }
+
+    private func persistAttachmentToDisk(_ att: PendingAttachment) -> PersistedAttachmentRef {
+        let fileName = sanitizedDiskFileName(id: att.id, originalName: att.name)
+        let fileURL = Self.outboxFilesURL.appendingPathComponent(fileName)
+        let data = att.data
+        inMemoryAttachmentData[fileName] = data
+        Self.outboxQueue.async {
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: fileURL.path) {
+                try? fm.createDirectory(at: Self.outboxFilesURL, withIntermediateDirectories: true)
+                try? data.write(to: fileURL, options: .atomic)
+            }
+        }
+        if let thumb = att.thumbnail {
+            outboxThumbCache.setObject(thumb, forKey: fileName as NSString)
+        }
+        return PersistedAttachmentRef(
+            id: att.id,
+            name: att.name,
+            fileNameOnDisk: fileName,
+            byteCount: att.data.count
+        )
+    }
+
+    func loadAttachmentData(for ref: PersistedAttachmentRef) -> Data? {
+        if let inMem = inMemoryAttachmentData[ref.fileNameOnDisk] {
+            return inMem
+        }
+        let url = Self.outboxFilesURL.appendingPathComponent(ref.fileNameOnDisk)
+        return try? Data(contentsOf: url)
+    }
+
+    func outboxThumbnail(for ref: PersistedAttachmentRef) -> UIImage? {
+        let key = ref.fileNameOnDisk as NSString
+        if let cached = outboxThumbCache.object(forKey: key) {
+            return cached
+        }
+        guard let data = loadAttachmentData(for: ref), let img = UIImage(data: data) else {
+            return nil
+        }
+        outboxThumbCache.setObject(img, forKey: key)
+        return img
+    }
+
+    func loadOutboxAttachments(for message: OutboxMessage) -> [PendingAttachment] {
+        message.attachments.compactMap { ref in
+            guard let data = loadAttachmentData(for: ref) else { return nil }
+            let thumb = outboxThumbnail(for: ref)
+            return PendingAttachment(id: ref.id, name: ref.name, data: data, thumbnail: thumb)
+        }
+    }
+
+    private func cleanupOrphanedOutboxFiles() {
+        var referenced = Set<String>()
+        for msg in outboxMessages {
+            for att in msg.attachments {
+                referenced.insert(att.fileNameOnDisk)
+            }
+        }
+        for draft in chatDrafts.values {
+            for att in draft.attachments {
+                referenced.insert(att.fileNameOnDisk)
+            }
+        }
+        inMemoryAttachmentData = inMemoryAttachmentData.filter { referenced.contains($0.key) }
+        Self.outboxQueue.async {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(at: Self.outboxFilesURL, includingPropertiesForKeys: nil) else {
+                return
+            }
+            for url in items {
+                if !referenced.contains(url.lastPathComponent) {
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }
+    }
+
+    func outboxMessages(for chatId: String) -> [OutboxMessage] {
+        outboxMessages.filter { $0.chatId == chatId }
+    }
+
+    func failedOutboxCount(for chatId: String) -> Int {
+        failedOutboxCountCache[chatId] ?? 0
+    }
+
+    var totalFailedOutboxCount: Int {
+        failedOutboxCountCache.values.reduce(0, +)
+    }
+
+    func hasDraft(for chatId: String) -> Bool {
+        guard let draft = chatDrafts[chatId] else { return false }
+        return !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.attachments.isEmpty
+    }
+
+    func saveDraft(chatId: String, text: String, attachments: [PendingAttachment]) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty && attachments.isEmpty {
+            if chatDrafts.removeValue(forKey: chatId) != nil {
+                persistDraftsToDisk(immediate: false)
+            }
+            return
+        }
+        let refs = attachments.map { persistAttachmentToDisk($0) }
+        let draft = SavedChatDraft(
+            chatId: chatId,
+            text: text,
+            attachments: refs,
+            updatedAt: Date()
+        )
+        if chatDrafts[chatId]?.text == draft.text && chatDrafts[chatId]?.attachments == draft.attachments {
+            return
+        }
+        chatDrafts[chatId] = draft
+        persistDraftsToDisk(immediate: false)
+    }
+
+    func loadDraft(for chatId: String) -> (text: String, attachments: [PendingAttachment]) {
+        guard let draft = chatDrafts[chatId] else {
+            return ("", [])
+        }
+        let attachments: [PendingAttachment] = draft.attachments.compactMap { ref in
+            guard let data = loadAttachmentData(for: ref) else { return nil }
+            let thumb = outboxThumbnail(for: ref)
+            return PendingAttachment(id: ref.id, name: ref.name, data: data, thumbnail: thumb)
+        }
+        return (draft.text, attachments)
+    }
+
+    func clearDraft(for chatId: String, cleanupFiles: Bool = true) {
+        guard chatDrafts.removeValue(forKey: chatId) != nil else { return }
+        persistDraftsToDisk()
+        if cleanupFiles {
+            cleanupOrphanedOutboxFiles()
+        }
+    }
+
+    func enqueueOutboxMessage(
+        chatId: String,
+        projectId: String,
+        text: String,
+        attachments: [PendingAttachment],
+        forceSend: Bool = false
+    ) -> UUID? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+
+        let refs = attachments.map { persistAttachmentToDisk($0) }
+        let msg = OutboxMessage(
+            id: UUID(),
+            chatId: chatId,
+            projectId: projectId,
+            text: trimmed,
+            attachments: refs,
+            createdAt: Date(),
+            status: .sending,
+            lastError: nil,
+            forceSend: forceSend
+        )
+        outboxMessages.append(msg)
+        clearDraft(for: chatId, cleanupFiles: false)
+        persistOutboxToDisk()
+        return msg.id
+    }
+
+    @discardableResult
+    func sendOutboxMessage(id: UUID) async -> Bool {
+        await attemptSendOutboxMessage(id: id)
+    }
+
+    @discardableResult
+    func enqueueAndSend(
+        chatId: String,
+        projectId: String,
+        text: String,
+        attachments: [PendingAttachment],
+        forceSend: Bool = false
+    ) async -> Bool {
+        guard let id = enqueueOutboxMessage(
+            chatId: chatId,
+            projectId: projectId,
+            text: text,
+            attachments: attachments,
+            forceSend: forceSend
+        ) else { return false }
+        return await attemptSendOutboxMessage(id: id)
+    }
+
+    @discardableResult
+    func retryOutboxMessage(id: UUID) async -> Bool {
+        guard let idx = outboxMessages.firstIndex(where: { $0.id == id }) else { return false }
+        guard outboxMessages[idx].status != .sending else { return false }
+        outboxMessages[idx].status = .sending
+        outboxMessages[idx].lastError = nil
+        persistOutboxToDisk()
+        return await attemptSendOutboxMessage(id: id)
+    }
+
+    @discardableResult
+    func retryAllFailedOutboxMessages(for chatId: String) async -> Int {
+        let ids = outboxMessages
+            .filter { $0.chatId == chatId && $0.status == .failed }
+            .map(\.id)
+        var sentCount = 0
+        for id in ids {
+            if await retryOutboxMessage(id: id) {
+                sentCount += 1
+            } else if !isConnected {
+                break
+            }
+        }
+        return sentCount
+    }
+
+    func removeOutboxMessage(id: UUID, cleanupFiles: Bool = true) {
+        outboxMessages.removeAll { $0.id == id }
+        persistOutboxToDisk()
+        if cleanupFiles {
+            cleanupOrphanedOutboxFiles()
+        }
+    }
+
+    private func attemptSendOutboxMessage(id: UUID) async -> Bool {
+        guard let msg = outboxMessages.first(where: { $0.id == id }) else { return false }
+
+        // If currently offline, do one quick connectivity check before failing fast
+        if !isConnected {
+            await refreshStatus()
+            if !isConnected {
+                markOutboxFailed(id: id, error: "Cannot reach Mac")
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return false
+            }
+        }
+
+        if !msg.attachments.isEmpty {
+            var allOK = true
+            var lastErr: String?
+            for (index, ref) in msg.attachments.enumerated() {
+                guard let data = loadAttachmentData(for: ref), !data.isEmpty else {
+                    allOK = false
+                    lastErr = "File \"\(ref.name)\" not found"
+                    break
+                }
+                let isLast = (index == msg.attachments.count - 1)
+                let res = await uploadFile(
+                    chatId: msg.chatId,
+                    projectId: msg.projectId,
+                    fileData: data,
+                    filename: ref.name,
+                    caption: isLast ? msg.text : "",
+                    autoSend: isLast,
+                    forceSend: isLast ? msg.forceSend : false
+                )
+                if !res.ok {
+                    allOK = false
+                    lastErr = res.error
+                    break
+                }
+            }
+            if allOK {
+                removeOutboxMessage(id: id, cleanupFiles: true)
+                return true
+            } else {
+                markOutboxFailed(id: id, error: lastErr ?? "File upload failed")
+                return false
+            }
+        } else {
+            let res = await sendMessage(
+                chatId: msg.chatId,
+                projectId: msg.projectId,
+                text: msg.text,
+                forceSend: msg.forceSend ? true : nil
+            )
+            if res.ok {
+                removeOutboxMessage(id: id, cleanupFiles: true)
+                return true
+            } else {
+                markOutboxFailed(id: id, error: res.error ?? "Failed to send")
+                return false
+            }
+        }
+    }
+
+    private func markOutboxFailed(id: UUID, error: String) {
+        guard let idx = outboxMessages.firstIndex(where: { $0.id == id }) else { return }
+        outboxMessages[idx].status = .failed
+        outboxMessages[idx].lastError = error
+        persistOutboxToDisk()
+    }
+
+    private let mediaImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 80
+        return cache
+    }()
+
+    nonisolated private static var mediaCacheRootURL: URL {
+        cacheRootURL.appendingPathComponent("media", isDirectory: true)
+    }
+
+    private static func mediaDiskCacheURL(for key: String) -> URL {
+        var hash: UInt64 = 14695981039346656037
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return mediaCacheRootURL.appendingPathComponent(String(format: "img_%016llx.bin", hash))
+    }
+
+    private static func buildMediaURL(base: String, pathWithQuery: String) -> URL? {
+        let joined = "\(base)\(pathWithQuery)"
+        if let direct = URL(string: joined) {
+            return direct
+        }
+        if let encoded = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            return URL(string: encoded)
+        }
+        return nil
+    }
+
+    /// Downloads (and 2-tier caches in RAM + Disk) an attached image from AntigravityHUD with Bearer auth,
+    /// automatic LAN <-> Remote Tunnel failover, and external HTTPS image support.
+    /// Image decoding & display preparation happen completely off the main thread.
+    func fetchMediaImage(relativePath: String, maxWidth: Int? = 900) async -> UIImage? {
+        let trimmedPath = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return nil }
+
+        let isExternalHTTP = trimmedPath.hasPrefix("http://") || trimmedPath.hasPrefix("https://")
+        let suffix: String
+        if !isExternalHTTP, let maxWidth, maxWidth > 0 {
+            suffix = trimmedPath.contains("?") ? "&maxWidth=\(maxWidth)" : "?maxWidth=\(maxWidth)"
+        } else {
+            suffix = ""
+        }
+        let fullPath = "\(trimmedPath)\(suffix)"
+        let cacheKeyString = fullPath
+        let cacheKey = cacheKeyString as NSString
+        if let cached = mediaImageCache.object(forKey: cacheKey) {
+            return cached
+        }
+
+        // Fast disk cache hit (off main thread!)
+        let diskURL = Self.mediaDiskCacheURL(for: cacheKeyString)
+        if let diskImage: UIImage = await Task.detached(priority: .userInitiated, operation: {
+            guard let data = try? Data(contentsOf: diskURL),
+                  let raw = UIImage(data: data) else { return nil }
+            return raw.preparingForDisplay() ?? raw
+        }).value {
+            mediaImageCache.setObject(diskImage, forKey: cacheKey)
+            return diskImage
+        }
+
+        var fetchedData: Data?
+        if isExternalHTTP {
+            guard let externalURL = URL(string: fullPath)
+                ?? fullPath.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) else {
+                return nil
+            }
+            var req = URLRequest(url: externalURL)
+            req.timeoutInterval = 20.0
+            if let (data, response) = try? await session.data(for: req),
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               !data.isEmpty {
+                fetchedData = data
+            }
+        } else {
+            var candidateBases: [String] = []
+            for candidate in [baseURLString, remoteBaseURLString, lanBaseURLString] where !candidate.isEmpty {
+                if !candidateBases.contains(candidate) {
+                    candidateBases.append(candidate)
+                }
+            }
+            for base in candidateBases {
+                guard let url = Self.buildMediaURL(base: base, pathWithQuery: fullPath) else { continue }
+                let isLAN = (base == lanBaseURLString && base != remoteBaseURLString)
+                let reqTimeout: TimeInterval = (isLAN && candidateBases.count > 1) ? 4.5 : 20.0
+                let activeSession = (isLAN && candidateBases.count > 1) ? lanSession : session
+                if let (data, response) = try? await activeSession.data(for: makeRequest(url: url, timeout: reqTimeout)),
+                   let http = response as? HTTPURLResponse,
+                   http.statusCode == 200,
+                   !data.isEmpty {
+                    fetchedData = data
+                    break
+                }
+            }
+        }
+
+        guard let data = fetchedData else { return nil }
+        let mediaRoot = Self.mediaCacheRootURL
+        let decodedImage: UIImage? = await Task.detached(priority: .userInitiated) {
+            try? FileManager.default.createDirectory(at: mediaRoot, withIntermediateDirectories: true)
+            try? data.write(to: diskURL, options: .atomic)
+            guard let raw = UIImage(data: data) else { return nil }
+            return raw.preparingForDisplay() ?? raw
+        }.value
+        guard let image = decodedImage else { return nil }
+        mediaImageCache.setObject(image, forKey: cacheKey)
+        return image
+    }
+
+    func fetchSlashCommands(projectId: String? = nil, forceRefresh: Bool = false) async {
+        let cacheKey = projectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !forceRefresh, let last = slashCommandsFetchedAt[cacheKey], Date().timeIntervalSince(last) < 60 {
+            return
+        }
+        var comps = URLComponents(string: "\(baseURLString)/api/commands")
+        if !cacheKey.isEmpty {
+            comps?.queryItems = [URLQueryItem(name: "projectId", value: cacheKey)]
+        }
+        guard let url = comps?.url else { return }
+        var req = makeRequest(url: url)
+        let etagKey = "commands:\(cacheKey)"
+        if !forceRefresh, !self.slashCommands.isEmpty, let tag = endpointETags[etagKey] {
+            req.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return }
+            if http.statusCode == 304 {
+                slashCommandsFetchedAt[cacheKey] = Date()
+                return
+            }
+            guard http.statusCode == 200 else { return }
+            if let newTag = http.value(forHTTPHeaderField: "ETag"), !newTag.isEmpty {
+                endpointETags[etagKey] = newTag
+            }
+            let decoded = try await Self.decodeInBackground(SlashCommandsResponse.self, from: data)
+            slashCommandsFetchedAt[cacheKey] = Date()
+            if let list = decoded.commands, !list.isEmpty, self.slashCommands != list {
+                self.slashCommands = list
+                self.persistStatusToDiskCache()
+            }
+        } catch {
+            // Keep default built-ins or last cached list on transient error
+        }
+    }
+
+    func fetchModels(forceRefresh: Bool = false) async {
+        let suffix = forceRefresh ? "?refresh=1" : ""
+        guard let url = URL(string: "\(baseURLString)/api/models\(suffix)") else { return }
+        var req = makeRequest(url: url)
+        let etagKey = "models"
+        if !forceRefresh, !self.availableModels.isEmpty, let tag = endpointETags[etagKey] {
+            req.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return }
+            if http.statusCode == 304 { return }
+            guard http.statusCode == 200 else { return }
+            if let newTag = http.value(forHTTPHeaderField: "ETag"), !newTag.isEmpty {
+                endpointETags[etagKey] = newTag
+            }
+            let decoded = try await Self.decodeInBackground(ModelsResponse.self, from: data)
+            var changed = false
+            if let cur = decoded.currentModel, !cur.isEmpty, self.currentModel != cur {
+                self.currentModel = cur
+                changed = true
+            }
+            if let list = decoded.models, !list.isEmpty, self.availableModels != list {
+                self.availableModels = list
+                changed = true
+            }
+            if changed {
+                self.persistStatusToDiskCache()
+            }
+        } catch {
+            // Ignore transient network errors
+        }
+    }
+
+    func fetchAccountStatus(forceRefresh: Bool = false) async {
+        let suffix = forceRefresh ? "?refresh=1" : ""
+        guard let url = URL(string: "\(baseURLString)/api/account\(suffix)") else { return }
+        isLoadingAccount = true
+        defer { isLoadingAccount = false }
+
+        var req = makeRequest(url: url, timeout: 8.0)
+        let etagKey = "account"
+        if !forceRefresh, self.accountStatus != nil, let tag = endpointETags[etagKey] {
+            req.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse, http.statusCode == 304 {
+                self.accountError = nil
+                return
+            }
+            let decoded = try await Self.decodeInBackground(AccountStatusResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), decoded.ok {
+                if let newTag = http.value(forHTTPHeaderField: "ETag"), !newTag.isEmpty {
+                    endpointETags[etagKey] = newTag
+                }
+                let changed = (self.accountStatus != decoded)
+                self.accountStatus = decoded
+                self.accountError = nil
+                if changed {
+                    self.scheduleExtendedCachePersist()
+                    self.syncSnapshotToSharedStore(forceWidgetReload: true)
+                }
+            } else {
+                self.accountError = decoded.error ?? "Account status unavailable"
+            }
+        } catch {
+            if self.accountStatus == nil {
+                self.accountError = "Could not load account status"
+            }
+        }
+    }
+
+    func selectModel(_ modelName: String) async -> (ok: Bool, error: String?) {
+        let trimmed = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Empty model name") }
+        guard let url = URL(string: "\(baseURLString)/api/model/select") else {
+            return (false, "Invalid URL")
+        }
+
+        isSwitchingModel = true
+        defer { isSwitchingModel = false }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 8.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": trimmed])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SelectModelResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                if let cur = decoded?.currentModel, !cur.isEmpty {
+                    self.currentModel = cur
+                } else {
+                    self.currentModel = trimmed
+                }
+                self.endpointETags.removeValue(forKey: "models")
+                self.persistStatusToDiskCache()
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                return (true, nil)
+            } else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to switch model")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func sendMessage(
+        chatId: String,
+        projectId: String,
+        text: String,
+        model: String? = nil,
+        forceSend: Bool? = nil
+    ) async -> (ok: Bool, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/send") else {
+            return (false, "Invalid URL")
+        }
+
+        var payload: [String: Any] = [
+            "text": trimmed,
+            "projectId": projectId
+        ]
+        let chosenModel = (model ?? currentModel).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !chosenModel.isEmpty {
+            payload["model"] = chosenModel
+        }
+        if let forceSend {
+            payload["forceSend"] = forceSend
+        }
+
+        var req = makeRequest(url: url, method: "POST")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to send")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func cancelQueuedMessage(chatId: String, projectId: String, text: String) async -> (ok: Bool, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/cancel-queued") else {
+            return (false, "Invalid URL")
+        }
+
+        let payload: [String: Any] = [
+            "projectId": projectId,
+            "text": trimmed
+        ]
+
+        var req = makeRequest(url: url, method: "POST", timeout: 10.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to remove from queue")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func sendQueuedMessageNow(chatId: String, projectId: String, text: String) async -> (ok: Bool, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/send-queued") else {
+            return (false, "Invalid URL")
+        }
+
+        let payload: [String: Any] = [
+            "projectId": projectId,
+            "text": trimmed
+        ]
+
+        var req = makeRequest(url: url, method: "POST", timeout: 10.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to force-send queued message")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func answerQuestion(
+        chatId: String,
+        projectId: String,
+        answers: [QuestionAnswerPayload],
+        action: String = "submit"
+    ) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/answer") else {
+            return (false, "Invalid URL")
+        }
+
+        let answersArray: [[String: Any]] = answers.map { item in
+            [
+                "optionIndices": item.optionIndices,
+                "writeIn": item.writeIn,
+                "skip": item.skip
+            ]
+        }
+        let payload: [String: Any] = [
+            "projectId": projectId,
+            "action": action,
+            "answers": answersArray
+        ]
+
+        var req = makeRequest(url: url, method: "POST", timeout: 12.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to send answer")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func openOnMac(chatId: String, projectId: String) async {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/open") else { return }
+        var req = makeRequest(url: url, method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["projectId": projectId])
+        _ = try? await session.data(for: req)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    func stopChat(chatId: String, projectId: String) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/stop") else {
+            return (false, "Invalid URL")
+        }
+        var req = makeRequest(url: url, method: "POST", timeout: 10.0)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["projectId": projectId])
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                self.locallyStoppedChatIds[chatId] = Date()
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to stop generation")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func retryChat(chatId: String, projectId: String = "") async -> (ok: Bool, error: String?) {
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else {
+            return (false, "Invalid URL")
+        }
+
+        let resolvedProjectId = projectId.isEmpty
+            ? (chat(byId: chatId)?.projectId ?? "")
+            : projectId
+        let bodyData = try? JSONSerialization.data(withJSONObject: ["projectId": resolvedProjectId])
+
+        for base in candidates {
+            guard let url = URL(string: "\(base)/api/chat/\(chatId)/retry") else { continue }
+            var req = makeRequest(url: url, method: "POST", timeout: 12.0)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = bodyData
+
+            if let (data, response) = try? await session.data(for: req),
+               let http = response as? HTTPURLResponse {
+                let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+                if http.statusCode == 200, decoded?.ok == true {
+                    if var cached = chatStreamsMemoryCache[chatId] {
+                        cached.agentError = nil
+                        cached.etag = nil
+                        chatStreamsMemoryCache[chatId] = cached
+                        persistChatStreamToDiskCache(chatId: chatId, stream: cached)
+                    }
+                    invalidateChatETag(for: chatId)
+                    if let existing = chat(byId: chatId) {
+                        let retrying = existing.withRetrying()
+                        if let aIdx = activeChats.firstIndex(where: { $0.id == chatId }) {
+                            activeChats[aIdx] = retrying
+                        } else {
+                            activeChats.insert(retrying, at: 0)
+                        }
+                        recentChats.removeAll { $0.id == chatId }
+                        pinnedChats = pinnedChats.map { $0.id == chatId ? retrying : $0 }
+                        projects = projects.map { group in
+                            guard group.chats.contains(where: { $0.id == chatId }) else { return group }
+                            let nextChats = group.chats.map { $0.id == chatId ? retrying : $0 }
+                            return group.replacingChats(
+                                nextChats,
+                                activeCount: nextChats.filter(\.isLiveActive).count,
+                                totalCount: group.totalCount
+                            )
+                        }
+                        recalculateDerivedCounts()
+                        rebuildChatLookupCache()
+                        persistStatusToDiskCache()
+                    }
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    Task { await self.refreshStatus() }
+                    return (true, nil)
+                }
+            }
+        }
+
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        return (false, "Failed to retry — check connection to Mac")
+    }
+
+    func sendVoice(
+        chatId: String,
+        projectId: String,
+        audioData: Data,
+        lang: String = "en-US",
+        command: String? = nil,
+        transcribeOnly: Bool = false
+    ) async -> (ok: Bool, text: String?, transcribedOnly: Bool, error: String?) {
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/voice")
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "projectId", value: projectId),
+            URLQueryItem(name: "lang", value: lang)
+        ]
+        if let command, !command.isEmpty {
+            queryItems.append(URLQueryItem(name: "command", value: command))
+        }
+        if transcribeOnly {
+            queryItems.append(URLQueryItem(name: "transcribeOnly", value: "1"))
+        }
+        comps?.queryItems = queryItems
+        guard let url = comps?.url else { return (false, nil, false, "Invalid URL") }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.httpBody = audioData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                if decoded?.transcribedOnly != true {
+                    generator.notificationOccurred(.success)
+                    invalidateChatETag(for: chatId)
+                    Task { await self.refreshStatus() }
+                }
+                return (true, decoded?.text, decoded?.transcribedOnly == true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.text, false, decoded?.error ?? "Transcription error")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, nil, false, "Cannot reach Mac")
+        }
+    }
+
+    func createChatWithVoice(projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, chatId: String?, text: String?, error: String?) {
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/new/voice")
+        comps?.queryItems = [
+            URLQueryItem(name: "projectId", value: projectId),
+            URLQueryItem(name: "lang", value: lang)
+        ]
+        guard let url = comps?.url else { return (false, nil, nil, "Invalid URL") }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.httpBody = audioData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                await refreshStatus()
+                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+                return (true, cid, decoded?.text, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, nil, decoded?.text, decoded?.error ?? "Transcription error")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, nil, nil, "Cannot reach Mac")
+        }
+    }
+
+    func fetchArtifacts(chatId: String) async -> [ChatArtifactItem] {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/artifacts") else { return [] }
+        let req = makeRequest(url: url, timeout: 8.0)
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return [] }
+            let decoded = try JSONDecoder().decode(ChatArtifactsResponse.self, from: data)
+            return decoded.artifacts ?? []
+        } catch {
+            return []
+        }
+    }
+
+    func fetchArtifactContent(chatId: String, name: String) async -> String? {
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/artifact")
+        comps?.queryItems = [URLQueryItem(name: "name", value: name)]
+        guard let url = comps?.url else { return nil }
+        let req = makeRequest(url: url, timeout: 10.0)
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            let decoded = try JSONDecoder().decode(ChatArtifactContentResponse.self, from: data)
+            return decoded.content
+        } catch {
+            return nil
+        }
+    }
+
+    func fetchGitDiff(chatId: String, projectId: String) async -> ChatGitDiffResponse? {
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/diff")
+        comps?.queryItems = [URLQueryItem(name: "projectId", value: projectId)]
+        guard let url = comps?.url else { return nil }
+        let req = makeRequest(url: url, timeout: 12.0)
+        do {
+            let (data, _) = try await session.data(for: req)
+            return try JSONDecoder().decode(ChatGitDiffResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func createChat(projectId: String, text: String, model: String? = nil) async -> (ok: Bool, chatId: String?, error: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, nil, "Empty message") }
+        guard let url = URL(string: "\(baseURLString)/api/chat/new") else {
+            return (false, nil, "Invalid URL")
+        }
+
+        var payload: [String: Any] = [
+            "text": trimmed,
+            "projectId": projectId
+        ]
+        let chosenModel = (model ?? currentModel).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !chosenModel.isEmpty {
+            payload["model"] = chosenModel
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 15.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+                return (true, cid, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, nil, decoded?.error ?? "Failed to create chat")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, nil, "Cannot reach Mac")
+        }
+    }
+
+    func uploadFile(
+        chatId: String,
+        projectId: String,
+        fileData: Data,
+        filename: String,
+        caption: String = "",
+        autoSend: Bool = true,
+        model: String? = nil,
+        forceSend: Bool = false
+    ) async -> (ok: Bool, error: String?) {
+        guard !fileData.isEmpty else { return (false, "Empty file") }
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/upload")
+        var qItems = [
+            URLQueryItem(name: "filename", value: filename),
+            URLQueryItem(name: "projectId", value: projectId),
+            URLQueryItem(name: "caption", value: caption),
+            URLQueryItem(name: "autoSend", value: autoSend ? "1" : "0")
+        ]
+        if forceSend {
+            qItems.append(URLQueryItem(name: "forceSend", value: "1"))
+        }
+        let chosenModel = (model ?? currentModel).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !chosenModel.isEmpty {
+            qItems.append(URLQueryItem(name: "model", value: chosenModel))
+        }
+        comps?.queryItems = qItems
+        guard let url = comps?.url else {
+            return (false, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.httpBody = fileData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to upload file")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func uploadFileToNewChat(
+        projectId: String,
+        fileData: Data,
+        filename: String,
+        caption: String = "",
+        autoSend: Bool = true,
+        resetNewChat: Bool = true,
+        model: String? = nil
+    ) async -> (ok: Bool, chatId: String?, error: String?) {
+        guard !fileData.isEmpty else { return (false, nil, "Empty file") }
+        var comps = URLComponents(string: "\(baseURLString)/api/chat/new/upload")
+        var qItems = [
+            URLQueryItem(name: "filename", value: filename),
+            URLQueryItem(name: "projectId", value: projectId),
+            URLQueryItem(name: "caption", value: caption),
+            URLQueryItem(name: "autoSend", value: autoSend ? "1" : "0"),
+            URLQueryItem(name: "reset", value: resetNewChat ? "1" : "0")
+        ]
+        let chosenModel = (model ?? currentModel).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !chosenModel.isEmpty {
+            qItems.append(URLQueryItem(name: "model", value: chosenModel))
+        }
+        comps?.queryItems = qItems
+        guard let url = comps?.url else {
+            return (false, nil, "Invalid URL")
+        }
+
+        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.httpBody = fileData
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            let generator = UINotificationFeedbackGenerator()
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                if autoSend {
+                    generator.notificationOccurred(.success)
+                    await refreshStatus()
+                }
+                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+                return (true, cid, nil)
+            } else {
+                generator.notificationOccurred(.error)
+                return (false, nil, decoded?.error ?? "Failed to upload file")
+            }
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, nil, "Cannot reach Mac")
+        }
+    }
+
+    // MARK: - Notifications & Background Refresh (iPhone + Apple Watch Mirroring)
+
+    func configureNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+
+        let approveAction = UNNotificationAction(
+            identifier: "APPROVE_ACTION",
+            title: "Approve / Yes",
+            options: []
+        )
+        let skipAction = UNNotificationAction(
+            identifier: "SKIP_ACTION",
+            title: "Skip",
+            options: []
+        )
+        let replyAction = UNTextInputNotificationAction(
+            identifier: "REPLY_ACTION",
+            title: "Reply",
+            options: [],
+            textInputButtonTitle: "Send",
+            textInputPlaceholder: "Reply to agent..."
+        )
+        let openAction = UNNotificationAction(
+            identifier: "OPEN_ACTION",
+            title: "Open chat",
+            options: [.foreground]
+        )
+
+        let waitingCategory = UNNotificationCategory(
+            identifier: "AGENT_WAITING",
+            actions: [approveAction, replyAction, skipAction, openAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        let completedCategory = UNNotificationCategory(
+            identifier: "AGENT_COMPLETED",
+            actions: [replyAction, openAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([waitingCategory, completedCategory])
+
+        requestNotificationPermission()
+    }
+
+    func requestNotificationPermission() {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            Task { @MainActor in
+                self.notificationsAuthorized = granted
+            }
+        }
+    }
+
+    func refreshNotificationAuthStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let ok = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            Task { @MainActor in
+                self.notificationsAuthorized = ok
+            }
+        }
+    }
+
+    func sendTestNotification() {
+        let content = UNMutableNotificationContent()
+        content.title = "🟠 Waiting for reply · Antigravity"
+        content.subtitle = "Test Notification"
+        content.body = "Notifications on iPhone and Apple Watch are working!"
+        content.sound = .default
+        content.categoryIdentifier = "AGENT_WAITING"
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
+        let req = UNNotificationRequest(identifier: "agy-test-\(UUID().uuidString)", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    private func postAgentNotification(chat: WatchChatItem, isWaiting: Bool) {
+        let content = UNMutableNotificationContent()
+        if isWaiting {
+            content.title = "🟠 Waiting for reply · \(chat.projectName)"
+            content.subtitle = chat.title
+            let qText = (chat.pendingQuestionText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            content.body = qText.isEmpty ? "Agent is waiting for your input" : qText
+            content.categoryIdentifier = "AGENT_WAITING"
+        } else {
+            content.title = "✅ Done · \(chat.projectName)"
+            content.subtitle = chat.title
+            content.body = "Agent finished the task"
+            content.categoryIdentifier = "AGENT_COMPLETED"
+        }
+        content.sound = .default
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
+        content.userInfo = [
+            "chatId": chat.id,
+            "projectId": chat.projectId,
+            "type": isWaiting ? "waiting" : "completed"
+        ]
+
+        let reqId = "agy-\(isWaiting ? "wait" : "done")-\(chat.id)"
+        let request = UNNotificationRequest(identifier: reqId, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func registerBackgroundTasks() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.bgRefreshTaskId, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            Task { @MainActor in
+                self.scheduleNextBackgroundRefresh()
+                var didComplete = false
+                let finishOnce: @MainActor (Bool) -> Void = { success in
+                    guard !didComplete else { return }
+                    didComplete = true
+                    refreshTask.setTaskCompleted(success: success)
+                }
+
+                let workTask = Task { @MainActor in
+                    await self.refreshStatus()
+                    finishOnce(self.isConnected)
+                }
+                refreshTask.expirationHandler = {
+                    workTask.cancel()
+                    Task { @MainActor in
+                        finishOnce(false)
+                    }
+                }
+            }
+        }
+    }
+
+    func scheduleNextBackgroundRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: Self.bgRefreshTaskId)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    func handleBecomeActive() {
+        endBackgroundGracePolling()
+        deferredBecomeActiveWorkItem?.cancel()
+        if showInstantNewChat {
+            // Give Frame 1 + keyboard animation 100% main-thread priority on Action Button quick-launch.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.refreshNotificationAuthStatus()
+                self.startPolling()
+            }
+            deferredBecomeActiveWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        } else {
+            refreshNotificationAuthStatus()
+            startPolling()
+        }
+    }
+
+    func handleEnterBackground() {
+        deferredBecomeActiveWorkItem?.cancel()
+        deferredBecomeActiveWorkItem = nil
+        flushPendingDiskWrites()
+        stopPolling()
+        scheduleNextBackgroundRefresh()
+
+        // Keep polling for ~25s after locking screen so quick completions notify immediately on iPhone + Watch
+        guard activeCount > 0 || waitingCount > 0 else { return }
+        endBackgroundGracePolling()
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "AntigravityStatusGracePoll") { [weak self] in
+            Task { @MainActor in
+                self?.endBackgroundGracePolling()
+            }
+        }
+        bgGracePollTask = Task { [weak self] in
+            for _ in 0..<8 {
+                if Task.isCancelled { break }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { break }
+                await self?.refreshStatus()
+            }
+            await MainActor.run {
+                self?.endBackgroundGracePolling()
+            }
+        }
+    }
+
+    private func endBackgroundGracePolling() {
+        bgGracePollTask?.cancel()
+        bgGracePollTask = nil
+        if bgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+    }
+
+    // MARK: - Apple Watch Config Sync (WatchConnectivity)
+
+    private func activateWatchConnectivity() {
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        wc.delegate = self
+        wc.activate()
+    }
+
+    private func syncSettingsToWatch() {
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        guard wc.activationState == .activated else { return }
+        let ctx: [String: Any] = [
+            "hostAddress": hostAddress,
+            "remoteURL": remoteURL,
+            "authToken": authToken
+        ]
+        try? wc.updateApplicationContext(ctx)
+    }
+
+    func pinChat(chatId: String, pinned: Bool? = nil) async -> (ok: Bool, pinned: Bool, error: String?) {
+        let currentPinned = chat(byId: chatId)?.pinned ?? pinnedChats.contains(where: { $0.id == chatId })
+        let targetPinned = pinned ?? !currentPinned
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/pin") else {
+            return (false, currentPinned, "Invalid URL")
+        }
+
+        // Optimistically reflect pin/unpin immediately across Pinned, Active, Recent, and Projects
+        let prevPinned = self.pinnedChats
+        let prevActive = self.activeChats
+        let prevRecent = self.recentChats
+        let prevProjects = self.projects
+
+        self.locallyPinnedOverrides[chatId] = (pinned: targetPinned, at: Date())
+        let sourceChat = chat(byId: chatId)
+        self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+        self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+        if !self.searchedRecentChats.isEmpty {
+            self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+        }
+        self.projects = self.projects.map { group in
+            guard group.chats.contains(where: { $0.id == chatId }) else { return group }
+            let nextChats = group.chats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+            return group.replacingChats(
+                nextChats,
+                activeCount: group.activeCount,
+                totalCount: group.totalCount
+            )
+        }
+        if targetPinned {
+            var nextPinned = self.pinnedChats.filter { $0.id != chatId }
+            if let item = sourceChat {
+                nextPinned.insert(item.withPinned(true), at: 0)
+            }
+            self.pinnedChats = nextPinned
+        } else {
+            self.pinnedChats.removeAll { $0.id == chatId }
+        }
+        rebuildChatLookupCache()
+        persistStatusToDiskCache()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        var req = makeRequest(url: url, method: "POST", timeout: 8.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["pinned": targetPinned])
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                let confirmedPinned = decoded?.pinned ?? targetPinned
+                self.locallyPinnedOverrides[chatId] = (pinned: confirmedPinned, at: Date())
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, confirmedPinned, nil)
+            } else {
+                // Revert optimistic change on server error
+                self.locallyPinnedOverrides.removeValue(forKey: chatId)
+                self.pinnedChats = prevPinned
+                self.activeChats = prevActive
+                self.recentChats = prevRecent
+                self.projects = prevProjects
+                rebuildChatLookupCache()
+                persistStatusToDiskCache()
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return (false, currentPinned, decoded?.error ?? (targetPinned ? "Failed to pin" : "Failed to unpin"))
+            }
+        } catch {
+            self.locallyPinnedOverrides.removeValue(forKey: chatId)
+            self.pinnedChats = prevPinned
+            self.activeChats = prevActive
+            self.recentChats = prevRecent
+            self.projects = prevProjects
+            rebuildChatLookupCache()
+            persistStatusToDiskCache()
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, currentPinned, "Cannot reach Mac")
+        }
+    }
+
+    func setChatColor(chatId: String, color: String?) async -> (ok: Bool, color: String?, error: String?) {
+        let normalizedTarget = ChatColorTag.from(color)?.rawValue
+        let previousColor = chat(byId: chatId)?.resolvedColorTag?.rawValue
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else {
+            return (false, previousColor, "Invalid URL")
+        }
+
+        self.locallyColoredOverrides[chatId] = (color: normalizedTarget, at: Date())
+        self.pendingColorSyncByChatId[chatId] = normalizedTarget ?? ""
+        if let normalizedTarget {
+            self.persistedColorTagsBackup[chatId] = normalizedTarget
+            self.serverChatColors[chatId] = normalizedTarget
+        } else {
+            self.persistedColorTagsBackup.removeValue(forKey: chatId)
+            self.serverChatColors.removeValue(forKey: chatId)
+        }
+        self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        if !self.searchedRecentChats.isEmpty {
+            self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        }
+        self.pinnedChats = self.pinnedChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        self.archivedChats = self.archivedChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        self.projects = self.projects.map { group in
+            guard group.chats.contains(where: { $0.id == chatId }) else { return group }
+            let nextChats = group.chats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+            return group.replacingChats(
+                nextChats,
+                activeCount: group.activeCount,
+                totalCount: group.totalCount
+            )
+        }
+        rebuildChatLookupCache()
+        persistStatusToDiskCache()
+        scheduleSyncStatePersist()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let payloadData = try? JSONSerialization.data(withJSONObject: [
+            "color": normalizedTarget ?? "",
+            "ts": nowMs
+        ])
+        for base in candidates {
+            guard let url = URL(string: "\(base)/api/chat/\(chatId)/color") else { continue }
+            var req = makeRequest(url: url, method: "POST", timeout: 7.0)
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = payloadData
+            if let (data, response) = try? await session.data(for: req),
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               let decoded = try? JSONDecoder().decode(SendResponse.self, from: data),
+               decoded.ok == true {
+                let confirmedColor = ChatColorTag.from(decoded.color)?.rawValue
+                self.locallyColoredOverrides[chatId] = (color: confirmedColor, at: Date())
+                self.pendingColorSyncByChatId.removeValue(forKey: chatId)
+                if let confirmedColor {
+                    self.persistedColorTagsBackup[chatId] = confirmedColor
+                    self.serverChatColors[chatId] = confirmedColor
+                } else {
+                    self.persistedColorTagsBackup.removeValue(forKey: chatId)
+                    self.serverChatColors.removeValue(forKey: chatId)
+                }
+                self.scheduleSyncStatePersist()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, confirmedColor, nil)
+            }
+        }
+
+        // Keep color tag saved locally on iPhone & auto-sync to Mac when connection returns
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return (true, normalizedTarget, nil)
+    }
+
+    func archiveChat(chatId: String) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/archive") else {
+            return (false, "Invalid URL")
+        }
+
+        // Optimistically remove chat immediately from Active, Recent, Pinned, and Projects
+        let prevActive = self.activeChats
+        let prevRecent = self.recentChats
+        let prevPinned = self.pinnedChats
+        let prevRecentTotal = self.recentChatsTotal
+        let prevProjects = self.projects
+        let prevArchivedTotal = self.archivedChatsTotal
+
+        self.locallyArchivedAt[chatId] = Date()
+        self.locallyRestoredChats.removeValue(forKey: chatId)
+        self.locallyPinnedOverrides.removeValue(forKey: chatId)
+        let removedRecent = self.recentChats.contains(where: { $0.id == chatId })
+        self.activeChats.removeAll { $0.id == chatId }
+        self.recentChats.removeAll { $0.id == chatId }
+        if !self.searchedRecentChats.isEmpty {
+            self.searchedRecentChats.removeAll { $0.id == chatId }
+        }
+        self.pinnedChats.removeAll { $0.id == chatId }
+        if removedRecent && self.recentChatsTotal > 0 {
+            self.recentChatsTotal -= 1
+        }
+        self.projects = self.projects.compactMap { group in
+            let nextChats = group.chats.filter { $0.id != chatId }
+            if nextChats.count == group.chats.count { return group }
+            let isNamedProject = !group.projectId.isEmpty && group.projectId != "outside-of-project"
+            if nextChats.isEmpty && !isNamedProject { return nil }
+            let nextTotal = group.totalCount.map { max(nextChats.count, $0 - 1) }
+            return group.replacingChats(
+                nextChats,
+                activeCount: nextChats.filter(\.isLiveActive).count,
+                totalCount: nextTotal
+            )
+        }
+        self.archivedChatsTotal += 1
+        recalculateDerivedCounts()
+        rebuildChatLookupCache()
+        persistStatusToDiskCache()
+
+        let req = makeRequest(url: url, method: "POST", timeout: 8.0)
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                // Revert optimistic removal on server error
+                self.locallyArchivedAt.removeValue(forKey: chatId)
+                self.activeChats = prevActive
+                self.recentChats = prevRecent
+                self.pinnedChats = prevPinned
+                self.recentChatsTotal = prevRecentTotal
+                self.projects = prevProjects
+                self.archivedChatsTotal = prevArchivedTotal
+                recalculateDerivedCounts()
+                rebuildChatLookupCache()
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to archive")
+            }
+        } catch {
+            self.locallyArchivedAt.removeValue(forKey: chatId)
+            self.activeChats = prevActive
+            self.recentChats = prevRecent
+            self.pinnedChats = prevPinned
+            self.recentChatsTotal = prevRecentTotal
+            self.projects = prevProjects
+            self.archivedChatsTotal = prevArchivedTotal
+            recalculateDerivedCounts()
+            rebuildChatLookupCache()
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func fetchArchivedChats(reset: Bool = true, query: String? = nil) async {
+        if isLoadingArchivedChats { return }
+        let offset = reset ? 0 : archivedChats.count
+        let pageSize = 40
+        var comps = URLComponents(string: "\(baseURLString)/api/archived-chats")
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "offset", value: "\(offset)"),
+            URLQueryItem(name: "limit", value: "\(pageSize)")
+        ]
+        if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            items.append(URLQueryItem(name: "q", value: q))
+        }
+        comps?.queryItems = items
+        guard let url = comps?.url else { return }
+
+        isLoadingArchivedChats = true
+        defer { isLoadingArchivedChats = false }
+
+        let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var req = makeRequest(url: url, method: "GET", timeout: 10.0)
+        let etagKey = "archived:\(offset):\(pageSize):\(trimmedQuery)"
+        if reset && offset == 0 && trimmedQuery.isEmpty && !self.archivedChats.isEmpty,
+           let tag = endpointETags[etagKey] {
+            req.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return }
+            if http.statusCode == 304 { return }
+            guard http.statusCode == 200 else { return }
+            if let newTag = http.value(forHTTPHeaderField: "ETag"), !newTag.isEmpty {
+                endpointETags[etagKey] = newTag
+            }
+            let decoded = try await Self.decodeInBackground(RecentChatsPageResponse.self, from: data)
+            if reset {
+                self.archivedChats = decoded.chats
+            } else {
+                let existingIds = Set(self.archivedChats.map(\.id))
+                let appended = decoded.chats.filter { !existingIds.contains($0.id) }
+                self.archivedChats.append(contentsOf: appended)
+            }
+            if trimmedQuery.isEmpty {
+                self.archivedChatsTotal = decoded.total
+            }
+            self.hasMoreArchivedChats = decoded.hasMore
+            rebuildChatLookupCache()
+            if reset && trimmedQuery.isEmpty {
+                persistStatusToDiskCache()
+            }
+        } catch {
+            // Keep existing list on transient error
+        }
+    }
+
+    func unarchiveChat(chatId: String) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/unarchive") else {
+            return (false, "Invalid URL")
+        }
+
+        let prevArchived = self.archivedChats
+        let prevTotal = self.archivedChatsTotal
+        let prevRecent = self.recentChats
+        let prevRecentTotal = self.recentChatsTotal
+        let prevProjects = self.projects
+
+        let restoredSource = self.archivedChats.first(where: { $0.id == chatId }) ?? chatByIdCache[chatId]
+        self.locallyArchivedAt.removeValue(forKey: chatId)
+        self.archivedChats.removeAll { $0.id == chatId }
+        if self.archivedChatsTotal > 0 {
+            self.archivedChatsTotal -= 1
+        }
+
+        if let restoredSource, !self.activeChats.contains(where: { $0.id == chatId }) {
+            let idleCopy = Self.makeIdleCopy(of: restoredSource)
+            self.locallyRestoredChats[chatId] = (chat: idleCopy, at: Date())
+            var nextRecent = self.recentChats.filter { $0.id != chatId }
+            nextRecent.insert(idleCopy, at: 0)
+            self.recentChats = nextRecent
+            self.recentChatsTotal = max(self.recentChatsTotal + 1, nextRecent.count)
+
+            let targetProjectKey = idleCopy.projectName.isEmpty ? "Global" : idleCopy.projectName
+            self.projects = self.projects.map { group in
+                let matchesProject = (!idleCopy.projectId.isEmpty && group.projectId == idleCopy.projectId)
+                    || group.name == targetProjectKey
+                guard matchesProject else { return group }
+                var nextChats = group.chats.filter { $0.id != chatId }
+                let firstIdleIdx = nextChats.firstIndex(where: { $0.phase == "idle" }) ?? nextChats.count
+                nextChats.insert(idleCopy, at: firstIdleIdx)
+                let nextTotal = group.totalCount.map { max(nextChats.count, $0 + 1) }
+                return group.replacingChats(
+                    nextChats,
+                    activeCount: group.activeCount,
+                    totalCount: nextTotal
+                )
+            }
+        }
+        rebuildChatLookupCache()
+        persistStatusToDiskCache()
+
+        let req = makeRequest(url: url, method: "POST", timeout: 8.0)
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                self.locallyRestoredChats.removeValue(forKey: chatId)
+                self.archivedChats = prevArchived
+                self.archivedChatsTotal = prevTotal
+                self.recentChats = prevRecent
+                self.recentChatsTotal = prevRecentTotal
+                self.projects = prevProjects
+                rebuildChatLookupCache()
+                persistStatusToDiskCache()
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to restore chat")
+            }
+        } catch {
+            self.locallyRestoredChats.removeValue(forKey: chatId)
+            self.archivedChats = prevArchived
+            self.archivedChatsTotal = prevTotal
+            self.recentChats = prevRecent
+            self.recentChatsTotal = prevRecentTotal
+            self.projects = prevProjects
+            rebuildChatLookupCache()
+            persistStatusToDiskCache()
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+
+    func deleteChat(chatId: String) async -> (ok: Bool, error: String?) {
+        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/delete") else {
+            return (false, "Invalid URL")
+        }
+
+        let prevArchived = self.archivedChats
+        let prevArchivedTotal = self.archivedChatsTotal
+        let prevActive = self.activeChats
+        let prevRecent = self.recentChats
+        let prevPinned = self.pinnedChats
+        let prevProjects = self.projects
+
+        self.locallyArchivedAt[chatId] = Date()
+        self.locallyRestoredChats.removeValue(forKey: chatId)
+        self.locallyPinnedOverrides.removeValue(forKey: chatId)
+        let wasArchived = self.archivedChats.contains(where: { $0.id == chatId })
+        self.archivedChats.removeAll { $0.id == chatId }
+        if wasArchived && self.archivedChatsTotal > 0 {
+            self.archivedChatsTotal -= 1
+        }
+        self.activeChats.removeAll { $0.id == chatId }
+        self.recentChats.removeAll { $0.id == chatId }
+        if !self.searchedRecentChats.isEmpty {
+            self.searchedRecentChats.removeAll { $0.id == chatId }
+        }
+        self.pinnedChats.removeAll { $0.id == chatId }
+        self.projects = self.projects.compactMap { group in
+            let nextChats = group.chats.filter { $0.id != chatId }
+            if nextChats.count == group.chats.count { return group }
+            let isNamedProject = !group.projectId.isEmpty && group.projectId != "outside-of-project"
+            if nextChats.isEmpty && !isNamedProject { return nil }
+            let nextTotal = group.totalCount.map { max(nextChats.count, $0 - 1) }
+            return group.replacingChats(
+                nextChats,
+                activeCount: nextChats.filter(\.isLiveActive).count,
+                totalCount: nextTotal
+            )
+        }
+        recalculateDerivedCounts()
+        rebuildChatLookupCache()
+
+        let req = makeRequest(url: url, method: "POST", timeout: 10.0)
+        do {
+            let (data, response) = try await session.data(for: req)
+            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, nil)
+            } else {
+                self.locallyArchivedAt.removeValue(forKey: chatId)
+                self.archivedChats = prevArchived
+                self.archivedChatsTotal = prevArchivedTotal
+                self.activeChats = prevActive
+                self.recentChats = prevRecent
+                self.pinnedChats = prevPinned
+                self.projects = prevProjects
+                recalculateDerivedCounts()
+                rebuildChatLookupCache()
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return (false, decoded?.error ?? "Failed to delete chat")
+            }
+        } catch {
+            self.locallyArchivedAt.removeValue(forKey: chatId)
+            self.archivedChats = prevArchived
+            self.archivedChatsTotal = prevArchivedTotal
+            self.activeChats = prevActive
+            self.recentChats = prevRecent
+            self.pinnedChats = prevPinned
+            self.projects = prevProjects
+            recalculateDerivedCounts()
+            rebuildChatLookupCache()
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (false, "Cannot reach Mac")
+        }
+    }
+}
+
+extension iOSBridgeClient: WCSessionDelegate {
+    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        if activationState == .activated {
+            Task { @MainActor in
+                self.syncSettingsToWatch()
+            }
+        }
+    }
+
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+
+    nonisolated func sessionDidDeactivate(_ session: WCSession) {
+        session.activate()
+    }
+}
+
+extension iOSBridgeClient: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        let chatId = notification.request.content.userInfo["chatId"] as? String
+        let viewingSameChat = await MainActor.run {
+            chatId != nil && self.currentlyViewedChatId == chatId
+        }
+        if viewingSameChat {
+            return []
+        }
+        return [.banner, .sound, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let info = response.notification.request.content.userInfo
+        let chatId = info["chatId"] as? String ?? ""
+        let projectId = info["projectId"] as? String ?? ""
+        let notifType = info["type"] as? String ?? ""
+
+        if response.actionIdentifier == "APPROVE_ACTION", !chatId.isEmpty {
+            await performNotificationApprove(chatId: chatId, projectId: projectId)
+            return
+        }
+
+        if response.actionIdentifier == "SKIP_ACTION", !chatId.isEmpty {
+            await performNotificationSkip(chatId: chatId, projectId: projectId)
+            return
+        }
+
+        if response.actionIdentifier == "REPLY_ACTION",
+           let textResp = response as? UNTextInputNotificationResponse {
+            let replyText = textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !replyText.isEmpty && !chatId.isEmpty {
+                await performNotificationReply(chatId: chatId, projectId: projectId, notifType: notifType, replyText: replyText)
+            }
+            return
+        }
+
+        if !chatId.isEmpty {
+            await MainActor.run {
+                self.showInstantNewChat = false
+                self.pendingDeepLinkChatId = chatId
+            }
+        }
+    }
+
+    @MainActor
+    private func performNotificationApprove(chatId: String, projectId: String) async {
+        let ans = await self.answerQuestion(
+            chatId: chatId,
+            projectId: projectId,
+            answers: [QuestionAnswerPayload(optionIndices: [0], writeIn: "", skip: false)],
+            action: "submit"
+        )
+        if !ans.ok {
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: "Yes, continue")
+        }
+    }
+
+    @MainActor
+    private func performNotificationSkip(chatId: String, projectId: String) async {
+        _ = await self.answerQuestion(chatId: chatId, projectId: projectId, answers: [], action: "skip")
+    }
+
+    @MainActor
+    private func performNotificationReply(chatId: String, projectId: String, notifType: String, replyText: String) async {
+        if notifType == "waiting" {
+            let ans = await self.answerQuestion(
+                chatId: chatId,
+                projectId: projectId,
+                answers: [QuestionAnswerPayload(optionIndices: [], writeIn: replyText, skip: false)],
+                action: "submit"
+            )
+            if !ans.ok {
+                _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            }
+        } else {
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+        }
+    }
+}

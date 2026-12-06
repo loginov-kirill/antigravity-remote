@@ -1,0 +1,163 @@
+import SwiftUI
+import AppIntents
+
+@main
+struct AntigravityRemoteApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        iOSBridgeClient.shared.registerBackgroundTasks()
+        if #available(iOS 17.0, *) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {
+                AntigravityShortcutsProvider.updateAppShortcutParameters()
+            }
+        }
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootContainerView()
+                .preferredColorScheme(.dark)
+                .onAppear {
+                    iOSBridgeClient.shared.handleBecomeActive()
+                    if let rawLink = UserDefaults.standard.string(forKey: "initialDeepLink"),
+                       !rawLink.isEmpty,
+                       let url = URL(string: rawLink) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            _ = iOSBridgeClient.shared.handlePairingURL(url)
+                        }
+                    }
+                }
+                .onOpenURL { url in
+                    _ = iOSBridgeClient.shared.handlePairingURL(url)
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    switch newPhase {
+                    case .active:
+                        iOSBridgeClient.shared.handleBecomeActive()
+                    case .background:
+                        iOSBridgeClient.shared.handleEnterBackground()
+                    case .inactive:
+                        iOSBridgeClient.shared.flushPendingDiskWrites()
+                    @unknown default:
+                        break
+                    }
+                }
+        }
+    }
+}
+
+private struct RootContainerView: View {
+    @State private var isInstantNewChatPresented = iOSBridgeClient.shared.showInstantNewChat
+    @State private var devPreviewSession: DevPreviewSession? = iOSBridgeClient.shared.activeDevPreviewSession
+    @State private var devPreviewStatus: String? = iOSBridgeClient.shared.devPreviewStatus
+    @State private var devPreviewError: String? = iOSBridgeClient.shared.devPreviewError
+
+    var body: some View {
+        ZStack {
+            iOSContentView()
+                .allowsHitTesting(!isInstantNewChatPresented)
+
+            if isInstantNewChatPresented {
+                iOSNewChatSheet(
+                    initialProjectId: iOSBridgeClient.shared.pendingNewChatProjectId,
+                    initialPrompt: iOSBridgeClient.shared.pendingSharedPrompt ?? "",
+                    isInstantLaunch: true,
+                    onDismissOverride: {
+                        iOSBridgeClient.shared.pendingSharedPrompt = nil
+                        iOSBridgeClient.shared.pendingNewChatProjectId = "outside-of-project"
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            iOSBridgeClient.shared.showInstantNewChat = false
+                        }
+                    }
+                )
+                .transition(.identity)
+                .zIndex(100)
+            }
+
+            if let status = devPreviewStatus {
+                VStack {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Color(red: 0.28, green: 0.68, blue: 1.0))
+                        Text(status)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color(red: 0.122, green: 0.133, blue: 0.157))
+                    .overlay(Capsule().stroke(Color(red: 0.28, green: 0.68, blue: 1.0).opacity(0.45), lineWidth: 1))
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+                    .padding(.top, 10)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .zIndex(200)
+            } else if let err = devPreviewError {
+                VStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color(red: 0.122, green: 0.133, blue: 0.157))
+                    .overlay(Capsule().stroke(Color.orange.opacity(0.5), lineWidth: 1))
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .zIndex(200)
+            }
+        }
+        .fullScreenCover(
+            item: Binding(
+                get: { devPreviewSession },
+                set: { newVal in
+                    devPreviewSession = newVal
+                    if newVal == nil {
+                        iOSBridgeClient.shared.activeDevPreviewSession = nil
+                        iOSBridgeClient.shared.activeDevPreviewURL = nil
+                    }
+                }
+            )
+        ) { session in
+            LivePreviewBrowserSheet(session: session) {
+                devPreviewSession = nil
+                iOSBridgeClient.shared.activeDevPreviewSession = nil
+                iOSBridgeClient.shared.activeDevPreviewURL = nil
+            }
+        }
+        .onReceive(iOSBridgeClient.shared.$showInstantNewChat.removeDuplicates()) { show in
+            if isInstantNewChatPresented != show {
+                isInstantNewChatPresented = show
+            }
+        }
+        .onReceive(iOSBridgeClient.shared.$activeDevPreviewSession.removeDuplicates()) { session in
+            if devPreviewSession != session {
+                devPreviewSession = session
+            }
+        }
+        .onReceive(iOSBridgeClient.shared.$devPreviewStatus.removeDuplicates()) { status in
+            if devPreviewStatus != status {
+                devPreviewStatus = status
+            }
+        }
+        .onReceive(iOSBridgeClient.shared.$devPreviewError.removeDuplicates()) { err in
+            if devPreviewError != err {
+                devPreviewError = err
+            }
+        }
+    }
+}

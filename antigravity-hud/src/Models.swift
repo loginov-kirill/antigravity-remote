@@ -1,0 +1,518 @@
+import Foundation
+import Combine
+import AppKit
+import SwiftUI
+
+enum ChatColorTag: String, CaseIterable, Codable, Identifiable {
+    case red
+    case orange
+    case yellow
+    case green
+    case blue
+    case purple
+    case pink
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .red:    return "Red"
+        case .orange: return "Orange"
+        case .yellow: return "Yellow"
+        case .green:  return "Green"
+        case .blue:   return "Blue"
+        case .purple: return "Purple"
+        case .pink:   return "Pink"
+        }
+    }
+
+    var hex: String {
+        switch self {
+        case .red:    return "#EF4444"
+        case .orange: return "#F97316"
+        case .yellow: return "#EAB308"
+        case .green:  return "#22C55E"
+        case .blue:   return "#3B82F6"
+        case .purple: return "#A855F7"
+        case .pink:   return "#EC4899"
+        }
+    }
+
+    var swiftUIColor: Color {
+        switch self {
+        case .red:    return Color(red: 0.937, green: 0.267, blue: 0.267)
+        case .orange: return Color(red: 0.976, green: 0.451, blue: 0.086)
+        case .yellow: return Color(red: 0.918, green: 0.702, blue: 0.031)
+        case .green:  return Color(red: 0.133, green: 0.773, blue: 0.369)
+        case .blue:   return Color(red: 0.231, green: 0.510, blue: 0.965)
+        case .purple: return Color(red: 0.659, green: 0.333, blue: 0.969)
+        case .pink:   return Color(red: 0.925, green: 0.282, blue: 0.600)
+        }
+    }
+
+    static func normalized(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty,
+              let valid = ChatColorTag(rawValue: trimmed) else {
+            return nil
+        }
+        return valid.rawValue
+    }
+}
+
+enum ChatPhase: Equatable {
+    case running
+    case waitingForUser
+    case backgroundTask
+    case completed(finishedAt: Date)
+
+    var isCompleted: Bool {
+        if case .completed = self { return true }
+        return false
+    }
+
+    var isActive: Bool {
+        switch self {
+        case .running, .waitingForUser, .backgroundTask:
+            return true
+        case .completed:
+            return false
+        }
+    }
+}
+
+struct ChatActivity: Identifiable, Equatable {
+    let id: String
+    var title: String
+    var projectName: String
+    var projectId: String
+    var workspacePath: String?
+    var stepCount: Int
+    var activeSubagents: Int
+    var currentAction: String
+    var actionIcon: String
+    var phase: ChatPhase
+    var startedAt: Date?
+    var lastModifiedAt: Date
+    var appDataDir: String
+    var pendingQuestionText: String? = nil
+    var pendingQuestionOptions: [String] = []
+    var errorText: String? = nil
+    var isPinned: Bool = false
+    var colorTag: String? = nil
+
+    var hasError: Bool {
+        guard let errorText else { return false }
+        return !errorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var resolvedColorTag: ChatColorTag? {
+        guard let colorTag else { return nil }
+        return ChatColorTag(rawValue: colorTag)
+    }
+}
+
+enum HUDDockPosition: String, CaseIterable, Codable, Identifiable {
+    case top = "top"
+    case left = "left"
+    case right = "right"
+    case bottom = "bottom"
+    case floating = "floating"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .top:      return "Top Bar (Notch)"
+        case .left:     return "Left Screen Edge"
+        case .right:    return "Right Screen Edge"
+        case .bottom:   return "Bottom Screen Edge"
+        case .floating: return "Floating Window"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .top:      return "Top Bar"
+        case .left:     return "Left Edge"
+        case .right:    return "Right Edge"
+        case .bottom:   return "Bottom Edge"
+        case .floating: return "Floating"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .top:      return "menubar.dock.rectangle"
+        case .left:     return "sidebar.leading"
+        case .right:    return "sidebar.trailing"
+        case .bottom:   return "dock.rectangle"
+        case .floating: return "macwindow.on.rectangle"
+        }
+    }
+
+    var isDocked: Bool {
+        self != .floating
+    }
+
+    var isVerticalStrip: Bool {
+        self == .left || self == .right
+    }
+}
+
+@MainActor
+final class HUDSettings: ObservableObject {
+    static let shared = HUDSettings()
+
+    private let defaults = UserDefaults.standard
+
+    @Published var isHUDVisible: Bool {
+        didSet { defaults.set(isHUDVisible, forKey: "isHUDVisible") }
+    }
+
+    /// Dock placement on screen: Top Bar (Notch) by default, Left/Right/Bottom screen edges, or classic Floating
+    @Published var dockPosition: HUDDockPosition {
+        didSet {
+            defaults.set(dockPosition.rawValue, forKey: "hudDockPositionV1")
+            if !dockPosition.isDocked {
+                isDrawerPinnedOpen = false
+            }
+        }
+    }
+
+    /// Automatically unfold the full chat drawer when hovering over the docked status strip
+    @Published var expandDockedOnHover: Bool {
+        didSet { defaults.set(expandDockedOnHover, forKey: "hudExpandDockedOnHoverV1") }
+    }
+
+    /// Keep the docked drawer temporarily pinned open even after moving the mouse away
+    @Published var isDrawerPinnedOpen: Bool {
+        didSet { defaults.set(isDrawerPinnedOpen, forKey: "hudIsDrawerPinnedOpenV1") }
+    }
+
+    @Published var isCollapsedToPill: Bool {
+        didSet { defaults.set(isCollapsedToPill, forKey: "isCollapsedToPill") }
+    }
+
+    /// Expand the HUD chat list beyond the default 3 visible cards to show all chats
+    @Published var isListExpanded: Bool {
+        didSet { defaults.set(isListExpanded, forKey: "isListExpanded") }
+    }
+
+    @Published var alwaysShowWhenIdle: Bool {
+        didSet { defaults.set(alwaysShowWhenIdle, forKey: "alwaysShowWhenIdle") }
+    }
+
+    @Published var isClickThrough: Bool {
+        didSet { defaults.set(isClickThrough, forKey: "isClickThrough") }
+    }
+
+    /// Keep the floating HUD window always on top of other windows
+    @Published var isPinnedOnTop: Bool {
+        didSet { defaults.set(isPinnedOnTop, forKey: "isPinnedOnTop") }
+    }
+
+    /// Master mute switch to silence all HUD notification sounds
+    @Published var isMuted: Bool {
+        didSet { defaults.set(isMuted, forKey: "isMuted") }
+    }
+
+    @Published var playCompletionSound: Bool {
+        didSet { defaults.set(playCompletionSound, forKey: "playCompletionSound") }
+    }
+
+    @Published var completionSoundName: String {
+        didSet { defaults.set(completionSoundName, forKey: "completionSoundName") }
+    }
+
+    @Published var playWaitingSound: Bool {
+        didSet { defaults.set(playWaitingSound, forKey: "playWaitingSound") }
+    }
+
+    @Published var waitingSoundName: String {
+        didSet { defaults.set(waitingSoundName, forKey: "waitingSoundName") }
+    }
+
+    static let availableSounds: [(id: String, label: String)] = [
+        ("Glass", "Glass (soft chime)"),
+        ("Ping", "Ping (crisp alert)"),
+        ("Pop", "Pop (short click)"),
+        ("Tink", "Tink (light tone)"),
+        ("Hero", "Hero (chord)"),
+        ("Purr", "Purr (gentle)"),
+        ("Submarine", "Submarine (deep)"),
+        ("Funk", "Funk (bold)"),
+        ("Blow", "Blow (airy)")
+    ]
+
+    static func playSound(named name: String, ignoreMute: Bool = false) {
+        guard !name.isEmpty else { return }
+        if !ignoreMute && shared.isMuted { return }
+        NSSound(named: NSSound.Name(name))?.play()
+    }
+
+    @Published var showBackgroundTasks: Bool {
+        didSet { defaults.set(showBackgroundTasks, forKey: "showBackgroundTasks") }
+    }
+
+    /// Seconds to keep "Done ✓" card visible: -1 = until clicked (default), 0 = off, >0 = seconds
+    @Published var completionHoldSeconds: Int {
+        didSet { defaults.set(completionHoldSeconds, forKey: "completionHoldModeV2") }
+    }
+
+    /// Max conversations shown per project in Antigravity sidebar before "See all (N)": 2, 3, 4, or 6 (default native)
+    @Published var sidebarMaxConvosPerProject: Int {
+        didSet { defaults.set(sidebarMaxConvosPerProject, forKey: "sidebarMaxConvosPerProject") }
+    }
+
+    /// Hide top navigation block in Antigravity sidebar (New Conversation, History, Automations, Customizations)
+    @Published var sidebarHideTopNav: Bool {
+        didSet { defaults.set(sidebarHideTopNav, forKey: "sidebarHideTopNav") }
+    }
+
+    /// Compact vertical row heights and spacing in Antigravity sidebar
+    @Published var sidebarCompactMode: Bool {
+        didSet { defaults.set(sidebarCompactMode, forKey: "sidebarCompactMode") }
+    }
+
+    /// Place "See all (N)" inline on the right side of the project header row
+    @Published var sidebarInlineSeeAll: Bool {
+        didSet { defaults.set(sidebarInlineSeeAll, forKey: "sidebarInlineSeeAll") }
+    }
+
+    /// Group automated sidecar / cron AI agent projects under a single collapsible "Automations" section in the sidebar
+    @Published var sidebarGroupAutomations: Bool {
+        didSet { defaults.set(sidebarGroupAutomations, forKey: "sidebarGroupAutomations") }
+    }
+
+    /// Show interactive multi-select checkboxes on list items inside Antigravity Desktop chat & artifacts
+    @Published var desktopListCheckboxes: Bool {
+        didSet { defaults.set(desktopListCheckboxes, forKey: "desktopListCheckboxes") }
+    }
+
+    /// Prevent Mac from sleeping while any Antigravity agent is active or waiting
+    @Published var preventSleepWhileActive: Bool {
+        didSet { defaults.set(preventSleepWhileActive, forKey: "preventSleepWhileActive") }
+    }
+
+    /// Keep Mac system & network awake whenever Remote Access (Internet Tunnel) is enabled (screen can still sleep)
+    @Published var keepAwakeForRemoteAccess: Bool {
+        didSet { defaults.set(keepAwakeForRemoteAccess, forKey: "keepAwakeForRemoteAccess") }
+    }
+
+    /// Prefer local Whisper CLI for voice transcription (better RU+EN tech terms), falling back to Apple Speech
+    @Published var useWhisperTranscription: Bool {
+        didSet { defaults.set(useWhisperTranscription, forKey: "useWhisperTranscription") }
+    }
+
+    /// Enable continuous app-level wake-word mic listening (note: macOS displays the orange menu bar mic icon while active; keep off to use Siri / Vocal Shortcuts + Hotkey with 0% idle CPU and no orange icon)
+    @Published var voiceWakeEnabled: Bool {
+        didSet { defaults.set(voiceWakeEnabled, forKey: "voiceAlwaysOnWakeWordV2") }
+    }
+
+    /// Global keyboard shortcut to summon the Siri-style voice prompt on demand ("opt_space", "opt_v", "ctrl_space", or "none")
+    @Published var voiceHotkeyPreset: String {
+        didSet { defaults.set(voiceHotkeyPreset, forKey: "voiceHotkeyPreset") }
+    }
+
+    /// Wake word trigger phrase (defaults to "Orbit", customizable in Settings)
+    @Published var voiceWakeWord: String {
+        didSet { defaults.set(voiceWakeWord, forKey: "voiceWakeWord") }
+    }
+
+    /// Primary speech recognition locale for Mac voice wake & dictation (defaults to "en-US")
+    @Published var voiceLocale: String {
+        didSet { defaults.set(voiceLocale, forKey: "voiceLocale") }
+    }
+
+    /// Seconds of speech pause before automatically sending the dictated prompt (Siri-style endpointing)
+    @Published var voiceSilenceSeconds: Double {
+        didSet { defaults.set(voiceSilenceSeconds, forKey: "voiceSilenceSeconds") }
+    }
+
+    /// Bind wake-word listener to Mac's built-in microphone when lid is open so AirPods stay in full stereo A2DP and iPhone Continuity Mic is not triggered
+    @Published var voicePreferBuiltInMic: Bool {
+        didSet { defaults.set(voicePreferBuiltInMic, forKey: "voicePreferBuiltInMic") }
+    }
+
+    /// Play Siri-style subtle chimes on wake word trigger, send, and cancel
+    @Published var voicePlayChime: Bool {
+        didSet { defaults.set(voicePlayChime, forKey: "voicePlayChime") }
+    }
+
+    /// Bring Antigravity Desktop window to foreground when opening a new voice chat
+    @Published var voiceBringAntigravityToFront: Bool {
+        didSet { defaults.set(voiceBringAntigravityToFront, forKey: "voiceBringAntigravityToFront") }
+    }
+
+    /// Optional ntfy.sh topic (e.g. "my-antigravity-alerts") or full webhook URL for instant mobile push notifications
+    @Published var pushNtfyTopic: String {
+        didSet { defaults.set(pushNtfyTopic, forKey: "pushNtfyTopic") }
+    }
+
+    var savedTopRightX: Double? {
+        get { defaults.object(forKey: "savedTopRightX") as? Double }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: "savedTopRightX")
+            } else {
+                defaults.removeObject(forKey: "savedTopRightX")
+            }
+        }
+    }
+
+    var savedTopRightY: Double? {
+        get { defaults.object(forKey: "savedTopRightY") as? Double }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: "savedTopRightY")
+            } else {
+                defaults.removeObject(forKey: "savedTopRightY")
+            }
+        }
+    }
+
+    private func dockOffsetKey(for pos: HUDDockPosition) -> String {
+        "hudDockEdgeOffset_\(pos.rawValue)_V1"
+    }
+
+    func dockEdgeOffset(for pos: HUDDockPosition) -> Double? {
+        guard pos.isDocked else { return nil }
+        return defaults.object(forKey: dockOffsetKey(for: pos)) as? Double
+    }
+
+    func setDockEdgeOffset(_ value: Double?, for pos: HUDDockPosition) {
+        guard pos.isDocked else { return }
+        let key = dockOffsetKey(for: pos)
+        if let value {
+            defaults.set(value, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    func clearAllDockOffsets() {
+        for pos in HUDDockPosition.allCases where pos.isDocked {
+            defaults.removeObject(forKey: dockOffsetKey(for: pos))
+        }
+    }
+
+    private init() {
+        if defaults.object(forKey: "isHUDVisible") == nil {
+            defaults.set(true, forKey: "isHUDVisible")
+        }
+        if defaults.string(forKey: "hudDockPositionV1") == nil {
+            defaults.set(HUDDockPosition.top.rawValue, forKey: "hudDockPositionV1")
+        }
+        if defaults.object(forKey: "hudExpandDockedOnHoverV1") == nil {
+            defaults.set(true, forKey: "hudExpandDockedOnHoverV1")
+        }
+        if defaults.object(forKey: "alwaysShowWhenIdle") == nil {
+            defaults.set(true, forKey: "alwaysShowWhenIdle")
+        }
+        if defaults.object(forKey: "isPinnedOnTop") == nil {
+            defaults.set(true, forKey: "isPinnedOnTop")
+        }
+        if defaults.object(forKey: "completionHoldModeV2") == nil {
+            defaults.set(-1, forKey: "completionHoldModeV2")
+        }
+        if defaults.object(forKey: "sidebarMaxConvosPerProject") == nil {
+            defaults.set(2, forKey: "sidebarMaxConvosPerProject")
+        }
+        if defaults.object(forKey: "sidebarHideTopNav") == nil {
+            defaults.set(true, forKey: "sidebarHideTopNav")
+        }
+        if defaults.object(forKey: "sidebarCompactMode") == nil {
+            defaults.set(true, forKey: "sidebarCompactMode")
+        }
+        if defaults.object(forKey: "sidebarInlineSeeAll") == nil {
+            defaults.set(true, forKey: "sidebarInlineSeeAll")
+        }
+        if defaults.object(forKey: "sidebarGroupAutomations") == nil {
+            defaults.set(true, forKey: "sidebarGroupAutomations")
+        }
+        if defaults.object(forKey: "desktopListCheckboxes") == nil {
+            defaults.set(true, forKey: "desktopListCheckboxes")
+        }
+
+        if defaults.object(forKey: "playWaitingSound") == nil {
+            defaults.set(true, forKey: "playWaitingSound")
+        }
+        if defaults.string(forKey: "completionSoundName") == nil {
+            defaults.set("Glass", forKey: "completionSoundName")
+        }
+        if defaults.string(forKey: "waitingSoundName") == nil {
+            defaults.set("Ping", forKey: "waitingSoundName")
+        }
+        if defaults.object(forKey: "preventSleepWhileActive") == nil {
+            defaults.set(true, forKey: "preventSleepWhileActive")
+        }
+        if defaults.object(forKey: "keepAwakeForRemoteAccess") == nil {
+            defaults.set(true, forKey: "keepAwakeForRemoteAccess")
+        }
+        if defaults.object(forKey: "useWhisperTranscription") == nil {
+            defaults.set(true, forKey: "useWhisperTranscription")
+        }
+        if defaults.object(forKey: "voiceAlwaysOnWakeWordV2") == nil {
+            defaults.set(false, forKey: "voiceAlwaysOnWakeWordV2")
+        }
+        if defaults.string(forKey: "voiceHotkeyPreset") == nil {
+            defaults.set("opt_space", forKey: "voiceHotkeyPreset")
+        }
+        if defaults.string(forKey: "voiceWakeWord") == nil {
+            defaults.set("Orbit", forKey: "voiceWakeWord")
+        }
+        if defaults.string(forKey: "voiceLocale") == nil {
+            defaults.set("en-US", forKey: "voiceLocale")
+        }
+        if defaults.object(forKey: "voiceSilenceSeconds") == nil {
+            defaults.set(1.8, forKey: "voiceSilenceSeconds")
+        }
+        if defaults.object(forKey: "voicePreferBuiltInMic") == nil {
+            defaults.set(true, forKey: "voicePreferBuiltInMic")
+        }
+        if defaults.object(forKey: "voicePlayChime") == nil {
+            defaults.set(true, forKey: "voicePlayChime")
+        }
+        if defaults.object(forKey: "voiceBringAntigravityToFront") == nil {
+            defaults.set(true, forKey: "voiceBringAntigravityToFront")
+        }
+
+        self.isHUDVisible = defaults.bool(forKey: "isHUDVisible")
+        let rawDock = defaults.string(forKey: "hudDockPositionV1") ?? HUDDockPosition.top.rawValue
+        self.dockPosition = HUDDockPosition(rawValue: rawDock) ?? .top
+        self.expandDockedOnHover = defaults.bool(forKey: "hudExpandDockedOnHoverV1")
+        self.isDrawerPinnedOpen = defaults.bool(forKey: "hudIsDrawerPinnedOpenV1")
+        self.isCollapsedToPill = defaults.bool(forKey: "isCollapsedToPill")
+        self.isListExpanded = defaults.bool(forKey: "isListExpanded")
+        self.alwaysShowWhenIdle = defaults.bool(forKey: "alwaysShowWhenIdle")
+        self.isClickThrough = defaults.bool(forKey: "isClickThrough")
+        self.isPinnedOnTop = defaults.bool(forKey: "isPinnedOnTop")
+        self.isMuted = defaults.bool(forKey: "isMuted")
+        self.playCompletionSound = defaults.bool(forKey: "playCompletionSound")
+        self.completionSoundName = defaults.string(forKey: "completionSoundName") ?? "Glass"
+        self.playWaitingSound = defaults.bool(forKey: "playWaitingSound")
+        self.waitingSoundName = defaults.string(forKey: "waitingSoundName") ?? "Ping"
+        self.showBackgroundTasks = defaults.bool(forKey: "showBackgroundTasks")
+        self.completionHoldSeconds = defaults.integer(forKey: "completionHoldModeV2")
+        self.sidebarMaxConvosPerProject = defaults.integer(forKey: "sidebarMaxConvosPerProject")
+        self.sidebarHideTopNav = defaults.bool(forKey: "sidebarHideTopNav")
+        self.sidebarCompactMode = defaults.bool(forKey: "sidebarCompactMode")
+        self.sidebarInlineSeeAll = defaults.bool(forKey: "sidebarInlineSeeAll")
+        self.sidebarGroupAutomations = defaults.bool(forKey: "sidebarGroupAutomations")
+        self.desktopListCheckboxes = defaults.bool(forKey: "desktopListCheckboxes")
+        self.preventSleepWhileActive = defaults.bool(forKey: "preventSleepWhileActive")
+        self.keepAwakeForRemoteAccess = defaults.bool(forKey: "keepAwakeForRemoteAccess")
+        self.useWhisperTranscription = defaults.bool(forKey: "useWhisperTranscription")
+        self.voiceWakeEnabled = defaults.bool(forKey: "voiceAlwaysOnWakeWordV2")
+        self.voiceHotkeyPreset = defaults.string(forKey: "voiceHotkeyPreset") ?? "opt_space"
+        self.voiceWakeWord = defaults.string(forKey: "voiceWakeWord") ?? "Orbit"
+        self.voiceLocale = defaults.string(forKey: "voiceLocale") ?? "en-US"
+        let savedSilence = defaults.double(forKey: "voiceSilenceSeconds")
+        self.voiceSilenceSeconds = savedSilence > 0.5 ? savedSilence : 1.8
+        self.voicePreferBuiltInMic = defaults.bool(forKey: "voicePreferBuiltInMic")
+        self.voicePlayChime = defaults.bool(forKey: "voicePlayChime")
+        self.voiceBringAntigravityToFront = defaults.bool(forKey: "voiceBringAntigravityToFront")
+        self.pushNtfyTopic = defaults.string(forKey: "pushNtfyTopic") ?? ""
+    }
+}
