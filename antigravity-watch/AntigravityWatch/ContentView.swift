@@ -158,12 +158,14 @@ struct ContentView: View {
             }
             .navigationDestination(for: WatchChatItem.self) { chat in
                 ChatDetailView(chat: chat)
+                    .id(chat.id)
             }
             .navigationDestination(for: WatchProjectGroup.self) { project in
                 WatchProjectChatsView(project: project)
             }
             .navigationDestination(item: $deepLinkChat) { chat in
                 ChatDetailView(chat: chat)
+                    .id(chat.id)
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
@@ -171,6 +173,11 @@ struct ContentView: View {
             .onChange(of: client.pendingDeepLinkChatId) { _, targetId in
                 guard let targetId, !targetId.isEmpty else { return }
                 openDeepLinkedChat(chatId: targetId)
+            }
+            .onChange(of: client.deepLinkNavigationRevision) { _, _ in
+                if let targetId = client.pendingDeepLinkChatId, !targetId.isEmpty {
+                    openDeepLinkedChat(chatId: targetId)
+                }
             }
             .onAppear {
                 if let targetId = client.pendingDeepLinkChatId, !targetId.isEmpty {
@@ -181,22 +188,22 @@ struct ContentView: View {
     }
 
     private func openDeepLinkedChat(chatId: String) {
-        if let found = client.activeChats.first(where: { $0.id == chatId })
-            ?? client.pinnedChats.first(where: { $0.id == chatId })
-            ?? client.recentChats.first(where: { $0.id == chatId })
-            ?? client.projects.flatMap(\.chats).first(where: { $0.id == chatId }) {
-            deepLinkChat = found
-            client.pendingDeepLinkChatId = nil
-        } else {
-            Task {
-                await client.refreshStatus()
-                if let found = client.activeChats.first(where: { $0.id == chatId })
-                    ?? client.pinnedChats.first(where: { $0.id == chatId })
-                    ?? client.recentChats.first(where: { $0.id == chatId })
-                    ?? client.projects.flatMap(\.chats).first(where: { $0.id == chatId }) {
-                    deepLinkChat = found
-                }
-                client.pendingDeepLinkChatId = nil
+        let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        client.pendingDeepLinkChatId = nil
+        showSettings = false
+
+        let target = client.resolveChat(byId: cleanId) ?? client.fallbackChatStub(for: cleanId)
+        deepLinkChat = target
+        DispatchQueue.main.async {
+            if self.deepLinkChat?.id != cleanId {
+                self.deepLinkChat = self.client.resolveChat(byId: cleanId) ?? target
+            }
+        }
+        Task {
+            await client.refreshStatus()
+            if let refreshed = client.resolveChat(byId: cleanId), deepLinkChat?.id == cleanId {
+                deepLinkChat = refreshed
             }
         }
     }

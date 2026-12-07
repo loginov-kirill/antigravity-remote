@@ -45,6 +45,8 @@ final class BridgeClient: NSObject, ObservableObject {
     @Published var lastError: String?
     @Published var discoveredMacs: [DiscoveredMac] = []
     @Published var pendingDeepLinkChatId: String?
+    @Published var deepLinkNavigationRevision: Int = 0
+    @Published private(set) var deepLinkedChatsById: [String: WatchChatItem] = [:]
     var currentlyViewedChatId: String?
 
     private var pollTask: Task<Void, Never>?
@@ -385,7 +387,8 @@ final class BridgeClient: NSObject, ObservableObject {
             lastModifiedAt: chat.lastModifiedAt,
             pendingQuestionText: nil,
             isPinned: chat.isPinned,
-            colorTag: chat.colorTag
+            colorTag: chat.colorTag,
+            isDone: chat.isDone
         )
     }
 
@@ -432,7 +435,11 @@ final class BridgeClient: NSObject, ObservableObject {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 return nil
             }
-            return try JSONDecoder().decode(MessagesResponse.self, from: data)
+            let decoded = try JSONDecoder().decode(MessagesResponse.self, from: data)
+            if let serverChat = decoded.chat, deepLinkedChatsById[chatId] != serverChat {
+                deepLinkedChatsById[chatId] = serverChat
+            }
+            return decoded
         } catch {
             return nil
         }
@@ -766,12 +773,50 @@ final class BridgeClient: NSObject, ObservableObject {
         content.userInfo = [
             "chatId": chat.id,
             "projectId": chat.projectId,
+            "projectName": chat.projectName,
+            "title": chat.title,
+            "phase": isWaiting ? "waitingForUser" : "idle",
             "type": isWaiting ? "waiting" : "completed"
         ]
 
         let reqId = "agy-watch-\(isWaiting ? "wait" : "done")-\(chat.id)"
         let request = UNNotificationRequest(identifier: reqId, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+    }
+
+    func resolveChat(byId chatId: String) -> WatchChatItem? {
+        activeChats.first(where: { $0.id == chatId })
+            ?? pinnedChats.first(where: { $0.id == chatId })
+            ?? recentChats.first(where: { $0.id == chatId })
+            ?? projects.flatMap(\.chats).first(where: { $0.id == chatId })
+            ?? deepLinkedChatsById[chatId]
+    }
+
+    func fallbackChatStub(for chatId: String) -> WatchChatItem {
+        resolveChat(byId: chatId) ?? WatchChatItem(
+            id: chatId,
+            title: "Chat",
+            projectName: "Antigravity",
+            projectId: "",
+            stepCount: 0,
+            activeSubagents: 0,
+            currentAction: "",
+            actionIcon: "bubble.left",
+            phase: "idle",
+            startedAt: "",
+            lastModifiedAt: "",
+            pendingQuestionText: nil
+        )
+    }
+
+    func routeToChat(chatId: String, hint: WatchChatItem? = nil) {
+        let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        if let hint {
+            deepLinkedChatsById[cleanId] = hint
+        }
+        pendingDeepLinkChatId = cleanId
+        deepLinkNavigationRevision &+= 1
     }
 
     func scheduleNextBackgroundRefresh() {
@@ -895,8 +940,28 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
         }
 
         if !chatId.isEmpty {
+            let content = response.notification.request.content
+            let hintTitle = (info["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (content.subtitle.isEmpty ? "Chat" : content.subtitle)
+            let hintProject = (info["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Antigravity"
+            let hintPhase = (info["phase"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (notifType == "waiting" ? "waitingForUser" : "idle")
+            let hintItem = WatchChatItem(
+                id: chatId,
+                title: hintTitle,
+                projectName: hintProject,
+                projectId: projectId,
+                stepCount: 0,
+                activeSubagents: 0,
+                currentAction: "",
+                actionIcon: "bubble.left",
+                phase: hintPhase,
+                startedAt: "",
+                lastModifiedAt: "",
+                pendingQuestionText: nil
+            )
             await MainActor.run {
-                self.pendingDeepLinkChatId = chatId
+                self.routeToChat(chatId: chatId, hint: hintItem)
             }
         }
     }

@@ -57,11 +57,13 @@ struct WatchStatusResponse: Codable {
     let tunnelURL: String?
     let chats: [WatchChatItem]
     let recentChats: [WatchChatItem]
+    let todayChats: [WatchChatItem]?
     let pinnedChats: [WatchChatItem]?
     let recentChatsTotal: Int?
     let archivedChatsTotal: Int?
     let projects: [WatchProjectGroup]?
     let chatColors: [String: String]?
+    let chatDone: [String: Bool]?
 }
 
 struct RecentChatsPageResponse: Codable {
@@ -152,11 +154,12 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
     let errorText: String?
     let isPinned: Bool?
     let colorTag: String?
+    let isDone: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, title, projectName, projectId, stepCount, activeSubagents
         case currentAction, actionIcon, phase, startedAt, lastModifiedAt
-        case pendingQuestionText, errorText, isPinned, colorTag
+        case pendingQuestionText, errorText, isPinned, colorTag, isDone
     }
 
     init(
@@ -174,7 +177,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         pendingQuestionText: String?,
         errorText: String? = nil,
         isPinned: Bool? = nil,
-        colorTag: String? = nil
+        colorTag: String? = nil,
+        isDone: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -191,6 +195,7 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.errorText = errorText
         self.isPinned = isPinned
         self.colorTag = colorTag
+        self.isDone = isDone
     }
 
     init(from decoder: Decoder) throws {
@@ -210,9 +215,11 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.errorText = try c.decodeIfPresent(String.self, forKey: .errorText)
         self.isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned)
         self.colorTag = try c.decodeIfPresent(String.self, forKey: .colorTag)
+        self.isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone)
     }
 
     var pinned: Bool { isPinned ?? false }
+    var done: Bool { isDone ?? false }
     var resolvedColorTag: ChatColorTag? { ChatColorTag.from(colorTag) }
     var hasError: Bool {
         guard let errorText else { return false }
@@ -242,7 +249,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             pendingQuestionText: pendingQuestionText,
             errorText: errorText,
             isPinned: pinned,
-            colorTag: colorTag
+            colorTag: colorTag,
+            isDone: isDone
         )
     }
 
@@ -262,7 +270,29 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             pendingQuestionText: pendingQuestionText,
             errorText: errorText,
             isPinned: isPinned,
-            colorTag: ChatColorTag.from(nextColor)?.rawValue
+            colorTag: ChatColorTag.from(nextColor)?.rawValue,
+            isDone: isDone
+        )
+    }
+
+    func withDone(_ nextDone: Bool) -> WatchChatItem {
+        WatchChatItem(
+            id: id,
+            title: title,
+            projectName: projectName,
+            projectId: projectId,
+            stepCount: stepCount,
+            activeSubagents: activeSubagents,
+            currentAction: currentAction,
+            actionIcon: actionIcon,
+            phase: phase,
+            startedAt: startedAt,
+            lastModifiedAt: lastModifiedAt,
+            pendingQuestionText: pendingQuestionText,
+            errorText: errorText,
+            isPinned: isPinned,
+            colorTag: colorTag,
+            isDone: nextDone
         )
     }
 
@@ -282,7 +312,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             pendingQuestionText: nil,
             errorText: nil,
             isPinned: isPinned,
-            colorTag: colorTag
+            colorTag: colorTag,
+            isDone: isDone
         )
     }
 
@@ -412,6 +443,7 @@ struct MessagesResponse: Codable {
     let queuedMessages: [QueuedMessage]?
     let pendingQuestions: [PendingQuestion]?
     let agentError: AgentErrorInfo?
+    let chat: WatchChatItem?
 }
 
 struct SendResponse: Codable {
@@ -421,7 +453,53 @@ struct SendResponse: Codable {
     let transcribedOnly: Bool?
     let pinned: Bool?
     let color: String?
+    let done: Bool?
     let error: String?
+}
+
+struct AGYSelectableListItem: Codable, Identifiable, Equatable, Hashable {
+    let key: String
+    let messageId: String
+    let blockId: Int
+    let marker: String
+    let indentLevel: Int
+    let rawMarkdown: String
+    let plainText: String
+
+    var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, messageId, blockId, marker, indentLevel, rawMarkdown, plainText
+    }
+
+    init(
+        key: String,
+        messageId: String,
+        blockId: Int,
+        marker: String,
+        indentLevel: Int,
+        rawMarkdown: String,
+        plainText: String
+    ) {
+        self.key = key
+        self.messageId = messageId
+        self.blockId = blockId
+        self.marker = marker
+        self.indentLevel = indentLevel
+        self.rawMarkdown = rawMarkdown
+        self.plainText = plainText
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = try c.decode(String.self, forKey: .key)
+        self.messageId = try c.decodeIfPresent(String.self, forKey: .messageId) ?? ""
+        self.blockId = try c.decodeIfPresent(Int.self, forKey: .blockId) ?? 0
+        self.marker = try c.decodeIfPresent(String.self, forKey: .marker) ?? "•"
+        self.indentLevel = try c.decodeIfPresent(Int.self, forKey: .indentLevel) ?? 0
+        self.rawMarkdown = try c.decodeIfPresent(String.self, forKey: .rawMarkdown) ?? ""
+        self.plainText = try c.decodeIfPresent(String.self, forKey: .plainText) ?? self.rawMarkdown
+    }
 }
 
 struct DiscoveredMac: Identifiable, Equatable {

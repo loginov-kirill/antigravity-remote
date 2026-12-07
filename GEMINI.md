@@ -10,3 +10,4 @@ All user-facing text, comments, docstrings, and documentation across every targe
 ## 3. Non-Intrusive Antigravity Telemetry & 120Hz UI Performance
 - Open `~/.gemini/antigravity/conversation_summaries.db` strictly in `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` mode with `kqueue` WAL observation (`<0.1%` idle CPU).
 - Keep `LazyVStack` as the direct root child of `ScrollView` on iOS with section- and phase-namespaced `Equatable` row IDs.
+- Always consult `LESSONS_LEARNED.md` at the start of every session and append concrete root-cause learnings whenever fixing bugs or subtle platform edge cases.
