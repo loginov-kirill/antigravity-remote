@@ -148,8 +148,7 @@ struct OpenSpecificChatIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         if !chatId.isEmpty {
-            iOSBridgeClient.shared.showInstantNewChat = false
-            iOSBridgeClient.shared.pendingDeepLinkChatId = chatId
+            iOSBridgeClient.shared.routeToChat(chatId: chatId)
         }
         return .result()
     }

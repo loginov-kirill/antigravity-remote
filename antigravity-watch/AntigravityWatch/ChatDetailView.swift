@@ -51,11 +51,7 @@ struct ChatDetailView: View {
     }
 
     private var liveChat: WatchChatItem {
-        client.activeChats.first(where: { $0.id == chat.id })
-            ?? client.pinnedChats.first(where: { $0.id == chat.id })
-            ?? client.recentChats.first(where: { $0.id == chat.id })
-            ?? client.projects.flatMap(\.chats).first(where: { $0.id == chat.id })
-            ?? chat
+        client.resolveChat(byId: chat.id) ?? chat
     }
 
     private var formattedTimer: String {

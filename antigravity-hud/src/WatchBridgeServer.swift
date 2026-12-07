@@ -197,6 +197,7 @@ final class WatchBridgeServer {
 
         let activeChats = monitor.items.map { serializeChat($0, isRecentIdle: false, iso: iso, pinnedIds: pinnedIds) }
         let recentIdle = monitor.fetchRecentIdleChats(limit: 20).map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
+        let todayIdle = monitor.fetchTodayIdleChats().map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let pinnedChats = monitor.fetchPinnedChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
         let recentChatsTotal = monitor.countRecentIdleChats()
         let archivedChatsTotal = monitor.countArchivedChats()
@@ -226,11 +227,13 @@ final class WatchBridgeServer {
             "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
             "chats": activeChats,
             "recentChats": recentIdle,
+            "todayChats": todayIdle,
             "pinnedChats": pinnedChats,
             "recentChatsTotal": recentChatsTotal,
             "archivedChatsTotal": archivedChatsTotal,
             "projects": projectsPayload,
-            "chatColors": monitor.chatColorTags
+            "chatColors": monitor.chatColorTags,
+            "chatDone": monitor.chatDoneStates
         ]
     }
 
@@ -787,6 +790,15 @@ final class WatchBridgeServer {
             ])
         }
 
+        // GET /api/chat-done — Map of chatId -> done Bool (Today triage state)
+        if req.method == "GET" && req.path == "/api/chat-done" {
+            return .json([
+                "ok": true,
+                "done": monitor.chatDoneStates,
+                "updatedAtMs": monitor.chatDoneUpdatedAtMs
+            ])
+        }
+
         // GET /api/recent-chats?offset=0&limit=40&q=...
         if req.method == "GET" && req.path == "/api/recent-chats" {
             let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
@@ -1068,7 +1080,8 @@ final class WatchBridgeServer {
                     monitor.markCompletedAsSeen(chatId)
                     monitor.syncConversationReadStateToAntigravity(chatId)
                 }
-                let appDataDir = monitor.items.first(where: { $0.id == chatId })?.appDataDir
+                let resolvedEntry = monitor.fetchChatById(chatId)
+                let appDataDir = monitor.items.first(where: { $0.id == chatId })?.appDataDir ?? resolvedEntry?.chat.appDataDir
                 let limit = Int(req.query["limit"] ?? "10") ?? 10
                 let stream = monitor.readChatStreamState(conversationId: chatId, appDataDir: appDataDir, limit: max(1, min(limit, 24)))
                 var payload: [String: Any] = [
@@ -1080,6 +1093,16 @@ final class WatchBridgeServer {
                     "queuedMessages": stream.queuedMessages,
                     "pendingQuestions": stream.pendingQuestions
                 ]
+                if let resolvedEntry {
+                    let iso = ISO8601DateFormatter()
+                    iso.formatOptions = [.withInternetDateTime]
+                    payload["chat"] = serializeChat(
+                        resolvedEntry.chat,
+                        isRecentIdle: resolvedEntry.isIdle,
+                        iso: iso,
+                        pinnedIds: monitor.effectivePinnedIds()
+                    )
+                }
                 if let agentError = stream.agentError {
                     payload["agentError"] = agentError
                 }
@@ -1338,6 +1361,23 @@ final class WatchBridgeServer {
                 ])
             }
 
+            // POST /api/chat/{id}/done — Mark or unmark conversation as Done (Today triage)
+            if req.method == "POST" && action == "done" {
+                let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+                let requestedDone = (obj["done"] as? Bool) ?? true
+                let rawTs = (obj["ts"] as? NSNumber)?.doubleValue
+                let applied = monitor.setChatDone(
+                    conversationId: chatId,
+                    done: requestedDone,
+                    updatedAtMs: rawTs
+                )
+                return .json([
+                    "ok": true,
+                    "chatId": chatId,
+                    "done": applied
+                ])
+            }
+
             // POST /api/chat/{id}/archive — Archive conversation in Antigravity
             if req.method == "POST" && action == "archive" {
                 let res = await monitor.performChatAction(conversationId: chatId, action: "archive")
@@ -1494,6 +1534,7 @@ final class WatchBridgeServer {
         }
 
         let resolvedColor = chat.colorTag ?? AntigravityMonitor.shared.colorTag(for: chat.id) ?? ""
+        let resolvedDone = chat.isDone || AntigravityMonitor.shared.isChatDone(for: chat.id)
 
         return [
             "id": chat.id,
@@ -1510,7 +1551,8 @@ final class WatchBridgeServer {
             "pendingQuestionText": chat.pendingQuestionText ?? "",
             "errorText": chat.errorText ?? "",
             "isPinned": chat.isPinned || pinnedIds.contains(chat.id),
-            "colorTag": resolvedColor
+            "colorTag": resolvedColor,
+            "isDone": resolvedDone
         ]
     }
 
@@ -1565,8 +1607,7 @@ final class WatchBridgeServer {
             env["PATH"] = extraPath + ":" + (env["PATH"] ?? "/usr/bin:/bin")
             proc.environment = env
 
-            let prefix2 = String(localeId.prefix(2)).lowercased()
-            let langCode = prefix2.allSatisfy({ $0.isLetter }) && prefix2.count == 2 ? prefix2 : "en"
+            let langCode = localeId.lowercased().hasPrefix("en") ? "en" : "ru"
             if bin.hasSuffix("whisper-cli") {
                 // whisper.cpp CLI requires a model file; skip if no standard model is present
                 let modelCandidates = [
@@ -1739,6 +1780,16 @@ final class WatchBridgeServer {
       .c-swatch{width:24px;height:24px;border-radius:50%;border:2px solid transparent;cursor:pointer;flex:0 0 auto;padding:0;transition:transform .1s}
       .c-swatch.active{border-color:#fff;transform:scale(1.12)}
       .c-clear{background:var(--card2);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;flex:0 0 auto}
+      .tabs{display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:11px;padding:3px;margin:10px 0 12px}
+      .tab{flex:1;background:transparent;border:none;color:var(--muted);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px}
+      .tab.active{background:var(--card2);color:var(--text)}
+      .done-btn{background:rgba(74,222,128,.14);border:1px solid rgba(74,222,128,.4);color:var(--green);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;flex:0 0 auto}
+      .done-btn.is-done{background:var(--green);color:#041a0d}
+      .draft-tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(251,146,60,.16);color:var(--orange)}
+      .sel-row{display:flex;align-items:flex-start;gap:8px;padding:5px 7px;border-radius:8px;cursor:pointer;margin:2px 0;background:rgba(255,255,255,.03)}
+      .sel-row.picked{background:rgba(56,189,248,.16);outline:1px solid rgba(56,189,248,.45)}
+      .sel-box{width:17px;height:17px;border-radius:5px;border:1.5px solid var(--muted);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex:0 0 auto;margin-top:2px}
+      .sel-row.picked .sel-box{background:var(--cyan);border-color:var(--cyan);color:#04121d}
     </style>
     </head>
     <body>
@@ -1746,6 +1797,10 @@ final class WatchBridgeServer {
       <h1>Antigravity</h1>
       <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
     </header>
+    <div class="tabs">
+      <button id="tabActive" class="tab active" type="button" onclick="setTab('active')">Active</button>
+      <button id="tabToday" class="tab" type="button" onclick="setTab('today')">Today <span id="todayCount" class="badge" style="display:none">0</span></button>
+    </div>
     <div id="list"></div>
 
     <div id="detail">
@@ -1755,12 +1810,20 @@ final class WatchBridgeServer {
           <div id="dTitle" class="d-title"></div>
           <div id="dSub" class="d-sub"></div>
         </div>
+        <button id="dDoneBtn" class="done-btn" type="button" onclick="toggleDoneCurrent()">✓ Done</button>
         <button id="dColorBtn" class="back" onclick="toggleColorBar()" aria-label="Color tag">●</button>
         <button id="dPinBtn" class="back" onclick="togglePinCurrent()">Pin</button>
         <button class="back" onclick="openOnMac()">Mac</button>
       </div>
       <div id="dColorBar" class="color-bar"></div>
       <div id="msgs" class="msgs"></div>
+      <div id="selBar" style="display:none;align-items:center;justify-content:space-between;gap:8px;padding:7px 14px;background:var(--card);border-top:1px solid var(--border);font-size:12px">
+        <span id="selCountLbl" style="color:var(--cyan);font-weight:600">0 selected</span>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="c-clear" onclick="insertSelectedIntoInput()">Insert</button>
+          <button type="button" class="c-clear" onclick="clearSelectedForCurrent()">Clear</button>
+        </div>
+      </div>
       <div class="quick">
         <button class="qbtn" onclick="sendText('Yes, proceed')">Yes, proceed</button>
         <button class="qbtn" onclick="sendText('Continue')">Continue</button>
@@ -1777,6 +1840,7 @@ final class WatchBridgeServer {
 
     <script>
     let currentChat = null;
+    let currentTab = localStorage.getItem('agy_mobile_tab') || 'active';
     let lastData = null;
     let lastMessages = [];
     let lastQueued = [];
@@ -1786,6 +1850,25 @@ final class WatchBridgeServer {
     let recentReachedEnd = false;
     let loadingMoreRecent = false;
     let pinnedExpanded = localStorage.getItem('agy_pinned_expanded') !== '0';
+    let savedDrafts = {};
+    try{ savedDrafts = JSON.parse(localStorage.getItem('agy_chat_drafts_v1') || '{}') || {}; }catch(e){ savedDrafts = {}; }
+    function persistDrafts(){ try{ localStorage.setItem('agy_chat_drafts_v1', JSON.stringify(savedDrafts)); }catch(e){} }
+    function draftFor(cid){ return savedDrafts[cid] || {text:'', items:[]}; }
+    function saveDraftFor(cid, text, items){
+      const t = (text || '');
+      const arr = Array.isArray(items) ? items : [];
+      if(!t.trim() && arr.length === 0){ delete savedDrafts[cid]; }
+      else { savedDrafts[cid] = {text: t, items: arr, ts: Date.now()}; }
+      persistDrafts();
+    }
+
+    function setTab(tab){
+      currentTab = (tab === 'today') ? 'today' : 'active';
+      localStorage.setItem('agy_mobile_tab', currentTab);
+      document.getElementById('tabActive').className = 'tab' + (currentTab==='active' ? ' active' : '');
+      document.getElementById('tabToday').className = 'tab' + (currentTab==='today' ? ' active' : '');
+      if(lastData) renderList(lastData);
+    }
 
     const urlParams = new URLSearchParams(window.location.search);
     if(urlParams.get('token')){
@@ -1805,16 +1888,45 @@ final class WatchBridgeServer {
       const activeIds = new Set(((d && d.chats) || []).map(c => c.id));
       const seen = new Set(fresh.map(c => c.id));
       const colors = (d && d.chatColors) || {};
+      const doneMap = (d && d.chatDone) || {};
       const tail = extraRecentChats.filter(c => c && !seen.has(c.id) && !activeIds.has(c.id)).map(c => {
         if(colors[c.id] !== undefined) c.colorTag = colors[c.id];
+        c.isDone = !!doneMap[c.id];
         return c;
       });
       return fresh.concat(tail);
     }
 
+    function isSameLocalDay(iso){
+      if(!iso) return false;
+      const dt = new Date(iso);
+      if(isNaN(dt.getTime())) return false;
+      const now = new Date();
+      return dt.getFullYear()===now.getFullYear() && dt.getMonth()===now.getMonth() && dt.getDate()===now.getDate();
+    }
+
+    function todayOpenChats(d){
+      if(!d) return [];
+      const doneMap = d.chatDone || {};
+      const colors = d.chatColors || {};
+      const byId = new Map();
+      const candidates = [...(d.chats||[]), ...(d.todayChats||[]), ...mergedRecentChats(d)];
+      for(const raw of candidates){
+        if(!raw || !raw.id || byId.has(raw.id)) continue;
+        const c = Object.assign({}, raw);
+        if(colors[c.id] !== undefined) c.colorTag = colors[c.id];
+        if(doneMap[c.id] !== undefined) c.isDone = !!doneMap[c.id];
+        if(c.isDone) continue;
+        if(isSameLocalDay(c.lastModifiedAt) || isSameLocalDay(c.startedAt)){
+          byId.set(c.id, c);
+        }
+      }
+      return Array.from(byId.values());
+    }
+
     function allKnownChats(d){
       if(!d) return extraRecentChats.slice();
-      return [...(d.chats||[]), ...(d.pinnedChats||[]), ...mergedRecentChats(d)];
+      return [...(d.chats||[]), ...(d.todayChats||[]), ...(d.pinnedChats||[]), ...mergedRecentChats(d)];
     }
 
     function togglePinnedSection(){
@@ -1883,6 +1995,44 @@ final class WatchBridgeServer {
       if(!btn || !currentChat) return;
       btn.textContent = currentChat.isPinned ? 'Unpin' : 'Pin';
       btn.style.color = currentChat.isPinned ? 'var(--orange)' : 'var(--text)';
+    }
+
+    function updateDetailDoneButton(){
+      const btn = document.getElementById('dDoneBtn');
+      if(!btn || !currentChat) return;
+      const done = !!currentChat.isDone;
+      btn.className = 'done-btn' + (done ? ' is-done' : '');
+      btn.textContent = done ? '✓ Done' : '○ Done';
+    }
+
+    async function setChatDoneById(chatId, targetDone, ev){
+      if(ev){ ev.stopPropagation(); }
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(chatId)}/done`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({done: !!targetDone, ts: Date.now()})
+        });
+        const d = await r.json();
+        if(d.ok){
+          if(lastData){
+            lastData.chatDone = lastData.chatDone || {};
+            if(d.done) lastData.chatDone[chatId] = true; else delete lastData.chatDone[chatId];
+          }
+          if(currentChat && currentChat.id === chatId){
+            currentChat.isDone = !!d.done;
+            updateDetailDoneButton();
+          }
+          toast(d.done ? 'Marked as Done' : 'Reopened in Today');
+          if(lastData) renderList(lastData);
+          poll();
+        }
+      }catch(e){ toast('Cannot reach Mac'); }
+    }
+
+    async function toggleDoneCurrent(){
+      if(!currentChat) return;
+      await setChatDoneById(currentChat.id, !currentChat.isDone);
     }
 
     async function togglePinCurrent(){
@@ -1956,6 +2106,7 @@ final class WatchBridgeServer {
             document.getElementById('dSub').textContent = updated.projectName + ' · ' + updated.currentAction;
             updateDetailPinButton();
             updateDetailColorButton();
+            updateDetailDoneButton();
             updateForceSendVisibility();
           }
           loadMessages(currentChat.id);
@@ -1966,20 +2117,45 @@ final class WatchBridgeServer {
       }
     }
 
-    function cardHTML(c, hidePin){
+    function cardHTML(c, hidePin, inToday){
       const sub = c.activeSubagents > 0 ? `<span class="badge">+${c.activeSubagents}</span>` : '';
       const pin = (!hidePin && c.isPinned) ? `<span class="badge" style="background:rgba(251,146,60,.18);color:var(--orange)">Pinned</span>` : '';
+      const dr = draftFor(c.id);
+      const hasDraft = !!((dr.text && dr.text.trim()) || (dr.items && dr.items.length));
+      const draftBadge = hasDraft ? `<span class="draft-tag">Draft${dr.items && dr.items.length ? ' · '+dr.items.length : ''}</span>` : '';
+      const doneBtn = inToday ? `<button type="button" class="done-btn" onclick='setChatDoneById(${JSON.stringify(c.id)}, true, event)'>✓ Done</button>` : '';
       const cHex = colorHex(c.colorTag);
       const cardStyle = cHex ? ` style="border-left:3px solid ${cHex};background:linear-gradient(90deg, ${cHex}18 0%, var(--card) 26%)"` : '';
       const cDot = cHex ? `<span class="c-dot" style="background:${cHex}"></span>` : '';
       return `<div class="card"${cardStyle} onclick='openDetail(${JSON.stringify(c.id)})'>
-        <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${sub} ${pin}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${sub} ${pin} ${draftBadge}</div>
+          ${doneBtn}
+        </div>
         <div class="title">${esc(c.title)}</div>
         <div class="act">${esc(c.currentAction)}</div>
       </div>`;
     }
 
     function renderList(d){
+      document.getElementById('tabActive').className = 'tab' + (currentTab==='active' ? ' active' : '');
+      document.getElementById('tabToday').className = 'tab' + (currentTab==='today' ? ' active' : '');
+      const todayItems = todayOpenChats(d);
+      const tBadge = document.getElementById('todayCount');
+      if(tBadge){
+        tBadge.style.display = todayItems.length > 0 ? 'inline-block' : 'none';
+        tBadge.textContent = String(todayItems.length);
+      }
+      if(currentTab === 'today'){
+        let html = `<div class="sec">Today (${todayItems.length})</div>`;
+        if(todayItems.length){
+          html += todayItems.map(c => cardHTML(c, false, true)).join('');
+        } else {
+          html += `<div class="card"><div class="act">All caught up for today ✓</div></div>`;
+        }
+        document.getElementById('list').innerHTML = html;
+        return;
+      }
       let html = '';
       if(localPorts && localPorts.length){
         html += `<div class="sec">Live Previews (${localPorts.length})</div>` + localPorts.map(p => {
@@ -2085,7 +2261,12 @@ final class WatchBridgeServer {
       document.getElementById('dSub').textContent = c.projectName + ' · ' + c.currentAction;
       updateDetailPinButton();
       updateDetailColorButton();
+      updateDetailDoneButton();
       updateForceSendVisibility();
+      const inp = document.getElementById('inp');
+      const dr = draftFor(id);
+      if(inp) inp.value = dr.text || '';
+      updateSelectionBar();
       const bar = document.getElementById('dColorBar');
       if(bar) bar.classList.remove('open');
       document.getElementById('detail').classList.add('open');
@@ -2093,8 +2274,109 @@ final class WatchBridgeServer {
     }
 
     function closeDetail(){
+      if(currentChat){
+        const inp = document.getElementById('inp');
+        const dr = draftFor(currentChat.id);
+        saveDraftFor(currentChat.id, inp ? inp.value : '', dr.items || []);
+        if(lastData) renderList(lastData);
+      }
       currentChat = null;
       document.getElementById('detail').classList.remove('open');
+    }
+
+    document.getElementById('inp').addEventListener('input', function(){
+      if(!currentChat) return;
+      const dr = draftFor(currentChat.id);
+      saveDraftFor(currentChat.id, this.value, dr.items || []);
+    });
+
+    function updateSelectionBar(){
+      const bar = document.getElementById('selBar');
+      const lbl = document.getElementById('selCountLbl');
+      if(!bar || !currentChat){ if(bar) bar.style.display='none'; return; }
+      const dr = draftFor(currentChat.id);
+      const n = (dr.items || []).length;
+      bar.style.display = n > 0 ? 'flex' : 'none';
+      if(lbl) lbl.textContent = n + ' selected';
+    }
+
+    function toggleListLine(msgIdx, lineIdx, plain){
+      if(!currentChat) return;
+      const dr = draftFor(currentChat.id);
+      const items = (dr.items || []).slice();
+      const key = msgIdx + ':' + lineIdx;
+      const existing = items.findIndex(x => x.key === key);
+      if(existing >= 0) items.splice(existing, 1);
+      else items.push({key, text: plain});
+      const inp = document.getElementById('inp');
+      saveDraftFor(currentChat.id, inp ? inp.value : dr.text, items);
+      updateSelectionBar();
+      renderCurrentMessagesDOM();
+    }
+
+    function insertSelectedIntoInput(){
+      if(!currentChat) return;
+      const dr = draftFor(currentChat.id);
+      const items = dr.items || [];
+      if(!items.length) return;
+      const block = 'Selected items:\\n' + items.map((x,i) => (i+1)+'. '+x.text).join('\\n');
+      const inp = document.getElementById('inp');
+      const cur = (inp ? inp.value : '').trim();
+      const next = cur ? (block + '\\n\\n' + cur) : (block + '\\n\\n');
+      if(inp) inp.value = next;
+      saveDraftFor(currentChat.id, next, []);
+      updateSelectionBar();
+      renderCurrentMessagesDOM();
+    }
+
+    function clearSelectedForCurrent(){
+      if(!currentChat) return;
+      const inp = document.getElementById('inp');
+      saveDraftFor(currentChat.id, inp ? inp.value : '', []);
+      updateSelectionBar();
+      renderCurrentMessagesDOM();
+    }
+
+    let lastAgentErr = null;
+    function renderCurrentMessagesDOM(){
+      const box = document.getElementById('msgs');
+      if(!box) return;
+      const tok = localStorage.getItem('agy_token') || '';
+      const dr = currentChat ? draftFor(currentChat.id) : {items:[]};
+      const pickedMap = new Map((dr.items || []).map((x, idx) => [x.key, idx + 1]));
+      const mediaHTML = (arr) => (arr||[]).map(item => {
+        const isImg = (item.mimeType||'').startsWith('image/');
+        const src = item.url + '&maxWidth=900' + (tok ? '&token=' + encodeURIComponent(tok) : '');
+        if (isImg) {
+          return `<a href="${esc(item.url + (tok ? '&token=' + encodeURIComponent(tok) : ''))}" target="_blank"><img src="${esc(src)}" style="max-width:100%;max-height:240px;border-radius:10px;display:block;margin-bottom:6px;border:1px solid rgba(255,255,255,.12)" loading="lazy"/></a>`;
+        }
+        return `<div style="font-size:12px;opacity:.85;margin-bottom:4px">📎 ${esc(item.name||'file')}</div>`;
+      }).join('');
+      const formatAssistantBody = (text, mIdx) => {
+        const lines = String(text || '').split('\\n');
+        return lines.map((ln, lIdx) => {
+          const m = ln.match(/^\\s*(?:[-*•]|\\d+[.)])\\s+(.+)$/);
+          if(!m) return esc(ln);
+          const clean = m[1].replace(/^\\[[ xX]\\]\\s+/, '').trim();
+          const key = mIdx + ':' + lIdx;
+          const ord = pickedMap.get(key);
+          return `<div class="sel-row${ord?' picked':''}" onclick='toggleListLine(${mIdx},${lIdx},${JSON.stringify(clean)})'><span class="sel-box">${ord||''}</span><span>${esc(clean)}</span></div>`;
+        }).join('\\n');
+      };
+      const msgsHtml = lastMessages.map((m, i)=>{
+        const isUser = m.role==='user';
+        const roleCls = isUser ? 'user' : 'assistant';
+        const hasText = !!(m.text && m.text.trim());
+        const copyBtn = (isUser && hasText) ? `<button class="msg-copy" type="button" onclick="copyMsg(${i})">Copy</button>` : '';
+        const bodyHtml = isUser ? esc(m.text) : formatAssistantBody(m.text, i);
+        return `<div class="msg-wrap ${roleCls}"><div class="msg ${roleCls}">${mediaHTML(m.media)}${bodyHtml}</div>${copyBtn}</div>`;
+      }).join('');
+      const queuedHtml = lastQueued.map((q, qi) =>
+        `<div class="q-card"><div class="q-head"><span class="q-lbl">⏳ Queued</span><button class="q-act" type="button" onclick="sendQueuedNow(${qi})">⚡ Send Now</button></div><div style="font-size:14px;white-space:pre-wrap;word-break:break-word">${esc(q.text)}</div></div>`
+      ).join('');
+      const errObj = lastAgentErr;
+      const errHtml = errObj ? `<div class="q-card" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12)"><div class="q-head"><span class="q-lbl" style="color:#f87171">⚠️ ${esc(errObj.title || 'Agent terminated due to error')}</span><button class="q-act" style="background:#f87171;color:#1f0707" type="button" onclick="retryCurrentChat()">↻ Retry</button></div><div style="font-size:13px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(errObj.message || '')}</div></div>` : '';
+      box.innerHTML = (msgsHtml + queuedHtml + errHtml) || '<div class="act">No messages yet</div>';
     }
 
     async function loadMessages(id){
@@ -2103,30 +2385,10 @@ final class WatchBridgeServer {
         const d = await r.json();
         const box = document.getElementById('msgs');
         const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-        const tok = localStorage.getItem('agy_token') || '';
-        const mediaHTML = (arr) => (arr||[]).map(item => {
-          const isImg = (item.mimeType||'').startsWith('image/');
-          const src = item.url + '&maxWidth=900' + (tok ? '&token=' + encodeURIComponent(tok) : '');
-          if (isImg) {
-            return `<a href="${esc(item.url + (tok ? '&token=' + encodeURIComponent(tok) : ''))}" target="_blank"><img src="${esc(src)}" style="max-width:100%;max-height:240px;border-radius:10px;display:block;margin-bottom:6px;border:1px solid rgba(255,255,255,.12)" loading="lazy"/></a>`;
-          }
-          return `<div style="font-size:12px;opacity:.85;margin-bottom:4px">📎 ${esc(item.name||'file')}</div>`;
-        }).join('');
         lastMessages = d.messages || [];
         lastQueued = d.queuedMessages || [];
-        const msgsHtml = lastMessages.map((m, i)=>{
-          const isUser = m.role==='user';
-          const roleCls = isUser ? 'user' : 'assistant';
-          const hasText = !!(m.text && m.text.trim());
-          const copyBtn = (isUser && hasText) ? `<button class="msg-copy" type="button" onclick="copyMsg(${i})">Copy</button>` : '';
-          return `<div class="msg-wrap ${roleCls}"><div class="msg ${roleCls}">${mediaHTML(m.media)}${esc(m.text)}</div>${copyBtn}</div>`;
-        }).join('');
-        const queuedHtml = lastQueued.map((q, qi) =>
-          `<div class="q-card"><div class="q-head"><span class="q-lbl">⏳ Queued</span><button class="q-act" type="button" onclick="sendQueuedNow(${qi})">⚡ Send Now</button></div><div style="font-size:14px;white-space:pre-wrap;word-break:break-word">${esc(q.text)}</div></div>`
-        ).join('');
-        const errObj = d.agentError;
-        const errHtml = errObj ? `<div class="q-card" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12)"><div class="q-head"><span class="q-lbl" style="color:#f87171">⚠️ ${esc(errObj.title || 'Agent terminated due to error')}</span><button class="q-act" style="background:#f87171;color:#1f0707" type="button" onclick="retryCurrentChat()">↻ Retry</button></div><div style="font-size:13px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(errObj.message || '')}</div></div>` : '';
-        box.innerHTML = (msgsHtml + queuedHtml + errHtml) || '<div class="act">No messages yet</div>';
+        lastAgentErr = d.agentError || null;
+        renderCurrentMessagesDOM();
         if(atBottom) box.scrollTop = box.scrollHeight;
       }catch(e){}
     }
@@ -2200,10 +2462,19 @@ final class WatchBridgeServer {
 
     function sendInput(force){
       const inp = document.getElementById('inp');
+      const dr = currentChat ? draftFor(currentChat.id) : {items:[]};
+      const items = dr.items || [];
       const txt = inp.value.trim();
-      if(!txt) return;
+      if(!txt && !items.length) return;
+      const itemsBlock = items.length ? ('Selected items:\\n' + items.map((x,i) => (i+1)+'. '+x.text).join('\\n')) : '';
+      const combined = itemsBlock ? (txt ? (itemsBlock + '\\n\\n' + txt) : itemsBlock) : txt;
       inp.value = '';
-      sendText(txt, !!force);
+      if(currentChat){
+        saveDraftFor(currentChat.id, '', []);
+        updateSelectionBar();
+        renderCurrentMessagesDOM();
+      }
+      sendText(combined, !!force);
     }
 
     async function sendText(txt, forceSend){

@@ -100,6 +100,7 @@ struct ChatActivity: Identifiable, Equatable {
     var errorText: String? = nil
     var isPinned: Bool = false
     var colorTag: String? = nil
+    var isDone: Bool = false
 
     var hasError: Bool {
         guard let errorText else { return false }

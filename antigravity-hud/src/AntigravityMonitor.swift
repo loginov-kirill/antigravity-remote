@@ -23,10 +23,14 @@ final class AntigravityMonitor: ObservableObject {
     private var lastQuickCycledChatIdByCategory: [QuickStatusCategory: String] = [:]
     @Published private(set) var chatColorTags: [String: String] = [:]
     private(set) var chatColorUpdatedAtMs: [String: Double] = [:]
+    @Published private(set) var chatDoneStates: [String: Bool] = [:]
+    private(set) var chatDoneUpdatedAtMs: [String: Double] = [:]
     @Published private(set) var projectDefaultModels: [String: String] = [:]
 
     private static let chatColorTagsDefaultsKey = "chatColorTagsV1"
     private static let chatColorUpdatedAtMsDefaultsKey = "chatColorUpdatedAtMsV1"
+    private static let chatDoneStatesDefaultsKey = "chatDoneStatesV1"
+    private static let chatDoneUpdatedAtMsDefaultsKey = "chatDoneUpdatedAtMsV1"
     private static let projectDefaultModelsDefaultsKey = "projectDefaultModelsV1"
     private static let readConfirmedModTimesDefaultsKey = "readConfirmedModTimesV1"
     private static let queuedMessagesDefaultsKey = "queuedMessagesByChatV1"
@@ -127,6 +131,20 @@ final class AntigravityMonitor: ObservableObject {
                 cleanedTs[chatId] = ts
             }
             self.chatColorUpdatedAtMs = cleanedTs
+        }
+        if let savedDone = UserDefaults.standard.dictionary(forKey: Self.chatDoneStatesDefaultsKey) as? [String: Bool] {
+            var cleanedDone: [String: Bool] = [:]
+            for (chatId, flag) in savedDone where !chatId.isEmpty && flag {
+                cleanedDone[chatId] = true
+            }
+            self.chatDoneStates = cleanedDone
+        }
+        if let savedDoneTs = UserDefaults.standard.dictionary(forKey: Self.chatDoneUpdatedAtMsDefaultsKey) as? [String: Double] {
+            var cleanedDoneTs: [String: Double] = [:]
+            for (chatId, ts) in savedDoneTs where !chatId.isEmpty && ts > 0 {
+                cleanedDoneTs[chatId] = ts
+            }
+            self.chatDoneUpdatedAtMs = cleanedDoneTs
         }
         if let savedProjModels = UserDefaults.standard.dictionary(forKey: Self.projectDefaultModelsDefaultsKey) as? [String: String] {
             var cleanedModels: [String: String] = [:]
@@ -272,6 +290,69 @@ final class AntigravityMonitor: ObservableObject {
         return normalized
     }
 
+    // MARK: - Chat Done Triage State (Today Tab & In-Chat Completion)
+
+    func isChatDone(for conversationId: String) -> Bool {
+        chatDoneStates[conversationId] == true
+    }
+
+    @discardableResult
+    func setChatDone(
+        conversationId: String,
+        done: Bool,
+        updatedAtMs: Double? = nil
+    ) -> Bool {
+        guard !conversationId.isEmpty else { return false }
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        let effectiveTs = (updatedAtMs ?? nowMs) > 0 ? (updatedAtMs ?? nowMs) : nowMs
+        let existingTs = chatDoneUpdatedAtMs[conversationId] ?? 0
+
+        if updatedAtMs != nil && existingTs > effectiveTs + 1.0 {
+            return chatDoneStates[conversationId] == true
+        }
+
+        let nextTs = max(effectiveTs, existingTs)
+        if chatDoneUpdatedAtMs[conversationId] != nextTs {
+            chatDoneUpdatedAtMs[conversationId] = nextTs
+            UserDefaults.standard.set(chatDoneUpdatedAtMs, forKey: Self.chatDoneUpdatedAtMsDefaultsKey)
+        }
+
+        let current = (chatDoneStates[conversationId] == true)
+        if current == done {
+            return done
+        }
+
+        if done {
+            chatDoneStates[conversationId] = true
+        } else {
+            chatDoneStates.removeValue(forKey: conversationId)
+        }
+        UserDefaults.standard.set(chatDoneStates, forKey: Self.chatDoneStatesDefaultsKey)
+        self.cachedProjectsByKey = [:]
+
+        if var snap = activeSnapshot[conversationId] {
+            snap.isDone = done
+            activeSnapshot[conversationId] = snap
+        }
+        if var hold = completedHold[conversationId] {
+            hold.isDone = done
+            completedHold[conversationId] = hold
+        }
+        if var errHold = errorHold[conversationId] {
+            errHold.isDone = done
+            errorHold[conversationId] = errHold
+        }
+        self.items = self.items.map { item in
+            guard item.id == conversationId else { return item }
+            var updated = item
+            updated.isDone = done
+            return updated
+        }
+
+        WatchBridgeServer.shared.broadcastStatusUpdate()
+        return done
+    }
+
     /// Sets or clears the default model (including effort, e.g. "Gemini 4 Neon (High)")
     /// automatically selected when opening a new chat in the given project.
     @discardableResult
@@ -363,23 +444,76 @@ final class AntigravityMonitor: ObservableObject {
         let rawTopic = HUDSettings.shared.pushNtfyTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTopic.isEmpty else { return }
 
-        let urlString: String
-        if rawTopic.hasPrefix("http://") || rawTopic.hasPrefix("https://") {
-            urlString = rawTopic
-        } else {
-            let safeTopic = rawTopic.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rawTopic
-            urlString = "https://ntfy.sh/\(safeTopic)"
-        }
-        guard let url = URL(string: urlString) else { return }
+        let deepLinkURL = "antigravity-remote://chat/\(chatId)"
+        var req: URLRequest
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 8
-        req.httpBody = body.data(using: .utf8)
-        req.setValue(title, forHTTPHeaderField: "Title")
-        req.setValue(isWaiting ? "high" : "default", forHTTPHeaderField: "Priority")
-        req.setValue(isWaiting ? "warning,robot" : "white_check_mark,robot", forHTTPHeaderField: "Tags")
-        req.setValue("antigravity-remote://chat/\(chatId)", forHTTPHeaderField: "Click")
+        if rawTopic.hasPrefix("http://") || rawTopic.hasPrefix("https://") {
+            guard let url = URL(string: rawTopic) else { return }
+            req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 8
+            if url.host?.lowercased().contains("ntfy") == true,
+               let topicSegment = url.pathComponents.last,
+               !topicSegment.isEmpty,
+               topicSegment != "/",
+               var rootComps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                rootComps.path = ""
+                if let rootURL = rootComps.url {
+                    var jsonReq = URLRequest(url: rootURL)
+                    jsonReq.httpMethod = "POST"
+                    jsonReq.timeoutInterval = 8
+                    jsonReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                    let payload: [String: Any] = [
+                        "topic": topicSegment,
+                        "title": title,
+                        "message": body,
+                        "priority": isWaiting ? 4 : 3,
+                        "tags": isWaiting ? ["warning", "robot"] : ["white_check_mark", "robot"],
+                        "click": deepLinkURL,
+                        "actions": [
+                            [
+                                "action": "view",
+                                "label": "Open Chat",
+                                "url": deepLinkURL,
+                                "clear": true
+                            ]
+                        ]
+                    ]
+                    jsonReq.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                    req = jsonReq
+                }
+            }
+            if req.httpBody == nil {
+                req.httpBody = body.data(using: .utf8)
+                req.setValue(title, forHTTPHeaderField: "Title")
+                req.setValue(isWaiting ? "high" : "default", forHTTPHeaderField: "Priority")
+                req.setValue(isWaiting ? "warning,robot" : "white_check_mark,robot", forHTTPHeaderField: "Tags")
+                req.setValue(deepLinkURL, forHTTPHeaderField: "Click")
+            }
+        } else {
+            guard let url = URL(string: "https://ntfy.sh") else { return }
+            req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 8
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = [
+                "topic": rawTopic,
+                "title": title,
+                "message": body,
+                "priority": isWaiting ? 4 : 3,
+                "tags": isWaiting ? ["warning", "robot"] : ["white_check_mark", "robot"],
+                "click": deepLinkURL,
+                "actions": [
+                    [
+                        "action": "view",
+                        "label": "Open Chat",
+                        "url": deepLinkURL,
+                        "clear": true
+                    ]
+                ]
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        }
 
         Task.detached(priority: .utility) {
             _ = try? await URLSession.shared.data(for: req)
@@ -870,6 +1004,9 @@ final class AntigravityMonitor: ObservableObject {
         }.value
 
         if result.ok {
+            if chatDoneStates[conversationId] == true {
+                _ = setChatDone(conversationId: conversationId, done: false)
+            }
             let shouldQueue = (forceSend == nil)
                 ? !Self.isDesktopDefaultImmediateSend()
                 : (forceSend == false)
@@ -2269,6 +2406,96 @@ final class AntigravityMonitor: ObservableObject {
         return unlisted + listed
     }
 
+    /// Looks up a single conversation by `conversationId` across live active chats and SQLite summaries
+    /// so deep-linked push notifications can immediately resolve full metadata even outside top-20 recent chats.
+    func fetchChatById(_ conversationId: String) -> (chat: ChatActivity, isIdle: Bool)? {
+        let cleanId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return nil }
+        let deletedIds = activeDeletedIds()
+        guard !deletedIds.contains(cleanId) else { return nil }
+        let pinnedSet = effectivePinnedIds()
+
+        if var active = items.first(where: { $0.id == cleanId }) {
+            if pinnedSet.contains(cleanId) {
+                active.isPinned = true
+            }
+            return (active, false)
+        }
+
+        var bestIdle: ChatActivity?
+        for dataDir in candidateDataDirs {
+            let dbPath = "\(dataDir)/conversation_summaries.db"
+            guard FileManager.default.fileExists(atPath: dbPath) else { continue }
+
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let db else {
+                if let db { sqlite3_close(db) }
+                continue
+            }
+            defer { sqlite3_close(db) }
+            sqlite3_busy_timeout(db, 600)
+
+            let sql = """
+            SELECT conversation_id, title, preview, step_count, workspace_uris, project_id,
+                   last_user_input_time, last_modified_time
+            FROM conversation_summaries
+            WHERE conversation_id = ?
+            LIMIT 1;
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { continue }
+            defer { sqlite3_finalize(stmt) }
+
+            sqlite3_bind_text(stmt, 1, cleanId, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+            guard sqlite3_step(stmt) == SQLITE_ROW else { continue }
+
+            let id = columnString(stmt, 0)
+            guard !id.isEmpty else { continue }
+            let title = columnString(stmt, 1)
+            let preview = columnString(stmt, 2)
+            let stepCount = Int(sqlite3_column_int(stmt, 3))
+            let workspaceUris = columnString(stmt, 4)
+            let projectId = columnString(stmt, 5)
+            let inputTimeStr = columnString(stmt, 6)
+            let modTimeStr = columnString(stmt, 7)
+            let modDate = parseSQLiteDate(modTimeStr) ?? Date()
+
+            let (projectName, workspacePath) = parseWorkspaceInfo(workspaceUris, projectId: projectId)
+            let resolvedTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? title
+                : (!preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preview : "Chat")
+
+            let activity = ChatActivity(
+                id: id,
+                title: resolvedTitle,
+                projectName: projectName,
+                projectId: projectId,
+                workspacePath: workspacePath,
+                stepCount: stepCount,
+                activeSubagents: 0,
+                currentAction: "Idle",
+                actionIcon: "bubble.left",
+                phase: .completed(finishedAt: modDate),
+                startedAt: parseSQLiteDate(inputTimeStr) ?? modDate,
+                lastModifiedAt: modDate,
+                appDataDir: dataDir,
+                isPinned: pinnedSet.contains(id)
+            )
+            if let prev = bestIdle {
+                if activity.lastModifiedAt > prev.lastModifiedAt {
+                    bestIdle = activity
+                }
+            } else {
+                bestIdle = activity
+            }
+        }
+
+        if let bestIdle {
+            return (bestIdle, true)
+        }
+        return nil
+    }
+
     /// Fetches full `ChatActivity` entries for ALL pinned conversations (even older ones outside top 20 recent),
     /// ordered identically to Antigravity Desktop's Pinned section.
     func fetchPinnedChats() -> [(chat: ChatActivity, isIdle: Bool)] {
@@ -2643,6 +2870,132 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
         return sorted
+    }
+
+    /// Returns all top-level non-archived idle chats created or active today (in local calendar time),
+    /// ensuring the mobile `Today` tab shows 100% of today's conversations even when >20 chats occurred today.
+    func fetchTodayIdleChats(maxLimit: Int = 200) -> [ChatActivity] {
+        let cal = Calendar.current
+        let startOfToday = cal.startOfDay(for: Date())
+        let cutoff = startOfToday.addingTimeInterval(-7200) // 2h safety margin before strict `isDateInToday` filter
+        let existingIds = Set(items.map(\.id))
+        let deletedIds = activeDeletedIds()
+        let restoredTimestamps = effectiveRestoredTimestamps()
+        var byId: [String: ChatActivity] = [:]
+        var hadReadFailure = false
+
+        for dataDir in candidateDataDirs {
+            let dbPath = "\(dataDir)/conversation_summaries.db"
+            guard FileManager.default.fileExists(atPath: dbPath) else { continue }
+
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let db else {
+                if let db { sqlite3_close(db) }
+                hadReadFailure = true
+                continue
+            }
+            defer { sqlite3_close(db) }
+            sqlite3_busy_timeout(db, 2000)
+
+            let archivedIds = archivedConversationIds(in: db)
+
+            let sql = """
+            SELECT conversation_id, title, preview, step_count, workspace_uris, project_id,
+                   status, parent_conversation_id, nesting_depth, not_fully_idle,
+                   last_user_input_time, last_modified_time
+            FROM conversation_summaries
+            WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '')
+              AND nesting_depth = 0
+              AND status = 'CASCADE_RUN_STATUS_IDLE'
+            ORDER BY last_modified_time DESC;
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                hadReadFailure = true
+                continue
+            }
+            defer { sqlite3_finalize(stmt) }
+
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else {
+                    hadReadFailure = true
+                    break
+                }
+                let id = columnString(stmt, 0)
+                let modTimeStr = columnString(stmt, 11)
+                let modDate = parseSQLiteDate(modTimeStr) ?? .distantPast
+                let inputTimeStr = columnString(stmt, 10)
+                let startDate = parseSQLiteDate(inputTimeStr) ?? modDate
+
+                // Because rows are sorted DESC by `last_modified_time`, once `modDate < cutoff` and no restored override exists, we can stop early
+                if modDate < cutoff && restoredTimestamps.isEmpty {
+                    break
+                }
+                if id.isEmpty || existingIds.contains(id) || archivedIds.contains(id) || deletedIds.contains(id) {
+                    continue
+                }
+                let effDate = effectiveRecencyDate(for: id, lastModifiedAt: modDate, restoredTimestamps: restoredTimestamps)
+                guard cal.isDateInToday(effDate) || cal.isDateInToday(startDate) else {
+                    continue
+                }
+
+                let title = columnString(stmt, 1)
+                let preview = columnString(stmt, 2)
+                let stepCount = Int(sqlite3_column_int(stmt, 3))
+                let workspaceUris = columnString(stmt, 4)
+                let projectId = columnString(stmt, 5)
+                let (projectName, workspacePath) = parseWorkspaceInfo(workspaceUris, projectId: projectId)
+                let resolvedTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? title
+                    : (!preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preview : "Chat")
+
+                let activity = ChatActivity(
+                    id: id,
+                    title: resolvedTitle,
+                    projectName: projectName,
+                    projectId: projectId,
+                    workspacePath: workspacePath,
+                    stepCount: stepCount,
+                    activeSubagents: 0,
+                    currentAction: "Idle",
+                    actionIcon: "bubble.left",
+                    phase: .completed(finishedAt: modDate),
+                    startedAt: startDate,
+                    lastModifiedAt: modDate,
+                    appDataDir: dataDir,
+                    colorTag: chatColorTags[id],
+                    isDone: isChatDone(for: id)
+                )
+                if let existing = byId[id] {
+                    if activity.lastModifiedAt > existing.lastModifiedAt {
+                        byId[id] = activity
+                    }
+                } else {
+                    byId[id] = activity
+                }
+                if byId.count >= maxLimit {
+                    break
+                }
+            }
+        }
+
+        if hadReadFailure, byId.isEmpty {
+            return cachedRecentIdleChats.filter {
+                !existingIds.contains($0.id)
+                    && !deletedIds.contains($0.id)
+                    && (cal.isDateInToday($0.lastModifiedAt) || ($0.startedAt.map(cal.isDateInToday) ?? false))
+            }
+        }
+
+        return Array(
+            byId.values.sorted { lhs, rhs in
+                let lDate = effectiveRecencyDate(for: lhs.id, lastModifiedAt: lhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
+                let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
+                return lDate > rDate
+            }.prefix(maxLimit)
+        )
     }
 
     /// Returns total count of top-level idle chats in SQLite (excluding ones currently in `items`).
@@ -3538,7 +3891,7 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         // If we seeked into the middle of the file, drop bytes up to and including the first '\n'
-        // BEFORE UTF-8 decoding so we never fail on a split multi-byte UTF-8 sequence.
+        // BEFORE UTF-8 decoding so we never fail on a split multi-byte UTF-8 character (e.g. Cyrillic).
         let alignedData: Data
         if startOffset > 0, let firstNewline = rawTailData.firstIndex(of: 0x0A) {
             let nextIdx = rawTailData.index(after: firstNewline)
@@ -3992,7 +4345,7 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        // 2. Referenced .md artifacts (e.g. [architecture_review.md](file:///.../brain/<id>/...md))
+        // 2. Referenced .md artifacts (e.g. [amazfit_gtr4_photo_candidates.md](file:///.../brain/<id>/...md))
         //    and direct file:// image links inside assistant replies so mobile clients immediately see
         //    the candidate/carousel photos right in the chat stream as well as inside the Artifacts sheet.
         if !rawContent.isEmpty, rawContent.contains("](") {
@@ -7210,6 +7563,14 @@ final class AntigravityMonitor: ObservableObject {
             localPinOverrides.removeValue(forKey: conversationId)
             let removedColor = chatColorTags.removeValue(forKey: conversationId) != nil
             let removedColorTs = chatColorUpdatedAtMs.removeValue(forKey: conversationId) != nil
+            let removedDone = chatDoneStates.removeValue(forKey: conversationId) != nil
+            let removedDoneTs = chatDoneUpdatedAtMs.removeValue(forKey: conversationId) != nil
+            if removedDone {
+                UserDefaults.standard.set(chatDoneStates, forKey: Self.chatDoneStatesDefaultsKey)
+            }
+            if removedDoneTs {
+                UserDefaults.standard.set(chatDoneUpdatedAtMs, forKey: Self.chatDoneUpdatedAtMsDefaultsKey)
+            }
             if removedColorTs {
                 UserDefaults.standard.set(chatColorUpdatedAtMs, forKey: Self.chatColorUpdatedAtMsDefaultsKey)
             }
@@ -7966,6 +8327,7 @@ final class AntigravityMonitor: ObservableObject {
         let combined = (visibleWaiting + visibleCompleted + visibleRunning).map { item -> ChatActivity in
             var copy = item
             copy.colorTag = chatColorTags[item.id]
+            copy.isDone = isChatDone(for: item.id)
             return copy
         }
         let newActiveCount = visibleWaiting.count + visibleRunning.count

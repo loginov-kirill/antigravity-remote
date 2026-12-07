@@ -1,11 +1,44 @@
 import SwiftUI
+import UIKit
+import UserNotifications
 import AppIntents
+
+final class AntigravityRemoteAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        iOSBridgeClient.shared.installNotificationCenterDelegate()
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        iOSBridgeClient.shared.installNotificationCenterDelegate()
+        if let url = launchOptions?[.url] as? URL {
+            _ = iOSBridgeClient.shared.handlePairingURL(url)
+        }
+        return true
+    }
+
+    func application(
+        _ app: UIApplication,
+        open url: URL,
+        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+    ) -> Bool {
+        iOSBridgeClient.shared.handlePairingURL(url)
+    }
+}
 
 @main
 struct AntigravityRemoteApp: App {
+    @UIApplicationDelegateAdaptor(AntigravityRemoteAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        iOSBridgeClient.shared.installNotificationCenterDelegate()
         iOSBridgeClient.shared.registerBackgroundTasks()
         if #available(iOS 17.0, *) {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {

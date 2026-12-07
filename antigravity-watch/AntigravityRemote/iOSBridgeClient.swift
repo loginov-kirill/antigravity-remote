@@ -123,27 +123,69 @@ struct OutboxMessage: Codable, Identifiable, Equatable {
 
 struct SavedChatDraft: Codable, Equatable {
     let chatId: String
+    var projectId: String?
     var text: String
+    var slashCommandName: String?
     var attachments: [PersistedAttachmentRef]
+    var selectedListItems: [AGYSelectableListItem]
+    var selectingMessageIds: [String]
+    var selectedOptionsByQuestion: [Int: [Int]]
+    var writeInByQuestion: [Int: String]
     var updatedAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case chatId, text, attachments, updatedAt
+        case chatId, projectId, text, slashCommandName, attachments
+        case selectedListItems, selectingMessageIds
+        case selectedOptionsByQuestion, writeInByQuestion
+        case updatedAt
     }
 
-    init(chatId: String, text: String, attachments: [PersistedAttachmentRef], updatedAt: Date) {
+    init(
+        chatId: String,
+        projectId: String? = nil,
+        text: String,
+        slashCommandName: String? = nil,
+        attachments: [PersistedAttachmentRef] = [],
+        selectedListItems: [AGYSelectableListItem] = [],
+        selectingMessageIds: [String] = [],
+        selectedOptionsByQuestion: [Int: [Int]] = [:],
+        writeInByQuestion: [Int: String] = [:],
+        updatedAt: Date = Date()
+    ) {
         self.chatId = chatId
+        self.projectId = projectId
         self.text = text
+        self.slashCommandName = slashCommandName
         self.attachments = attachments
+        self.selectedListItems = selectedListItems
+        self.selectingMessageIds = selectingMessageIds
+        self.selectedOptionsByQuestion = selectedOptionsByQuestion
+        self.writeInByQuestion = writeInByQuestion
         self.updatedAt = updatedAt
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.chatId = try c.decode(String.self, forKey: .chatId)
+        self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
         self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.slashCommandName = try c.decodeIfPresent(String.self, forKey: .slashCommandName)
         self.attachments = try c.decodeIfPresent([PersistedAttachmentRef].self, forKey: .attachments) ?? []
+        self.selectedListItems = try c.decodeIfPresent([AGYSelectableListItem].self, forKey: .selectedListItems) ?? []
+        self.selectingMessageIds = try c.decodeIfPresent([String].self, forKey: .selectingMessageIds) ?? []
+        self.selectedOptionsByQuestion = (try? c.decodeIfPresent([Int: [Int]].self, forKey: .selectedOptionsByQuestion)) ?? [:]
+        self.writeInByQuestion = (try? c.decodeIfPresent([Int: String].self, forKey: .writeInByQuestion)) ?? [:]
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    var hasAnySavedContent: Bool {
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if let cmd = slashCommandName, !cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if !attachments.isEmpty { return true }
+        if !selectedListItems.isEmpty { return true }
+        if selectedOptionsByQuestion.values.contains(where: { !$0.isEmpty }) { return true }
+        if writeInByQuestion.values.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return true }
+        return false
     }
 }
 
@@ -269,6 +311,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
     @Published var activeChats: [WatchChatItem] = []
     @Published var recentChats: [WatchChatItem] = []
+    @Published var todayChats: [WatchChatItem] = []
     @Published var pinnedChats: [WatchChatItem] = []
     @Published var recentChatsTotal = 0
     @Published var hasMoreRecentChats = false
@@ -305,6 +348,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         didSet { UserDefaults.standard.set(notifyOnWaiting, forKey: Self.notifyWaitingKey) }
     }
     @Published var pendingDeepLinkChatId: String?
+    @Published var deepLinkNavigationRevision: Int = 0
+    @Published private(set) var deepLinkedChatsById: [String: WatchChatItem] = [:]
     @Published var pendingSharedPrompt: String?
     @Published var pendingNewChatProjectId: String = "outside-of-project"
     @Published var pendingOpenNewChat: Bool = false
@@ -372,6 +417,13 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var serverChatColors: [String: String] = [:]
     private var hasReceivedServerChatColors = false
     private var hasSyncedColorTagsThisSession = false
+    private var locallyDoneOverrides: [String: (done: Bool, at: Date)] = [:]
+    private var pendingDoneSyncByChatId: [String: Bool] = [:]
+    private var inFlightDoneSyncChatIds: Set<String> = []
+    private var persistedDoneBackup: [String: Bool] = [:]
+    private var serverChatDone: [String: Bool] = [:]
+    private var hasReceivedServerChatDone = false
+    private var hasSyncedDoneThisSession = false
     private var hasCompletedFirstPoll = false
     private var recentChatsNextOffset: Int = 0
     private var recentChatsReachedEnd: Bool = false
@@ -384,6 +436,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var bgGracePollTask: Task<Void, Never>?
     private var deferredBecomeActiveWorkItem: DispatchWorkItem?
+    private var didInstallNotificationDelegate = false
 
     // Performance caches (O(1) lookups, ETag tracking, RAM stream cache, debounced disk writes)
     private var chatByIdCache: [String: WatchChatItem] = [:]
@@ -446,7 +499,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     private func rebuildChatLookupCache() {
         var map: [String: WatchChatItem] = [:]
-        map.reserveCapacity(activeChats.count + recentChats.count + searchedRecentChats.count + pinnedChats.count + archivedChats.count + 32)
+        map.reserveCapacity(deepLinkedChatsById.count + activeChats.count + recentChats.count + searchedRecentChats.count + pinnedChats.count + archivedChats.count + 32)
+        for (cid, item) in deepLinkedChatsById {
+            map[cid] = item
+        }
         for item in archivedChats {
             map[item.id] = item
         }
@@ -459,6 +515,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         }
         for item in pinnedChats {
+            map[item.id] = item
+        }
+        for item in todayChats {
             map[item.id] = item
         }
         for item in recentChats {
@@ -479,16 +538,88 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     func chat(byId id: String) -> WatchChatItem? {
-        guard let item = chatByIdCache[id] else { return nil }
+        guard var item = chatByIdCache[id] else { return nil }
         let targetColor = effectiveColorTag(
             for: id,
             fallback: item.colorTag,
             serverColors: hasReceivedServerChatColors ? serverChatColors : nil
         )
         if item.resolvedColorTag?.rawValue != targetColor {
-            return item.withColorTag(targetColor)
+            item = item.withColorTag(targetColor)
+        }
+        let targetDone = effectiveIsDone(
+            for: id,
+            fallback: item.isDone,
+            serverDone: hasReceivedServerChatDone ? serverChatDone : nil
+        )
+        if item.done != targetDone {
+            item = item.withDone(targetDone)
         }
         return item
+    }
+
+    func isChatDone(_ chatId: String) -> Bool {
+        let fallback = chatByIdCache[chatId]?.isDone
+        return effectiveIsDone(
+            for: chatId,
+            fallback: fallback,
+            serverDone: hasReceivedServerChatDone ? serverChatDone : nil
+        )
+    }
+
+    private func effectiveIsDone(
+        for chatId: String,
+        fallback: Bool?,
+        serverDone: [String: Bool]?
+    ) -> Bool {
+        if let queuedDone = pendingDoneSyncByChatId[chatId] {
+            return queuedDone
+        }
+        if let dov = locallyDoneOverrides[chatId] {
+            return dov.done
+        }
+        if let serverDone {
+            return serverDone[chatId] == true
+        }
+        if !hasReceivedServerChatDone && persistedDoneBackup[chatId] == true {
+            return true
+        }
+        return fallback == true
+    }
+
+    private static func cleanDoneMap(_ rawMap: [String: Bool]?) -> [String: Bool]? {
+        guard let rawMap else { return nil }
+        var cleaned: [String: Bool] = [:]
+        for (cid, flag) in rawMap where !cid.isEmpty && flag {
+            cleaned[cid] = true
+        }
+        return cleaned
+    }
+
+    private func updateServerDoneState(from cleanedServer: [String: Bool]?) {
+        guard let cleanedServer else { return }
+        let isInitialEmptyLoss = cleanedServer.isEmpty
+            && !self.hasReceivedServerChatDone
+            && !self.hasSyncedDoneThisSession
+            && !self.persistedDoneBackup.isEmpty
+        if isInitialEmptyLoss {
+            return
+        }
+        self.hasReceivedServerChatDone = true
+        self.serverChatDone = cleanedServer
+
+        var mergedBackup = cleanedServer
+        for (cid, pendingVal) in self.pendingDoneSyncByChatId {
+            if pendingVal {
+                mergedBackup[cid] = true
+            } else {
+                mergedBackup.removeValue(forKey: cid)
+            }
+        }
+        if self.persistedDoneBackup != mergedBackup {
+            self.persistedDoneBackup = mergedBackup
+            self.scheduleSyncStatePersist()
+        }
     }
 
     private func effectiveColorTag(
@@ -627,13 +758,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         super.init()
+        installNotificationCenterDelegate()
         syncCredentialsToSharedStore()
         restoreBootSnapshotSync()
         startNetworkPathMonitor()
         restoreExtendedAndMigrateCacheAsync()
         restoreOutboxAndDraftsAsync()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.configureNotifications()
+            self?.requestNotificationPermission()
             self?.activateWatchConnectivity()
         }
     }
@@ -735,15 +867,82 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
     }
 
+    func isActivelyViewingChat(_ chatId: String) -> Bool {
+        guard !chatId.isEmpty else { return false }
+        return UIApplication.shared.applicationState == .active && currentlyViewedChatId == chatId
+    }
+
+    func fallbackChatStub(for chatId: String) -> WatchChatItem {
+        if let existing = chat(byId: chatId) {
+            return existing
+        }
+        return WatchChatItem(
+            id: chatId,
+            title: "Chat",
+            projectName: "Antigravity",
+            projectId: "",
+            stepCount: 0,
+            activeSubagents: 0,
+            currentAction: "",
+            actionIcon: "bubble.left",
+            phase: "idle",
+            startedAt: "",
+            lastModifiedAt: "",
+            pendingQuestionText: nil
+        )
+    }
+
+    func routeToChat(chatId: String, hint: WatchChatItem? = nil) {
+        let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+
+        if let hint {
+            deepLinkedChatsById[cleanId] = hint
+            rebuildChatLookupCache()
+        }
+
+        showInstantNewChat = false
+        activeDevPreviewSession = nil
+        activeDevPreviewURL = nil
+        pendingOpenNewChat = false
+        pendingGoHome = false
+        pendingOpenLivePreviews = false
+        pendingSharedPrompt = nil
+        pendingDeepLinkChatId = cleanId
+        deepLinkNavigationRevision &+= 1
+    }
+
     @discardableResult
     func handlePairingURL(_ url: URL) -> Bool {
         if url.scheme?.lowercased() == "antigravity-remote" {
             let host = url.host?.lowercased() ?? ""
             if host == "chat" {
-                let chatId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let queryId = comps?.queryItems?.first(where: { $0.name == "id" || $0.name == "chatId" })?.value ?? ""
+                let chatId = (!pathId.isEmpty ? pathId : queryId).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !chatId.isEmpty {
-                    self.showInstantNewChat = false
-                    self.pendingDeepLinkChatId = chatId
+                    let qTitle = comps?.queryItems?.first(where: { $0.name == "title" })?.value ?? ""
+                    let qProj = comps?.queryItems?.first(where: { $0.name == "project" || $0.name == "projectName" })?.value ?? ""
+                    let qProjId = comps?.queryItems?.first(where: { $0.name == "projectId" })?.value ?? ""
+                    let qPhase = comps?.queryItems?.first(where: { $0.name == "phase" })?.value ?? "idle"
+                    let hint: WatchChatItem? = (!qTitle.isEmpty || !qProj.isEmpty || !qProjId.isEmpty)
+                        ? WatchChatItem(
+                            id: chatId,
+                            title: qTitle.isEmpty ? "Chat" : qTitle,
+                            projectName: qProj.isEmpty ? "Antigravity" : qProj,
+                            projectId: qProjId,
+                            stepCount: 0,
+                            activeSubagents: 0,
+                            currentAction: "",
+                            actionIcon: "bubble.left",
+                            phase: qPhase,
+                            startedAt: "",
+                            lastModifiedAt: "",
+                            pendingQuestionText: nil
+                        )
+                        : nil
+                    self.routeToChat(chatId: chatId, hint: hint)
                     return true
                 }
             } else if host == "share" {
@@ -1573,7 +1772,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             lastModifiedAt: chat.lastModifiedAt,
             pendingQuestionText: nil,
             isPinned: chat.isPinned,
-            colorTag: chat.colorTag
+            colorTag: chat.colorTag,
+            isDone: chat.isDone
         )
     }
 
@@ -1729,6 +1929,133 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         }
         flushPendingColorSyncs()
+        flushPendingDoneSyncs()
+    }
+
+    private func flushPendingDoneSyncs() {
+        guard isConnected, !pendingDoneSyncByChatId.isEmpty else { return }
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else { return }
+
+        for (chatId, doneFlag) in pendingDoneSyncByChatId where !inFlightDoneSyncChatIds.contains(chatId) {
+            inFlightDoneSyncChatIds.insert(chatId)
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let requests: [URLRequest] = candidates.compactMap { base in
+                guard let url = URL(string: "\(base)/api/chat/\(chatId)/done") else { return nil }
+                var req = makeRequest(url: url, method: "POST", timeout: 6.0)
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: [
+                    "done": doneFlag,
+                    "ts": nowMs
+                ])
+                return req
+            }
+            let activeSession = session
+            Task.detached(priority: .utility) { [weak self] in
+                var delivered = false
+                for req in requests {
+                    if let (data, resp) = try? await activeSession.data(for: req),
+                       let http = resp as? HTTPURLResponse,
+                       http.statusCode == 200,
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       (obj["ok"] as? Bool) == true {
+                        delivered = true
+                        break
+                    }
+                }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.inFlightDoneSyncChatIds.remove(chatId)
+                    if delivered, self.pendingDoneSyncByChatId[chatId] == doneFlag {
+                        self.pendingDoneSyncByChatId.removeValue(forKey: chatId)
+                        self.scheduleSyncStatePersist()
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncDoneStatesBackupWithMac() async {
+        let candidates = readSyncCandidateBaseURLs()
+        guard !candidates.isEmpty else { return }
+        var fetchedServerDone: [String: Bool]?
+        for base in candidates {
+            guard let url = URL(string: "\(base)/api/chat-done") else { continue }
+            if let (data, resp) = try? await session.data(for: makeRequest(url: url, timeout: 8.0)),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (obj["ok"] as? Bool) == true,
+               let serverDone = obj["done"] as? [String: Bool] {
+                fetchedServerDone = serverDone
+                break
+            }
+        }
+        guard let serverDone = fetchedServerDone else { return }
+        let cleaned = Self.cleanDoneMap(serverDone) ?? [:]
+
+        if cleaned.isEmpty && !self.hasReceivedServerChatDone && !self.persistedDoneBackup.isEmpty {
+            for (cid, flag) in self.persistedDoneBackup where self.pendingDoneSyncByChatId[cid] == nil {
+                self.pendingDoneSyncByChatId[cid] = flag
+            }
+            self.flushPendingDoneSyncs()
+            return
+        }
+
+        self.hasReceivedServerChatDone = true
+        self.serverChatDone = cleaned
+
+        var merged = cleaned
+        for (cid, flag) in self.pendingDoneSyncByChatId {
+            if flag { merged[cid] = true } else { merged.removeValue(forKey: cid) }
+        }
+        if self.persistedDoneBackup != merged {
+            self.persistedDoneBackup = merged
+            self.scheduleSyncStatePersist()
+        }
+        self.applyDoneStateAcrossPublishedLists()
+    }
+
+    private func applyDoneStateAcrossPublishedLists() {
+        let effectiveMap: [String: Bool]? = hasReceivedServerChatDone ? serverChatDone : nil
+        var anyUpdated = false
+        let nextActive = activeChats.map { item -> WatchChatItem in
+            let target = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveMap)
+            return item.done != target ? item.withDone(target) : item
+        }
+        if nextActive != activeChats { activeChats = nextActive; anyUpdated = true }
+
+        let nextRecent = recentChats.map { item -> WatchChatItem in
+            let target = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveMap)
+            return item.done != target ? item.withDone(target) : item
+        }
+        if nextRecent != recentChats { recentChats = nextRecent; anyUpdated = true }
+
+        let nextToday = todayChats.map { item -> WatchChatItem in
+            let target = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveMap)
+            return item.done != target ? item.withDone(target) : item
+        }
+        if nextToday != todayChats { todayChats = nextToday; anyUpdated = true }
+
+        let nextPinned = pinnedChats.map { item -> WatchChatItem in
+            let target = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveMap)
+            return item.done != target ? item.withDone(target) : item
+        }
+        if nextPinned != pinnedChats { pinnedChats = nextPinned; anyUpdated = true }
+
+        let nextProjects = projects.map { group -> WatchProjectGroup in
+            let nextChats = group.chats.map { item -> WatchChatItem in
+                let target = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveMap)
+                return item.done != target ? item.withDone(target) : item
+            }
+            guard nextChats != group.chats else { return group }
+            return group.replacingChats(nextChats, activeCount: group.activeCount, totalCount: group.totalCount)
+        }
+        if nextProjects != projects { projects = nextProjects; anyUpdated = true }
+
+        if anyUpdated {
+            rebuildChatLookupCache()
+            persistStatusToDiskCache()
+        }
     }
 
     private func flushPendingColorSyncs() {
@@ -1833,6 +2160,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
         }
         if nextRecent != self.recentChats { self.recentChats = nextRecent; anyListUpdated = true }
+        let nextToday = self.todayChats.map { item -> WatchChatItem in
+            let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
+            return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
+        }
+        if nextToday != self.todayChats { self.todayChats = nextToday; anyListUpdated = true }
         let nextPinned = self.pinnedChats.map { item -> WatchChatItem in
             let target = self.effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
             return item.resolvedColorTag?.rawValue != target ? item.withColorTag(target) : item
@@ -2018,6 +2350,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private func sanitizeStatusPayload(_ decoded: WatchStatusResponse) -> (
         activeChats: [WatchChatItem],
         recentChats: [WatchChatItem],
+        todayChats: [WatchChatItem],
         pinnedChats: [WatchChatItem],
         projects: [WatchProjectGroup]?
     ) {
@@ -2089,6 +2422,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         locallyColoredOverrides = locallyColoredOverrides.filter { _, entry in
             now.timeIntervalSince(entry.at) < pinnedGraceSeconds
         }
+        locallyDoneOverrides = locallyDoneOverrides.filter { _, entry in
+            now.timeIntervalSince(entry.at) < pinnedGraceSeconds
+        }
 
         // If the user is actively viewing a chat that just transitioned to "completed",
         // auto-mark it seen so it never flashes green when navigating back.
@@ -2113,7 +2449,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let effectiveServerColors: [String: String]? = serverColorMap
             ?? (hasReceivedServerChatColors ? serverChatColors : nil)
 
+        let serverDoneMap = Self.cleanDoneMap(decoded.chatDone)
+        updateServerDoneState(from: serverDoneMap)
+        let effectiveServerDone: [String: Bool]? = serverDoneMap
+            ?? (hasReceivedServerChatDone ? serverChatDone : nil)
+        let doneOverrides = locallyDoneOverrides
+        let queuedDone = pendingDoneSyncByChatId
+
         let serverPinned = decoded.pinnedChats ?? []
+        let serverToday = decoded.todayChats ?? []
 
         func applyOverrides(to item: WatchChatItem) -> WatchChatItem {
             var next = (item.isCompleted && suppressedCompletedIds.contains(item.id))
@@ -2137,6 +2481,16 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     next = next.withColorTag(targetTag)
                 }
             }
+            if let qDone = queuedDone[next.id] {
+                if next.done != qDone { next = next.withDone(qDone) }
+            } else if let dov = doneOverrides[next.id] {
+                if next.done != dov.done { next = next.withDone(dov.done) }
+            } else if let effectiveServerDone {
+                let targetDone = (effectiveServerDone[next.id] == true)
+                if next.done != targetDone { next = next.withDone(targetDone) }
+            } else if !hasReceivedServerChatDone && persistedDoneBackup[next.id] == true {
+                if !next.done { next = next.withDone(true) }
+            }
             return next
         }
 
@@ -2157,8 +2511,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             )
         }
 
-        guard !suppressedCompletedIds.isEmpty || !archivedIds.isEmpty || !restoredOverrides.isEmpty || !pinOverrides.isEmpty || !colorOverrides.isEmpty || !queuedColors.isEmpty || effectiveServerColors != nil else {
-            return (decoded.chats, decoded.recentChats, serverPinned, normalizedProjects)
+        let normalizedToday = serverToday
+            .filter { !archivedIds.contains($0.id) }
+            .map { applyOverrides(to: $0) }
+
+        guard !suppressedCompletedIds.isEmpty || !archivedIds.isEmpty || !restoredOverrides.isEmpty || !pinOverrides.isEmpty || !colorOverrides.isEmpty || !queuedColors.isEmpty || effectiveServerColors != nil || !doneOverrides.isEmpty || !queuedDone.isEmpty || effectiveServerDone != nil || !persistedDoneBackup.isEmpty else {
+            return (decoded.chats, decoded.recentChats, normalizedToday, serverPinned, normalizedProjects)
         }
 
         var demotedFromActive: [WatchChatItem] = []
@@ -2225,7 +2583,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         }
 
-        return (filteredActive, mergedRecent, nextPinned, normalizedProjects)
+        var mergedToday = normalizedToday
+        if !demotedFromActive.isEmpty {
+            let existingTodayIds = Set(mergedToday.map(\.id))
+            for demoted in demotedFromActive where !existingTodayIds.contains(demoted.id) {
+                mergedToday = Self.insertChronologically(demoted, into: mergedToday)
+            }
+        }
+
+        return (filteredActive, mergedRecent, mergedToday, nextPinned, normalizedProjects)
     }
 
     private func handlePhaseTransitions(sanitizedActive: [WatchChatItem], sanitizedRecent: [WatchChatItem]) {
@@ -2241,7 +2607,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                             postAgentNotification(chat: chat, isWaiting: true)
                         }
                     } else if chat.phase == "completed" && (prev == "running" || prev == "waitingForUser") {
-                        let isSuppressed = (chat.id == currentlyViewedChatId) || (locallyStoppedChatIds[chat.id] != nil)
+                        let isSuppressed = isActivelyViewingChat(chat.id) || (locallyStoppedChatIds[chat.id] != nil)
                         if !isSuppressed {
                             generator.notificationOccurred(.success)
                             if notifyOnComplete {
@@ -2253,7 +2619,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
             // Also catch chats that transitioned from running/waiting directly to recentChats (idle)
             for (prevId, prevPhase) in previousPhases where (prevPhase == "running" || prevPhase == "waitingForUser") && !activeIds.contains(prevId) {
-                if prevId == currentlyViewedChatId || locallyStoppedChatIds[prevId] != nil {
+                if isActivelyViewingChat(prevId) || locallyStoppedChatIds[prevId] != nil {
                     continue
                 }
                 if let doneChat = sanitizedRecent.first(where: { $0.id == prevId }) {
@@ -2304,6 +2670,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let freshIds = Set(freshRecent.map(\.id))
         let archivedIds = Set(locallyArchivedAt.keys)
         let effectiveMap: [String: String]? = hasReceivedServerChatColors ? serverChatColors : nil
+        let effectiveDoneMap: [String: Bool]? = hasReceivedServerChatDone ? serverChatDone : nil
         let preservedTail = self.recentChats
             .filter { !freshIds.contains($0.id) && !activeIds.contains($0.id) && !archivedIds.contains($0.id) }
             .map { rawItem -> WatchChatItem in
@@ -2314,6 +2681,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 let targetColor = effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveMap)
                 if item.resolvedColorTag?.rawValue != targetColor {
                     item = item.withColorTag(targetColor)
+                }
+                let targetDone = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveDoneMap)
+                if item.done != targetDone {
+                    item = item.withDone(targetDone)
                 }
                 return item
             }
@@ -2328,6 +2699,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let targetColor = effectiveColorTag(for: item.id, fallback: item.colorTag, serverColors: effectiveColorMap)
         if item.resolvedColorTag?.rawValue != targetColor {
             item = item.withColorTag(targetColor)
+        }
+        let effectiveDoneMap: [String: Bool]? = hasReceivedServerChatDone ? serverChatDone : nil
+        let targetDone = effectiveIsDone(for: item.id, fallback: item.isDone, serverDone: effectiveDoneMap)
+        if item.done != targetDone {
+            item = item.withDone(targetDone)
         }
         return item
     }
@@ -2371,6 +2747,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if self.hostName != decoded.hostName { self.hostName = decoded.hostName; changed = true }
         if self.activeChats != sanitized.activeChats { self.activeChats = sanitized.activeChats; changed = true }
         if self.recentChats != nextRecent { self.recentChats = nextRecent; changed = true }
+        if decoded.todayChats != nil && self.todayChats != sanitized.todayChats {
+            self.todayChats = sanitized.todayChats
+            changed = true
+        }
         if decoded.pinnedChats != nil && self.pinnedChats != sanitized.pinnedChats {
             self.pinnedChats = sanitized.pinnedChats
             changed = true
@@ -2734,6 +3114,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         var snapshotChanged = false
         if self.activeChats != sanitized.activeChats { self.activeChats = sanitized.activeChats; snapshotChanged = true }
         if self.recentChats != nextRecent { self.recentChats = nextRecent; snapshotChanged = true }
+        if decoded.todayChats != nil && self.todayChats != sanitized.todayChats {
+            self.todayChats = sanitized.todayChats
+            snapshotChanged = true
+        }
         if decoded.pinnedChats != nil && self.pinnedChats != sanitized.pinnedChats {
             self.pinnedChats = sanitized.pinnedChats
             snapshotChanged = true
@@ -2774,6 +3158,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !self.hasSyncedColorTagsThisSession {
             self.hasSyncedColorTagsThisSession = true
             Task { await self.syncColorTagsBackupWithMac() }
+        }
+        if !self.hasSyncedDoneThisSession {
+            self.hasSyncedDoneThisSession = true
+            Task { await self.syncDoneStatesBackupWithMac() }
         }
         if !self.didRunStorageMaintenanceThisSession {
             self.didRunStorageMaintenanceThisSession = true
@@ -3046,6 +3434,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 }
             }
             let decoded = try await Self.decodeInBackground(MessagesResponse.self, from: data)
+            if let serverChat = decoded.chat, deepLinkedChatsById[chatId] != serverChat {
+                deepLinkedChatsById[chatId] = serverChat
+                rebuildChatLookupCache()
+            }
             let stream = CachedChatStream(
                 messages: decoded.messages,
                 liveThinking: decoded.liveThinking,
@@ -3147,6 +3539,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         var hostName: String
         var activeChats: [WatchChatItem]
         var recentChats: [WatchChatItem]
+        var todayChats: [WatchChatItem]?
         var pinnedChats: [WatchChatItem]?
         var archivedChats: [WatchChatItem]?
         var recentChatsTotal: Int
@@ -3160,7 +3553,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         var activeDevTunnelsCount: Int?
 
         enum CodingKeys: String, CodingKey {
-            case hostName, activeChats, recentChats, pinnedChats, archivedChats
+            case hostName, activeChats, recentChats, todayChats, pinnedChats, archivedChats
             case recentChatsTotal, archivedChatsTotal, hasMoreArchivedChats
             case projects, currentModel, availableModels, slashCommands
             case localPortsCount, activeDevTunnelsCount
@@ -3170,6 +3563,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             hostName: String,
             activeChats: [WatchChatItem],
             recentChats: [WatchChatItem],
+            todayChats: [WatchChatItem]?,
             pinnedChats: [WatchChatItem]?,
             archivedChats: [WatchChatItem]?,
             recentChatsTotal: Int,
@@ -3185,6 +3579,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             self.hostName = hostName
             self.activeChats = activeChats
             self.recentChats = recentChats
+            self.todayChats = todayChats
             self.pinnedChats = pinnedChats
             self.archivedChats = archivedChats
             self.recentChatsTotal = recentChatsTotal
@@ -3203,6 +3598,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "Mac"
             self.activeChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .activeChats) ?? []
             self.recentChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .recentChats) ?? []
+            self.todayChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .todayChats)
             self.pinnedChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .pinnedChats)
             self.archivedChats = try c.decodeIfPresent([WatchChatItem].self, forKey: .archivedChats)
             self.recentChatsTotal = try c.decodeIfPresent(Int.self, forKey: .recentChatsTotal) ?? self.recentChats.count
@@ -3258,24 +3654,31 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         var pendingReadSyncChatIds: [String]
         var pendingColorSyncByChatId: [String: String]
         var colorTagsBackup: [String: String]
+        var pendingDoneSyncByChatId: [String: Bool]
+        var doneBackup: [String: Bool]
 
         init(
             seenCompletedEpochs: [String: Double] = [:],
             seenCompletedModAt: [String: String] = [:],
             pendingReadSyncChatIds: [String] = [],
             pendingColorSyncByChatId: [String: String] = [:],
-            colorTagsBackup: [String: String] = [:]
+            colorTagsBackup: [String: String] = [:],
+            pendingDoneSyncByChatId: [String: Bool] = [:],
+            doneBackup: [String: Bool] = [:]
         ) {
             self.seenCompletedEpochs = seenCompletedEpochs
             self.seenCompletedModAt = seenCompletedModAt
             self.pendingReadSyncChatIds = pendingReadSyncChatIds
             self.pendingColorSyncByChatId = pendingColorSyncByChatId
             self.colorTagsBackup = colorTagsBackup
+            self.pendingDoneSyncByChatId = pendingDoneSyncByChatId
+            self.doneBackup = doneBackup
         }
 
         enum CodingKeys: String, CodingKey {
             case seenCompletedEpochs, seenCompletedModAt, pendingReadSyncChatIds
             case pendingColorSyncByChatId, colorTagsBackup
+            case pendingDoneSyncByChatId, doneBackup
         }
 
         init(from decoder: Decoder) throws {
@@ -3285,6 +3688,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             self.pendingReadSyncChatIds = (try? c.decodeIfPresent([String].self, forKey: .pendingReadSyncChatIds)) ?? []
             self.pendingColorSyncByChatId = (try? c.decodeIfPresent([String: String].self, forKey: .pendingColorSyncByChatId)) ?? [:]
             self.colorTagsBackup = (try? c.decodeIfPresent([String: String].self, forKey: .colorTagsBackup)) ?? [:]
+            self.pendingDoneSyncByChatId = (try? c.decodeIfPresent([String: Bool].self, forKey: .pendingDoneSyncByChatId)) ?? [:]
+            self.doneBackup = (try? c.decodeIfPresent([String: Bool].self, forKey: .doneBackup)) ?? [:]
         }
     }
 
@@ -3369,6 +3774,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             self.pendingColorSyncByChatId = syncState.pendingColorSyncByChatId
             self.persistedColorTagsBackup = syncState.colorTagsBackup
             self.serverChatColors = syncState.colorTagsBackup
+            self.pendingDoneSyncByChatId = syncState.pendingDoneSyncByChatId
+            self.persistedDoneBackup = syncState.doneBackup
+            self.serverChatDone = syncState.doneBackup
+        }
+
+        if let draftData = try? Data(contentsOf: Self.draftsIndexURL, options: .mappedIfSafe),
+           let loadedDrafts = try? JSONDecoder().decode([String: SavedChatDraft].self, from: draftData) {
+            self.chatDrafts = loadedDrafts
+            self.didRestoreDrafts = true
         }
 
         let bootCandidates = [
@@ -3390,6 +3804,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
         self.activeChats = snap.activeChats
         self.recentChats = snap.recentChats
+        self.todayChats = snap.todayChats ?? []
         self.recentChatsNextOffset = snap.recentChats.count
         self.recentChatsReachedEnd = false
         self.hasRestoredUnverifiedBootRecentTail = snap.recentChats.count > 20
@@ -3508,6 +3923,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             hostName: hostName,
             activeChats: activeChats,
             recentChats: Array(recentChats.prefix(100)),
+            todayChats: todayChats.isEmpty ? nil : Array(todayChats.prefix(150)),
             pinnedChats: pinnedChats,
             archivedChats: Array(archivedChats.prefix(40)),
             recentChatsTotal: recentChatsTotal,
@@ -3543,7 +3959,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             seenCompletedModAt: locallySeenCompletedModAt,
             pendingReadSyncChatIds: Array(pendingReadSyncChatIds),
             pendingColorSyncByChatId: pendingColorSyncByChatId,
-            colorTagsBackup: persistedColorTagsBackup
+            colorTagsBackup: persistedColorTagsBackup,
+            pendingDoneSyncByChatId: pendingDoneSyncByChatId,
+            doneBackup: persistedDoneBackup
         )
     }
 
@@ -3952,46 +4370,222 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     func hasDraft(for chatId: String) -> Bool {
         guard let draft = chatDrafts[chatId] else { return false }
-        return !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.attachments.isEmpty
+        return draft.hasAnySavedContent
     }
 
-    func saveDraft(chatId: String, text: String, attachments: [PendingAttachment]) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty && attachments.isEmpty {
+    func draftBadgeLabel(for chatId: String) -> String? {
+        guard let draft = chatDrafts[chatId], draft.hasAnySavedContent else { return nil }
+        let selectedCount = draft.selectedListItems.count
+        let hasText = !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (draft.slashCommandName?.isEmpty == false)
+            || !draft.attachments.isEmpty
+        if selectedCount > 0 && hasText {
+            return "Draft · \(selectedCount) selected"
+        }
+        if selectedCount > 0 {
+            return "\(selectedCount) selected"
+        }
+        return "Draft"
+    }
+
+    func draftPreviewSnippet(for chatId: String) -> String? {
+        guard let draft = chatDrafts[chatId], draft.hasAnySavedContent else { return nil }
+        let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cmd = draft.slashCommandName, !cmd.isEmpty {
+            return trimmed.isEmpty ? "/\(cmd)" : "/\(cmd) \(trimmed)"
+        }
+        if !trimmed.isEmpty {
+            return trimmed.replacingOccurrences(of: "\n", with: " ")
+        }
+        if let firstSel = draft.selectedListItems.first {
+            let extra = draft.selectedListItems.count > 1 ? " (+\(draft.selectedListItems.count - 1))" : ""
+            return "☑ \(firstSel.plainText)\(extra)"
+        }
+        if let firstWriteIn = draft.writeInByQuestion.values.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return firstWriteIn
+        }
+        if !draft.attachments.isEmpty {
+            return "📎 \(draft.attachments.count) attachment\(draft.attachments.count == 1 ? "" : "s")"
+        }
+        return nil
+    }
+
+    struct UnsentNewChatDraftSummary: Identifiable, Equatable {
+        let key: String
+        let projectId: String
+        let projectName: String
+        let snippet: String
+        let attachmentCount: Int
+        let updatedAt: Date
+        var id: String { key }
+    }
+
+    func unsentNewChatDrafts() -> [UnsentNewChatDraftSummary] {
+        var out: [UnsentNewChatDraftSummary] = []
+        for (key, draft) in chatDrafts where (key == "__new_chat__" || key.hasPrefix("__new_chat__:")) && draft.hasAnySavedContent {
+            let pid: String = {
+                if let explicit = draft.projectId, !explicit.isEmpty { return explicit }
+                if key.hasPrefix("__new_chat__:") {
+                    return String(key.dropFirst("__new_chat__:".count))
+                }
+                return "outside-of-project"
+            }()
+            let projName: String = {
+                if pid.isEmpty || pid == "outside-of-project" { return "Global" }
+                return projects.first(where: { $0.projectId == pid || $0.id == pid })?.name ?? "Project"
+            }()
+            let snippet = draftPreviewSnippet(for: key) ?? "Draft note"
+            out.append(
+                UnsentNewChatDraftSummary(
+                    key: key,
+                    projectId: pid,
+                    projectName: projName,
+                    snippet: snippet,
+                    attachmentCount: draft.attachments.count,
+                    updatedAt: draft.updatedAt
+                )
+            )
+        }
+        return out.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    static func newChatDraftKey(for projectId: String) -> String {
+        let normalized = projectId.isEmpty ? "outside-of-project" : projectId
+        return "__new_chat__:\(normalized)"
+    }
+
+    struct LoadedChatDraftState {
+        var text: String
+        var slashCommandName: String?
+        var projectId: String?
+        var attachments: [PendingAttachment]
+        var selectedListItems: [AGYSelectableListItem]
+        var selectingMessageIds: Set<String>
+        var selectedOptionsByQ: [Int: Set<Int>]
+        var writeInByQ: [Int: String]
+    }
+
+    func saveChatState(
+        chatId: String,
+        projectId: String? = nil,
+        text: String,
+        slashCommandName: String? = nil,
+        attachments: [PendingAttachment] = [],
+        selectedListItems: [AGYSelectableListItem] = [],
+        selectingMessageIds: Set<String> = [],
+        selectedOptionsByQ: [Int: Set<Int>] = [:],
+        writeInByQ: [Int: String] = [:],
+        immediate: Bool = false
+    ) {
+        let cleanCmd = slashCommandName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCmd = (cleanCmd?.isEmpty == false) ? cleanCmd : nil
+        var compactOptions: [Int: [Int]] = [:]
+        for (qIdx, set) in selectedOptionsByQ where !set.isEmpty {
+            compactOptions[qIdx] = set.sorted()
+        }
+        var compactWriteIn: [Int: String] = [:]
+        for (qIdx, str) in writeInByQ where !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            compactWriteIn[qIdx] = str
+        }
+        let sortedSelectingIds = selectingMessageIds.sorted()
+        let refs = attachments.map { persistAttachmentToDisk($0) }
+
+        let draft = SavedChatDraft(
+            chatId: chatId,
+            projectId: projectId,
+            text: text,
+            slashCommandName: normalizedCmd,
+            attachments: refs,
+            selectedListItems: selectedListItems,
+            selectingMessageIds: sortedSelectingIds,
+            selectedOptionsByQuestion: compactOptions,
+            writeInByQuestion: compactWriteIn,
+            updatedAt: Date()
+        )
+
+        if !draft.hasAnySavedContent {
             if chatDrafts.removeValue(forKey: chatId) != nil {
-                persistDraftsToDisk(immediate: false)
+                persistDraftsToDisk(immediate: immediate)
             }
             return
         }
-        let refs = attachments.map { persistAttachmentToDisk($0) }
-        let draft = SavedChatDraft(
-            chatId: chatId,
-            text: text,
-            attachments: refs,
-            updatedAt: Date()
-        )
-        if chatDrafts[chatId]?.text == draft.text && chatDrafts[chatId]?.attachments == draft.attachments {
+
+        if let existing = chatDrafts[chatId],
+           existing.text == draft.text,
+           existing.slashCommandName == draft.slashCommandName,
+           existing.projectId == draft.projectId,
+           existing.attachments == draft.attachments,
+           existing.selectedListItems == draft.selectedListItems,
+           existing.selectingMessageIds == draft.selectingMessageIds,
+           existing.selectedOptionsByQuestion == draft.selectedOptionsByQuestion,
+           existing.writeInByQuestion == draft.writeInByQuestion {
+            if immediate {
+                persistDraftsToDisk(immediate: true)
+            }
             return
         }
+
         chatDrafts[chatId] = draft
-        persistDraftsToDisk(immediate: false)
+        persistDraftsToDisk(immediate: immediate)
     }
 
-    func loadDraft(for chatId: String) -> (text: String, attachments: [PendingAttachment]) {
+    func loadChatState(for chatId: String) -> LoadedChatDraftState {
         guard let draft = chatDrafts[chatId] else {
-            return ("", [])
+            return LoadedChatDraftState(
+                text: "",
+                slashCommandName: nil,
+                projectId: nil,
+                attachments: [],
+                selectedListItems: [],
+                selectingMessageIds: [],
+                selectedOptionsByQ: [:],
+                writeInByQ: [:]
+            )
         }
         let attachments: [PendingAttachment] = draft.attachments.compactMap { ref in
             guard let data = loadAttachmentData(for: ref) else { return nil }
             let thumb = outboxThumbnail(for: ref)
             return PendingAttachment(id: ref.id, name: ref.name, data: data, thumbnail: thumb)
         }
-        return (draft.text, attachments)
+        var optsByQ: [Int: Set<Int>] = [:]
+        for (qIdx, arr) in draft.selectedOptionsByQuestion where !arr.isEmpty {
+            optsByQ[qIdx] = Set(arr)
+        }
+        return LoadedChatDraftState(
+            text: draft.text,
+            slashCommandName: draft.slashCommandName,
+            projectId: draft.projectId,
+            attachments: attachments,
+            selectedListItems: draft.selectedListItems,
+            selectingMessageIds: Set(draft.selectingMessageIds),
+            selectedOptionsByQ: optsByQ,
+            writeInByQ: draft.writeInByQuestion
+        )
+    }
+
+    func saveDraft(chatId: String, text: String, attachments: [PendingAttachment]) {
+        let existing = chatDrafts[chatId]
+        saveChatState(
+            chatId: chatId,
+            projectId: existing?.projectId,
+            text: text,
+            slashCommandName: existing?.slashCommandName,
+            attachments: attachments,
+            selectedListItems: existing?.selectedListItems ?? [],
+            selectingMessageIds: Set(existing?.selectingMessageIds ?? []),
+            selectedOptionsByQ: (existing?.selectedOptionsByQuestion ?? [:]).mapValues { Set($0) },
+            writeInByQ: existing?.writeInByQuestion ?? [:]
+        )
+    }
+
+    func loadDraft(for chatId: String) -> (text: String, attachments: [PendingAttachment]) {
+        let state = loadChatState(for: chatId)
+        return (state.text, state.attachments)
     }
 
     func clearDraft(for chatId: String, cleanupFiles: Bool = true) {
         guard chatDrafts.removeValue(forKey: chatId) != nil else { return }
-        persistDraftsToDisk()
+        persistDraftsToDisk(immediate: true)
         if cleanupFiles {
             cleanupOrphanedOutboxFiles()
         }
@@ -4022,6 +4616,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         outboxMessages.append(msg)
         clearDraft(for: chatId, cleanupFiles: false)
         persistOutboxToDisk()
+        if isChatDone(chatId) {
+            Task { _ = await self.setChatDone(chatId: chatId, done: false) }
+        }
         return msg.id
     }
 
@@ -4937,9 +5534,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     // MARK: - Notifications & Background Refresh (iPhone + Apple Watch Mirroring)
 
-    func configureNotifications() {
+    func installNotificationCenterDelegate() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        guard !didInstallNotificationDelegate else { return }
+        didInstallNotificationDelegate = true
 
         let approveAction = UNNotificationAction(
             identifier: "APPROVE_ACTION",
@@ -4977,7 +5576,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             options: []
         )
         center.setNotificationCategories([waitingCategory, completedCategory])
+    }
 
+    func configureNotifications() {
+        installNotificationCenterDelegate()
         requestNotificationPermission()
     }
 
@@ -5000,10 +5602,25 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     func sendTestNotification() {
+        let sampleChat = activeChats.first ?? todayChats.first ?? recentChats.first ?? pinnedChats.first
         let content = UNMutableNotificationContent()
-        content.title = "🟠 Waiting for reply · Antigravity"
-        content.subtitle = "Test Notification"
-        content.body = "Notifications on iPhone and Apple Watch are working!"
+        if let sampleChat {
+            content.title = "🟠 Waiting for reply · \(sampleChat.projectName)"
+            content.subtitle = sampleChat.title
+            content.body = "Tap this test notification to open the chat directly."
+            content.userInfo = [
+                "chatId": sampleChat.id,
+                "projectId": sampleChat.projectId,
+                "projectName": sampleChat.projectName,
+                "title": sampleChat.title,
+                "phase": sampleChat.phase,
+                "type": "test"
+            ]
+        } else {
+            content.title = "🟠 Waiting for reply · Antigravity"
+            content.subtitle = "Test Notification"
+            content.body = "Notifications on iPhone and Apple Watch are working!"
+        }
         content.sound = .default
         content.categoryIdentifier = "AGENT_WAITING"
         if #available(iOS 15.0, *) {
@@ -5016,7 +5633,13 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     private func postAgentNotification(chat: WatchChatItem, isWaiting: Bool) {
         let content = UNMutableNotificationContent()
-        if isWaiting {
+        let errText = (chat.errorText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !errText.isEmpty && isWaiting {
+            content.title = "⚠️ Error · \(chat.projectName)"
+            content.subtitle = chat.title
+            content.body = errText
+            content.categoryIdentifier = "AGENT_WAITING"
+        } else if isWaiting {
             content.title = "🟠 Waiting for reply · \(chat.projectName)"
             content.subtitle = chat.title
             let qText = (chat.pendingQuestionText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5035,6 +5658,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         content.userInfo = [
             "chatId": chat.id,
             "projectId": chat.projectId,
+            "projectName": chat.projectName,
+            "title": chat.title,
+            "phase": isWaiting ? "waitingForUser" : "idle",
+            "pendingQuestionText": chat.pendingQuestionText ?? "",
+            "errorText": chat.errorText ?? "",
             "type": isWaiting ? "waiting" : "completed"
         ]
 
@@ -5171,6 +5799,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let sourceChat = chat(byId: chatId)
         self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
         self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+        self.todayChats = self.todayChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
         }
@@ -5252,6 +5881,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
         self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
         self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        self.todayChats = self.todayChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
         }
@@ -5308,6 +5938,83 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         return (true, normalizedTarget, nil)
     }
 
+    func setChatDone(chatId: String, done: Bool) async -> (ok: Bool, done: Bool, error: String?) {
+        guard !chatId.isEmpty else {
+            return (false, false, "Empty chatId")
+        }
+
+        self.locallyDoneOverrides[chatId] = (done: done, at: Date())
+        self.pendingDoneSyncByChatId[chatId] = done
+        if done {
+            self.persistedDoneBackup[chatId] = true
+            self.serverChatDone[chatId] = true
+            // Marking a chat Done also clears any unread green Completed dot so it's cleanly triaged
+            self.markCompletedAsSeenLocally(chatId: chatId)
+        } else {
+            self.persistedDoneBackup.removeValue(forKey: chatId)
+            self.serverChatDone.removeValue(forKey: chatId)
+        }
+
+        self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        self.todayChats = self.todayChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        if !self.searchedRecentChats.isEmpty {
+            self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        }
+        self.pinnedChats = self.pinnedChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        self.archivedChats = self.archivedChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        self.projects = self.projects.map { group in
+            guard group.chats.contains(where: { $0.id == chatId }) else { return group }
+            let nextChats = group.chats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+            return group.replacingChats(
+                nextChats,
+                activeCount: group.activeCount,
+                totalCount: group.totalCount
+            )
+        }
+        rebuildChatLookupCache()
+        persistStatusToDiskCache()
+        scheduleSyncStatePersist()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+
+        let candidates = readSyncCandidateBaseURLs()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let payloadData = try? JSONSerialization.data(withJSONObject: [
+            "done": done,
+            "ts": nowMs
+        ])
+        for base in candidates {
+            guard let url = URL(string: "\(base)/api/chat/\(chatId)/done") else { continue }
+            var req = makeRequest(url: url, method: "POST", timeout: 7.0)
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = payloadData
+            if let (data, response) = try? await session.data(for: req),
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               let decoded = try? JSONDecoder().decode(SendResponse.self, from: data),
+               decoded.ok == true {
+                let confirmedDone = decoded.done ?? done
+                self.locallyDoneOverrides[chatId] = (done: confirmedDone, at: Date())
+                self.pendingDoneSyncByChatId.removeValue(forKey: chatId)
+                if confirmedDone {
+                    self.persistedDoneBackup[chatId] = true
+                    self.serverChatDone[chatId] = true
+                } else {
+                    self.persistedDoneBackup.removeValue(forKey: chatId)
+                    self.serverChatDone.removeValue(forKey: chatId)
+                }
+                self.scheduleSyncStatePersist()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Task { await self.refreshStatus() }
+                return (true, confirmedDone, nil)
+            }
+        }
+
+        // Saved locally on iPhone & will sync automatically when Mac reconnects
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return (true, done, nil)
+    }
+
     func archiveChat(chatId: String) async -> (ok: Bool, error: String?) {
         guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/archive") else {
             return (false, "Invalid URL")
@@ -5327,6 +6034,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let removedRecent = self.recentChats.contains(where: { $0.id == chatId })
         self.activeChats.removeAll { $0.id == chatId }
         self.recentChats.removeAll { $0.id == chatId }
+        self.todayChats.removeAll { $0.id == chatId }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats.removeAll { $0.id == chatId }
         }
@@ -5543,6 +6251,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
         self.activeChats.removeAll { $0.id == chatId }
         self.recentChats.removeAll { $0.id == chatId }
+        self.todayChats.removeAll { $0.id == chatId }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats.removeAll { $0.id == chatId }
         }
@@ -5622,7 +6331,8 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         let chatId = notification.request.content.userInfo["chatId"] as? String
         let viewingSameChat = await MainActor.run {
-            chatId != nil && self.currentlyViewedChatId == chatId
+            guard let chatId else { return false }
+            return self.isActivelyViewingChat(chatId)
         }
         if viewingSameChat {
             return []
@@ -5634,8 +6344,9 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let info = response.notification.request.content.userInfo
-        let chatId = info["chatId"] as? String ?? ""
+        let content = response.notification.request.content
+        let info = content.userInfo
+        let chatId = (info["chatId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let projectId = info["projectId"] as? String ?? ""
         let notifType = info["type"] as? String ?? ""
 
@@ -5659,9 +6370,30 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
         }
 
         if !chatId.isEmpty {
+            let hintTitle = (info["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (content.subtitle.isEmpty ? "Chat" : content.subtitle)
+            let hintProject = (info["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Antigravity"
+            let hintPhase = (info["phase"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (notifType == "waiting" ? "waitingForUser" : "idle")
+            let hintQuestion = (info["pendingQuestionText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let hintError = (info["errorText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let hintItem = WatchChatItem(
+                id: chatId,
+                title: hintTitle,
+                projectName: hintProject,
+                projectId: projectId,
+                stepCount: 0,
+                activeSubagents: 0,
+                currentAction: "",
+                actionIcon: "bubble.left",
+                phase: hintPhase,
+                startedAt: "",
+                lastModifiedAt: "",
+                pendingQuestionText: hintQuestion,
+                errorText: hintError
+            )
             await MainActor.run {
-                self.showInstantNewChat = false
-                self.pendingDeepLinkChatId = chatId
+                self.routeToChat(chatId: chatId, hint: hintItem)
             }
         }
     }
