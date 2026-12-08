@@ -603,11 +603,36 @@ private struct QuickTaskResultSnippetView: View {
     }
 }
 
+// MARK: - Start Walk-and-Talk Dispatcher (AirPods Live Multi-Idea Channel)
+
+@available(iOS 17.0, *)
+struct StartWalkAndTalkIntent: AppIntent {
+    static var title: LocalizedStringResource = "Start Walk & Talk Dispatcher"
+    static var description = IntentDescription("Opens the live AirPods Walk-and-Talk voice channel to dictate multiple ideas and hear background worker updates.")
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        WalkAndTalkSessionManager.shared.openCockpitAndStartIfNeeded(autoStart: true)
+        return .result()
+    }
+}
+
 // MARK: - App Shortcuts Registration
 
 @available(iOS 17.0, *)
 struct AntigravityShortcutsProvider: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: StartWalkAndTalkIntent(),
+            phrases: [
+                "Walk and talk in \(.applicationName)",
+                "Start walk and talk in \(.applicationName)",
+                "Voice dispatcher in \(.applicationName)"
+            ],
+            shortTitle: "Walk & Talk",
+            systemImageName: "airpodspro"
+        )
         AppShortcut(
             intent: OpenNewChatIntent(),
             phrases: [

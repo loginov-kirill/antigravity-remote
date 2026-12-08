@@ -59,11 +59,14 @@ struct WatchStatusResponse: Codable {
     let recentChats: [WatchChatItem]
     let todayChats: [WatchChatItem]?
     let pinnedChats: [WatchChatItem]?
+    let labeledChats: [WatchChatItem]?
     let recentChatsTotal: Int?
     let archivedChatsTotal: Int?
     let projects: [WatchProjectGroup]?
     let chatColors: [String: String]?
     let chatDone: [String: Bool]?
+    let walkTalkActive: Bool?
+    let walkTalkSeq: Int64?
 }
 
 struct RecentChatsPageResponse: Codable {

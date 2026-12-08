@@ -862,6 +862,8 @@ struct HUDRootView: View {
             .buttonStyle(.plain)
             .help(voice.isEngineListening ? "Summon voice assistant (or say \"\(settings.voiceWakeWord)\")" : "Summon voice assistant (hands-free paused)")
 
+            MacWalkTalkHUDHeaderButton()
+
             Button {
                 toggleNewChatDrawer()
             } label: {

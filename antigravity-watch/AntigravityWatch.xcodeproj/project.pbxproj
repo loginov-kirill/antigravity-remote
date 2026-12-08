@@ -28,6 +28,7 @@
 		AA0000230000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
 		AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000230000000000000001 /* LivePreviewsHubView.swift */; };
 		AA0000300000000000000001 /* AnalyticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000300000000000000001 /* AnalyticsView.swift */; };
+		AA0000310000000000000001 /* WalkAndTalkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000310000000000000001 /* WalkAndTalkView.swift */; };
 		AA0000250000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
 		AA0000260000000000000001 /* AntigravityHomeWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000240000000000000001 /* AntigravityHomeWidgets.swift */; };
 		AA0000270000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000270000000000000001 /* ShareViewController.swift */; };
@@ -108,6 +109,7 @@
 		BB0000220000000000000001 /* SharedBridgeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedBridgeStore.swift; sourceTree = "<group>"; };
 		BB0000230000000000000001 /* LivePreviewsHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePreviewsHubView.swift; sourceTree = "<group>"; };
 		BB0000300000000000000001 /* AnalyticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsView.swift; sourceTree = "<group>"; };
+		BB0000310000000000000001 /* WalkAndTalkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalkAndTalkView.swift; sourceTree = "<group>"; };
 		BB0000240000000000000001 /* AntigravityHomeWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityHomeWidgets.swift; sourceTree = "<group>"; };
 		BB0000250000000000000001 /* AntigravityRemote.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityRemote.entitlements; sourceTree = "<group>"; };
 		BB0000260000000000000001 /* AntigravityWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityWidgets.entitlements; sourceTree = "<group>"; };
@@ -219,6 +221,7 @@
 				BB0000140000000000000001 /* iOSContentView.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
+				BB0000310000000000000001 /* WalkAndTalkView.swift */,
 				BB0000170000000000000001 /* AntigravityLiveActivity.swift */,
 				BB0000180000000000000001 /* AntigravityIntents.swift */,
 				BB0000190000000000000001 /* iOSVoiceRecorder.swift */,
@@ -407,6 +410,7 @@
 				AA0000140000000000000001 /* iOSContentView.swift in Sources */,
 				AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */,
 				AA0000300000000000000001 /* AnalyticsView.swift in Sources */,
+				AA0000310000000000000001 /* WalkAndTalkView.swift in Sources */,
 				AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */,
 				AA0000180000000000000001 /* AntigravityIntents.swift in Sources */,
 				AA0000190000000000000001 /* iOSVoiceRecorder.swift in Sources */,

@@ -74,6 +74,7 @@ final class AntigravityMonitor: ObservableObject {
     private var cachedPinnedOrder: [String] = []
     private var cachedPinnedOrderMTime: Date?
     private var cachedPinnedChats: [(chat: ChatActivity, isIdle: Bool)] = []
+    private var cachedLabeledChats: [(chat: ChatActivity, isIdle: Bool)] = []
     private var lastKnownPinnedSignature: [String] = []
     private var lastKnownRestoredSignature: [String: Int64] = [:]
     private var cachedConfiguredProjectsById: [String: ConfiguredProject] = [:]
@@ -259,6 +260,7 @@ final class AntigravityMonitor: ObservableObject {
         }
         UserDefaults.standard.set(chatColorTags, forKey: Self.chatColorTagsDefaultsKey)
         self.cachedProjectsByKey = [:]
+        self.cachedLabeledChats = []
 
         if var snap = activeSnapshot[conversationId] {
             snap.colorTag = normalized
@@ -412,10 +414,19 @@ final class AntigravityMonitor: ObservableObject {
     func updateSleepAssertion() {
         let keepForRemote = HUDSettings.shared.keepAwakeForRemoteAccess && RemoteTunnelManager.shared.isTunnelEnabled
         let keepForAgents = HUDSettings.shared.preventSleepWhileActive && activeCount > 0
-        let shouldHold = keepForRemote || keepForAgents
+        let keepForWalkTalk = WalkAndTalkEngine.shared.isSessionActive
+        let shouldHold = keepForRemote || keepForAgents || keepForWalkTalk
         if shouldHold && !isHoldingSleepAssertion {
             var id: IOPMAssertionID = 0
-            let reason = (keepForRemote ? "Antigravity Remote Access active for iPhone" : "Antigravity agents are actively running") as CFString
+            let reasonText: String
+            if keepForWalkTalk {
+                reasonText = "Antigravity Walk-and-Talk Dispatcher session active"
+            } else if keepForRemote {
+                reasonText = "Antigravity Remote Access active for iPhone"
+            } else {
+                reasonText = "Antigravity agents are actively running"
+            }
+            let reason = reasonText as CFString
             let res = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
@@ -2108,6 +2119,7 @@ final class AntigravityMonitor: ObservableObject {
         cachedProjectsByKey = [:]
         cachedArchivedCount = nil
         cachedPinnedChats = []
+        cachedLabeledChats = []
     }
 
     // MARK: - Pinned Conversations Sync (Antigravity Desktop <-> Mobile)
@@ -2662,6 +2674,168 @@ final class AntigravityMonitor: ObservableObject {
         let ordered = unlisted + listed
         if !hadReadFailure {
             cachedPinnedChats = ordered
+        }
+        return ordered
+    }
+
+    /// Fetches all non-archived color-labeled conversations across active and historical SQLite records
+    /// so mobile `Active` label filtering (`Labeled` / per-color) surfaces every tagged chat regardless of age.
+    func fetchLabeledChats() -> [(chat: ChatActivity, isIdle: Bool)] {
+        let colorMap = chatColorTags
+        guard !colorMap.isEmpty else {
+            cachedLabeledChats = []
+            return []
+        }
+
+        let pinnedSet = effectivePinnedIds()
+        let deletedIds = activeDeletedIds()
+        var resolvedById: [String: (chat: ChatActivity, isIdle: Bool)] = [:]
+        var allArchivedIds = Set<String>()
+        var hadReadFailure = false
+
+        // 1. Seed with any color-labeled chats currently active / waiting / completed
+        for var active in items {
+            guard let tag = colorMap[active.id],
+                  !deletedIds.contains(active.id),
+                  !isLocallyArchived(active.id) else {
+                continue
+            }
+            active.colorTag = tag
+            active.isPinned = pinnedSet.contains(active.id)
+            active.isDone = (chatDoneStates[active.id] == true)
+            resolvedById[active.id] = (active, false)
+        }
+
+        // 2. Query SQLite for all remaining color-labeled IDs (including older chats from weeks/months ago)
+        let remainingIds = Array(Set(colorMap.keys).subtracting(resolvedById.keys))
+        if !remainingIds.isEmpty {
+            for dataDir in candidateDataDirs {
+                let dbPath = "\(dataDir)/conversation_summaries.db"
+                guard FileManager.default.fileExists(atPath: dbPath) else { continue }
+
+                var db: OpaquePointer?
+                guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let db else {
+                    if let db { sqlite3_close(db) }
+                    hadReadFailure = true
+                    continue
+                }
+                defer { sqlite3_close(db) }
+                sqlite3_busy_timeout(db, 600)
+
+                let archivedIds = archivedConversationIds(in: db)
+                allArchivedIds.formUnion(archivedIds)
+
+                let toQuery = remainingIds.filter { !archivedIds.contains($0) && !deletedIds.contains($0) }
+                guard !toQuery.isEmpty else { continue }
+
+                let placeholders = Array(repeating: "?", count: toQuery.count).joined(separator: ",")
+                let sql = """
+                SELECT conversation_id, title, preview, step_count, workspace_uris, project_id,
+                       status, parent_conversation_id, nesting_depth, not_fully_idle,
+                       last_user_input_time, last_modified_time
+                FROM conversation_summaries
+                WHERE conversation_id IN (\(placeholders));
+                """
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                    hadReadFailure = true
+                    continue
+                }
+                defer { sqlite3_finalize(stmt) }
+
+                for (idx, cid) in toQuery.enumerated() {
+                    sqlite3_bind_text(stmt, Int32(idx + 1), cid, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+                }
+
+                while true {
+                    let rc = sqlite3_step(stmt)
+                    if rc == SQLITE_DONE { break }
+                    guard rc == SQLITE_ROW else {
+                        hadReadFailure = true
+                        break
+                    }
+                    let id = columnString(stmt, 0)
+                    guard !id.isEmpty,
+                          let tag = colorMap[id],
+                          !archivedIds.contains(id),
+                          !deletedIds.contains(id) else {
+                        continue
+                    }
+
+                    let title = columnString(stmt, 1)
+                    let preview = columnString(stmt, 2)
+                    let stepCount = Int(sqlite3_column_int(stmt, 3))
+                    let workspaceUris = columnString(stmt, 4)
+                    let projectId = columnString(stmt, 5)
+                    let inputTimeStr = columnString(stmt, 10)
+                    let modTimeStr = columnString(stmt, 11)
+                    let modDate = parseSQLiteDate(modTimeStr) ?? Date()
+
+                    let (projectName, workspacePath) = parseWorkspaceInfo(workspaceUris, projectId: projectId)
+                    let resolvedTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? title
+                        : (!preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preview : "Chat")
+
+                    let activity = ChatActivity(
+                        id: id,
+                        title: resolvedTitle,
+                        projectName: projectName,
+                        projectId: projectId,
+                        workspacePath: workspacePath,
+                        stepCount: stepCount,
+                        activeSubagents: 0,
+                        currentAction: "Idle",
+                        actionIcon: "bubble.left",
+                        phase: .completed(finishedAt: modDate),
+                        startedAt: parseSQLiteDate(inputTimeStr) ?? modDate,
+                        lastModifiedAt: modDate,
+                        appDataDir: dataDir,
+                        isPinned: pinnedSet.contains(id),
+                        colorTag: tag,
+                        isDone: chatDoneStates[id] == true
+                    )
+
+                    if let existing = resolvedById[id] {
+                        if existing.isIdle && activity.lastModifiedAt > existing.chat.lastModifiedAt {
+                            resolvedById[id] = (activity, true)
+                        }
+                    } else {
+                        resolvedById[id] = (activity, true)
+                    }
+                }
+            }
+        }
+
+        if !allArchivedIds.isEmpty {
+            resolvedById = resolvedById.filter { !allArchivedIds.contains($0.key) }
+        }
+
+        if hadReadFailure && !cachedLabeledChats.isEmpty {
+            for cached in cachedLabeledChats {
+                if let tag = colorMap[cached.chat.id],
+                   !deletedIds.contains(cached.chat.id),
+                   !allArchivedIds.contains(cached.chat.id),
+                   resolvedById[cached.chat.id] == nil {
+                    var updated = cached.chat
+                    updated.colorTag = tag
+                    updated.isPinned = pinnedSet.contains(updated.id)
+                    updated.isDone = (chatDoneStates[updated.id] == true)
+                    resolvedById[updated.id] = (updated, cached.isIdle)
+                }
+            }
+        }
+
+        let ordered = resolvedById.values.sorted { lhs, rhs in
+            if lhs.isIdle != rhs.isIdle {
+                return !lhs.isIdle
+            }
+            if lhs.chat.lastModifiedAt != rhs.chat.lastModifiedAt {
+                return lhs.chat.lastModifiedAt > rhs.chat.lastModifiedAt
+            }
+            return lhs.chat.id < rhs.chat.id
+        }
+        if !hadReadFailure {
+            cachedLabeledChats = ordered
         }
         return ordered
     }
@@ -7920,16 +8094,16 @@ final class AntigravityMonitor: ObservableObject {
                 let isArchivedOrDeleted = isLocallyArchived(prevId) || isLocallyDeleted(prevId)
 
                 if let errInfo = detectTerminalAgentError(conversationId: prevId, appDataDir: prevChat.appDataDir) {
+                    var errChat = prevChat
+                    errChat.title = finalTitle
+                    errChat.lastModifiedAt = actualModTime
+                    errChat.phase = .waitingForUser
+                    errChat.currentAction = "Agent terminated due to error"
+                    errChat.actionIcon = "exclamationmark.triangle.fill"
+                    errChat.pendingQuestionText = errInfo.message
+                    errChat.errorText = errInfo.message
+                    errChat.activeSubagents = 0
                     if !isArchivedOrDeleted {
-                        var errChat = prevChat
-                        errChat.title = finalTitle
-                        errChat.lastModifiedAt = actualModTime
-                        errChat.phase = .waitingForUser
-                        errChat.currentAction = "Agent terminated due to error"
-                        errChat.actionIcon = "exclamationmark.triangle.fill"
-                        errChat.pendingQuestionText = errInfo.message
-                        errChat.errorText = errInfo.message
-                        errChat.activeSubagents = 0
                         errorHold[prevId] = errChat
                     }
                     if settings.playWaitingSound {
@@ -7941,6 +8115,7 @@ final class AntigravityMonitor: ObservableObject {
                         chatId: prevId,
                         isWaiting: true
                     )
+                    WalkAndTalkEngine.shared.notifyAgentTransition(kind: .workerError, chat: errChat)
                     continue
                 }
 
@@ -7961,15 +8136,16 @@ final class AntigravityMonitor: ObservableObject {
                     lastModifiedAt: actualModTime
                 )
 
+                var doneChat = prevChat
+                doneChat.title = finalTitle
+                doneChat.lastModifiedAt = actualModTime
+                doneChat.phase = .completed(finishedAt: now)
+                doneChat.currentAction = "Response ready"
+                doneChat.actionIcon = "checkmark.circle.fill"
+                doneChat.errorText = nil
+                doneChat.activeSubagents = 0
+
                 if settings.completionHoldSeconds != 0 && !wasReadLocally && !wasReadInDesktop && !isArchivedOrDeleted {
-                    var doneChat = prevChat
-                    doneChat.title = finalTitle
-                    doneChat.lastModifiedAt = actualModTime
-                    doneChat.phase = .completed(finishedAt: now)
-                    doneChat.currentAction = "Response ready"
-                    doneChat.actionIcon = "checkmark.circle.fill"
-                    doneChat.errorText = nil
-                    doneChat.activeSubagents = 0
                     completedHold[prevId] = doneChat
                 }
 
@@ -7982,6 +8158,9 @@ final class AntigravityMonitor: ObservableObject {
                     chatId: prevId,
                     isWaiting: false
                 )
+                if !isArchivedOrDeleted {
+                    WalkAndTalkEngine.shared.notifyAgentTransition(kind: .workerCompleted, chat: doneChat)
+                }
             }
         }
 
@@ -8002,6 +8181,7 @@ final class AntigravityMonitor: ObservableObject {
                         chatId: chatId,
                         isWaiting: true
                     )
+                    WalkAndTalkEngine.shared.notifyAgentTransition(kind: .workerWaiting, chat: chat)
                 }
             }
             // Clean up alerted tracking for chats no longer waiting
