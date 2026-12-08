@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MacWalkAndTalkSessionController.shared.stopMacSession()
         VoiceWakeManager.shared.stop()
         Task { await AnalyticsEngine.shared.stop() }
         LocalPortsMonitor.shared.stop()
@@ -77,7 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for url in urls {
             guard url.scheme?.lowercased() == "antigravity-hud" else { continue }
             let host = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
-            if host == "orbit" || host == "voice" || host == "summon" {
+            if host == "walk-talk" || host == "walktalk" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let autoStart = comps?.queryItems?.first(where: { $0.name == "start" })?.value != "0"
+                MacWalkAndTalkWindowController.shared.show(autoStart: autoStart)
+            } else if host == "orbit" || host == "voice" || host == "summon" {
                 let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 if let text = comps?.queryItems?.first(where: { $0.name == "text" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !text.isEmpty {
@@ -291,6 +296,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleVoiceWake.state = settings.voiceWakeEnabled ? .on : .off
         menu.addItem(toggleVoiceWake)
 
+        let macLive = MacWalkAndTalkSessionController.shared.isLiveOnMac
+        let wtActive = macLive || WalkAndTalkEngine.shared.isSessionActive
+        let openWalkTalkItem = NSMenuItem(
+            title: wtActive ? "🎧 Walk-and-Talk Dispatcher… (Live)" : "🎧 Walk-and-Talk Dispatcher…",
+            action: #selector(openWalkAndTalkWindow),
+            keyEquivalent: ""
+        )
+        openWalkTalkItem.target = self
+        menu.addItem(openWalkTalkItem)
+
+        let toggleMacWalkTalkItem = NSMenuItem(
+            title: macLive ? "Stop Walk-and-Talk Mic on Mac" : "Start Walk-and-Talk Live on Mac",
+            action: #selector(toggleWalkAndTalkSession),
+            keyEquivalent: ""
+        )
+        toggleMacWalkTalkItem.target = self
+        toggleMacWalkTalkItem.state = macLive ? .on : .off
+        menu.addItem(toggleMacWalkTalkItem)
+
         menu.addItem(.separator())
 
         let devPorts = LocalPortsMonitor.shared.devPorts
@@ -496,6 +520,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func summonVoiceAssistantNow() {
         VoiceWakeManager.shared.summonManually()
+    }
+
+    @objc private func openWalkAndTalkWindow() {
+        MacWalkAndTalkWindowController.shared.show(autoStart: false)
+    }
+
+    @objc private func toggleWalkAndTalkSession() {
+        if MacWalkAndTalkSessionController.shared.isLiveOnMac {
+            MacWalkAndTalkSessionController.shared.stopMacSession()
+        } else {
+            MacWalkAndTalkWindowController.shared.show(autoStart: true)
+        }
     }
 
     @objc private func selectHoldDuration(_ sender: NSMenuItem) {

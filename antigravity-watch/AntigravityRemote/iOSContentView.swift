@@ -401,7 +401,6 @@ private struct DraggableBrowseTabSwitcher: View {
     let activeCount: Int
     var waitingCount: Int = 0
     var completedCount: Int = 0
-    var todayCount: Int = 0
     var onTouchEnd: ((_ didChange: Bool) -> Void)? = nil
 
     @State private var isTouching = false
@@ -492,14 +491,6 @@ private struct DraggableBrowseTabSwitcher: View {
                                         .foregroundStyle(Color.green)
                                         .clipShape(Capsule())
                                 }
-                            } else if tab == .today && todayCount > 0 {
-                                Text("\(todayCount)")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .padding(.horizontal, 4.5)
-                                    .padding(.vertical, 1)
-                                    .background(isHighlighted ? AGYTheme.accent.opacity(0.24) : Color.white.opacity(0.09))
-                                    .foregroundStyle(isHighlighted ? AGYTheme.accent : AGYTheme.textSecondary)
-                                    .clipShape(Capsule())
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -597,10 +588,23 @@ private struct DraggableBrowseTabSwitcher: View {
 struct iOSContentView: View {
     enum BrowseTab: String, CaseIterable, Identifiable {
         case active = "Active"
-        case today = "Today"
         case projects = "Projects"
         case analytics = "Analytics"
         var id: String { rawValue }
+    }
+
+    enum ActiveLabelFilter: Equatable {
+        case all
+        case anyLabel
+        case color(ChatColorTag)
+
+        var sectionKey: String {
+            switch self {
+            case .all: return "all"
+            case .anyLabel: return "any"
+            case .color(let tag): return tag.rawValue
+            }
+        }
     }
 
     @ObservedObject var client = iOSBridgeClient.shared
@@ -612,7 +616,7 @@ struct iOSContentView: View {
     }
 
     /// Equatable, section-namespaced row wrapper so `LazyVStack` never aliases cells across
-    /// `Live`, `Completed`, `Recent`, `Today`, `Pinned`, and `Project` sections when a chat changes phase/color/done.
+    /// `Live`, `Completed`, `Labeled`, `Recent`, `Pinned`, and `Project` sections when a chat changes phase/color/done.
     fileprivate struct SectionedChatRowItem: Identifiable, Equatable {
         let id: String
         let index: Int
@@ -646,9 +650,7 @@ struct iOSContentView: View {
     @State private var didRestoreExpandedProjects = false
     @State private var fullyExpandedProjects: Set<String> = []
     @State private var selectedChat: WatchChatItem?
-    @State private var selectedChatOpenedFromToday = false
-    @State private var todayColorFilter: ChatColorTag? = nil
-    @State private var showDoneInToday: Bool = false
+    @State private var activeLabelFilter: ActiveLabelFilter = .all
     @State private var undoDoneNotice: UndoDoneNotice? = nil
     @State private var recentSearchDebounceTask: Task<Void, Never>?
 
@@ -675,10 +677,9 @@ struct iOSContentView: View {
         }
     }
 
-    private func openChat(_ chat: WatchChatItem, fromToday: Bool = false) {
+    private func openChat(_ chat: WatchChatItem) {
         isSearchFocused = false
         dismissKeyboard()
-        selectedChatOpenedFromToday = fromToday
         client.markCompletedAsSeenLocally(chatId: chat.id)
         let latest = client.chat(byId: chat.id) ?? chat
         selectedChat = client.asIdleIfCompleted(latest)
@@ -703,46 +704,25 @@ struct iOSContentView: View {
         Task { _ = await client.setChatDone(chatId: chat.id, done: done) }
     }
 
-    private var automationProjectIdsSet: Set<String> {
-        Set(client.projects.filter(\.isAutomation).map(\.projectId).filter { !$0.isEmpty })
-    }
-
-    private func isChatActiveToday(_ chat: WatchChatItem) -> Bool {
-        let cal = Calendar.current
-        if let modDate = RelativeTimeParserCache.shared.date(from: chat.lastModifiedAt),
-           cal.isDateInToday(modDate) {
-            return true
-        }
-        if let startDate = RelativeTimeParserCache.shared.date(from: chat.startedAt),
-           cal.isDateInToday(startDate) {
-            return true
-        }
-        if let draft = client.chatDrafts[chat.id], draft.hasAnySavedContent, cal.isDateInToday(draft.updatedAt) {
-            return true
-        }
-        return false
-    }
-
-    private func todayPriorityRank(_ chat: WatchChatItem) -> Int {
+    private func labeledPriorityRank(_ chat: WatchChatItem) -> Int {
         if chat.hasError || chat.isWaiting { return 0 }
         if chat.isCompleted { return 1 }
         if chat.isWorking { return 2 }
-        if client.failedOutboxCount(for: chat.id) > 0 || client.hasDraft(for: chat.id) { return 3 }
-        return 4
+        return 3
     }
 
-    private var allTodayChats: [WatchChatItem] {
-        let autoIds = automationProjectIdsSet
+    private var allLabeledChats: [WatchChatItem] {
         var byId: [String: WatchChatItem] = [:]
 
         func consider(_ raw: WatchChatItem) {
             guard !raw.id.isEmpty else { return }
-            if !raw.projectId.isEmpty && autoIds.contains(raw.projectId) { return }
             let resolved = client.chat(byId: raw.id) ?? raw
-            guard isChatActiveToday(resolved) else { return }
+            guard resolved.resolvedColorTag != nil else { return }
             if let existing = byId[resolved.id] {
-                if existing.isLiveActive && !resolved.isLiveActive { return }
-                if resolved.isLiveActive && !existing.isLiveActive {
+                if ( existing.isLiveActive || existing.isCompleted ) && !( resolved.isLiveActive || resolved.isCompleted ) {
+                    return
+                }
+                if ( resolved.isLiveActive || resolved.isCompleted ) && !( existing.isLiveActive || existing.isCompleted ) {
                     byId[resolved.id] = resolved
                     return
                 }
@@ -755,10 +735,12 @@ struct iOSContentView: View {
         }
 
         for item in client.activeChats { consider(item) }
-        for item in client.todayChats { consider(item) }
+        for item in client.labeledChats { consider(item) }
         for item in client.recentChats { consider(item) }
+        for item in client.searchedRecentChats { consider(item) }
         for item in client.pinnedChats { consider(item) }
-        for group in client.projects where !group.isAutomation {
+        for item in client.todayChats { consider(item) }
+        for group in client.projects {
             for item in group.chats { consider(item) }
         }
 
@@ -766,12 +748,19 @@ struct iOSContentView: View {
         return byId.values
             .filter { item in
                 guard !trimmedSearch.isEmpty else { return true }
-                return item.title.localizedCaseInsensitiveContains(trimmedSearch)
-                    || item.projectName.localizedCaseInsensitiveContains(trimmedSearch)
+                if item.title.localizedCaseInsensitiveContains(trimmedSearch)
+                    || item.projectName.localizedCaseInsensitiveContains(trimmedSearch) {
+                    return true
+                }
+                if let tag = item.resolvedColorTag,
+                   tag.label.localizedCaseInsensitiveContains(trimmedSearch) {
+                    return true
+                }
+                return false
             }
             .sorted { lhs, rhs in
-                let lRank = todayPriorityRank(lhs)
-                let rRank = todayPriorityRank(rhs)
+                let lRank = labeledPriorityRank(lhs)
+                let rRank = labeledPriorityRank(rhs)
                 if lRank != rRank { return lRank < rRank }
                 if lhs.lastModifiedAt != rhs.lastModifiedAt {
                     return lhs.lastModifiedAt > rhs.lastModifiedAt
@@ -780,26 +769,13 @@ struct iOSContentView: View {
             }
     }
 
-    private var openTodayChats: [WatchChatItem] {
-        allTodayChats.filter { !client.isChatDone($0.id) }
-    }
-
-    private var doneTodayChats: [WatchChatItem] {
-        allTodayChats.filter { client.isChatDone($0.id) }
-    }
-
-    private var filteredOpenTodayChats: [WatchChatItem] {
-        guard let colorFilter = todayColorFilter else { return openTodayChats }
-        return openTodayChats.filter { $0.resolvedColorTag == colorFilter }
-    }
-
-    private var needsOlderRecentPagesForToday: Bool {
-        guard client.todayChats.isEmpty, client.isConnected, client.hasMoreRecentChats else { return false }
-        guard let last = client.recentChats.last,
-              let d = RelativeTimeParserCache.shared.date(from: last.lastModifiedAt) else {
-            return false
+    private var filteredLabeledChats: [WatchChatItem] {
+        switch activeLabelFilter {
+        case .all, .anyLabel:
+            return allLabeledChats
+        case .color(let tag):
+            return allLabeledChats.filter { $0.resolvedColorTag == tag }
         }
-        return Calendar.current.isDateInToday(d)
     }
 
     private var filteredActiveChats: [WatchChatItem] {
@@ -889,13 +865,12 @@ struct iOSContentView: View {
                     // Custom sleek top header bar matching Antigravity mobile
                     topHeaderBar
 
-                    // Sleek matte-dark 4-tab switcher: Active | Today | Projects | Analytics (tap + Apple-style press & slide)
+                    // Sleek matte-dark 3-tab switcher: Active | Projects | Analytics (tap + Apple-style press & slide)
                     DraggableBrowseTabSwitcher(
                         selectedTab: $selectedTab,
                         activeCount: client.activeCount,
                         waitingCount: client.waitingCount,
                         completedCount: client.completedCount,
-                        todayCount: openTodayChats.count,
                         onTouchEnd: { didChange in
                             if showSearch {
                                 if searchText.isEmpty || !didChange {
@@ -909,6 +884,8 @@ struct iOSContentView: View {
                     )
                     .padding(.horizontal, 14)
                     .padding(.bottom, 8)
+
+                    WalkAndTalkLiveBannerContainer()
 
                     if showSearch {
                         HStack(spacing: 8) {
@@ -1014,11 +991,18 @@ struct iOSContentView: View {
                             }
 
                             if selectedTab == .active {
-                                let liveChats = filteredLiveChats
-                                let completedChats = filteredCompletedChats
+                                activeLabelFilterStrip
 
-                                // Active running / waiting / background agents
-                                if !liveChats.isEmpty || completedChats.isEmpty {
+                                if activeLabelFilter != .all {
+                                    activeLabeledSectionContentView
+                                } else {
+                                    savedDraftNotesSectionView
+
+                                    let liveChats = filteredLiveChats
+                                    let completedChats = filteredCompletedChats
+
+                                    // Active running / waiting / background agents
+                                    if !liveChats.isEmpty || completedChats.isEmpty {
                                     Text(liveChats.isEmpty ? "Active" : "Active (\(liveChats.count))")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(AGYTheme.textSecondary)
@@ -1254,8 +1238,7 @@ struct iOSContentView: View {
                                             .padding(.vertical, 12)
                                     }
                                 }
-                            } else if selectedTab == .today {
-                                todayTabContentView
+                                }
                             } else if selectedTab == .projects {
                                 // Projects tab: collapsible Pinned section + collapsible project folders
                                 if !filteredPinnedChats.isEmpty {
@@ -1402,20 +1385,8 @@ struct iOSContentView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $selectedChat) { chat in
-                let nextCandidate: WatchChatItem? = {
-                    guard selectedChatOpenedFromToday else { return nil }
-                    let openList = filteredOpenTodayChats
-                    return openList.first(where: { $0.id != chat.id })
-                }()
-                iOSChatDetailView(
-                    chat: chat,
-                    openedFromToday: selectedChatOpenedFromToday,
-                    nextTodayChat: nextCandidate,
-                    onOpenNextTodayChat: { next in
-                        openChat(next, fromToday: true)
-                    }
-                )
-                .id(chat.id)
+                iOSChatDetailView(chat: chat)
+                    .id(chat.id)
             }
             .onChange(of: selectedChat) { oldChat, newChat in
                 if oldChat != nil && newChat == nil {
@@ -1431,6 +1402,7 @@ struct iOSContentView: View {
             .sheet(isPresented: $showLivePreviewsHub) {
                 LivePreviewsHubSheet()
             }
+            .modifier(WalkAndTalkCockpitSheetPresenter())
             .sheet(isPresented: $showQRScanner) {
                 QRScannerSheet { scanned in
                     _ = client.applyPairingString(scanned)
@@ -1540,7 +1512,7 @@ struct iOSContentView: View {
         if showSearch {
             closeSearch()
         }
-        let hadCoveringPresentation = showSettings || showLivePreviewsHub || showQRScanner || newChatRequest != nil || showArchivedChats
+        let hadCoveringPresentation = showSettings || showLivePreviewsHub || showQRScanner || newChatRequest != nil || showArchivedChats || WalkAndTalkSessionManager.shared.isCockpitPresented
         if hadCoveringPresentation {
             UIView.setAnimationsEnabled(false)
             showSettings = false
@@ -1548,6 +1520,7 @@ struct iOSContentView: View {
             showQRScanner = false
             newChatRequest = nil
             showArchivedChats = false
+            WalkAndTalkSessionManager.shared.isCockpitPresented = false
             DispatchQueue.main.async {
                 UIView.setAnimationsEnabled(true)
             }
@@ -1614,6 +1587,10 @@ struct iOSContentView: View {
             }
 
             Spacer()
+
+            WalkAndTalkHeaderButton {
+                if showSearch { closeSearch() }
+            }
 
             Button {
                 if showSearch { closeSearch() }
@@ -2036,140 +2013,103 @@ struct iOSContentView: View {
     }
 
     @ViewBuilder
-    private var todayTabContentView: some View {
-        let openList = openTodayChats
-        let doneList = doneTodayChats
-        let visibleOpen = filteredOpenTodayChats
-        let newChatDrafts = client.unsentNewChatDrafts()
-        let activeColorCounts: [(tag: ChatColorTag, count: Int)] = ChatColorTag.allCases.compactMap { tag in
-            let c = openList.filter { $0.resolvedColorTag == tag }.count
-            return c > 0 ? (tag, c) : nil
+    private var activeLabelFilterStrip: some View {
+        let labeledList = allLabeledChats
+        let colorCounts: [(tag: ChatColorTag, count: Int)] = ChatColorTag.allCases.compactMap { tag in
+            let count = labeledList.filter { $0.resolvedColorTag == tag }.count
+            if count > 0 || activeLabelFilter == .color(tag) {
+                return (tag, count)
+            }
+            return nil
         }
 
-        // Today header bar + quick Note/Chat button + Done toggle
-        HStack(spacing: 8) {
-            Text(openList.isEmpty ? "Today" : "Today (\(openList.count))")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(AGYTheme.textSecondary)
-
-            Spacer()
-
-            if !doneList.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                let allSelected = (activeLabelFilter == .all)
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showDoneInToday.toggle()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeLabelFilter = .all
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: showDoneInToday ? "checkmark.circle.fill" : "checkmark.circle")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(showDoneInToday ? "Hide done (\(doneList.count))" : "Done (\(doneList.count))")
-                            .font(.system(size: 11, weight: .medium))
+                    Text("All")
+                        .font(.system(size: 11.5, weight: allSelected ? .bold : .medium))
+                        .foregroundStyle(allSelected ? Color.black : AGYTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(allSelected ? AGYTheme.accent : AGYTheme.surface)
+                        .overlay(Capsule().stroke(allSelected ? Color.clear : AGYTheme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                let anyLabeledSelected = (activeLabelFilter == .anyLabel)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeLabelFilter = anyLabeledSelected ? .all : .anyLabel
                     }
-                    .foregroundStyle(showDoneInToday ? Color.green : AGYTheme.textSecondary)
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 4)
-                    .background(showDoneInToday ? Color.green.opacity(0.16) : AGYTheme.surface)
-                    .overlay(
-                        Capsule().stroke(showDoneInToday ? Color.green.opacity(0.45) : AGYTheme.border, lineWidth: 1)
-                    )
+                } label: {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: "tag.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("Labeled (\(labeledList.count))")
+                            .font(.system(size: 11.5, weight: anyLabeledSelected ? .bold : .medium))
+                    }
+                    .foregroundStyle(anyLabeledSelected ? Color.black : AGYTheme.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(anyLabeledSelected ? AGYTheme.accent : AGYTheme.surface)
+                    .overlay(Capsule().stroke(anyLabeledSelected ? Color.clear : AGYTheme.border, lineWidth: 1))
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-            }
 
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                newChatRequest = NewChatSheetRequest(projectId: "outside-of-project", prompt: "")
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("New / Note")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(AGYTheme.accent)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(AGYTheme.accent.opacity(0.14))
-                .overlay(Capsule().stroke(AGYTheme.accent.opacity(0.32), lineWidth: 1))
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, activeColorCounts.isEmpty ? 6 : 4)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if showSearch { closeSearch() }
-        }
-
-        // Quick 1-tap color label filter strip when any Today chat has a color tag
-        if !activeColorCounts.isEmpty || todayColorFilter != nil {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    let allSelected = (todayColorFilter == nil)
+                ForEach(colorCounts, id: \.tag.id) { pair in
+                    let isSelected = (activeLabelFilter == .color(pair.tag))
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(.easeInOut(duration: 0.15)) {
-                            todayColorFilter = nil
+                            activeLabelFilter = isSelected ? .all : .color(pair.tag)
                         }
                     } label: {
-                        Text("All (\(openList.count))")
-                            .font(.system(size: 11, weight: allSelected ? .bold : .medium))
-                            .foregroundStyle(allSelected ? Color.black : AGYTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(allSelected ? AGYTheme.accent : AGYTheme.surface)
-                            .overlay(Capsule().stroke(allSelected ? Color.clear : AGYTheme.border, lineWidth: 1))
-                            .clipShape(Capsule())
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(pair.tag.color)
+                                .frame(width: 7.5, height: 7.5)
+                            Text("\(pair.tag.label) (\(pair.count))")
+                                .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? AGYTheme.textPrimary : AGYTheme.textSecondary)
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 5)
+                        .background(isSelected ? pair.tag.color.opacity(0.24) : AGYTheme.surface)
+                        .overlay(
+                            Capsule().stroke(
+                                isSelected ? pair.tag.color.opacity(0.88) : AGYTheme.border,
+                                lineWidth: 1
+                            )
+                        )
+                        .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-
-                    ForEach(activeColorCounts, id: \.tag.id) { pair in
-                        let isSelected = (todayColorFilter == pair.tag)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                todayColorFilter = isSelected ? nil : pair.tag
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(pair.tag.color)
-                                    .frame(width: 7.5, height: 7.5)
-                                Text("\(pair.tag.label) (\(pair.count))")
-                                    .font(.system(size: 11, weight: isSelected ? .bold : .medium))
-                            }
-                            .foregroundStyle(isSelected ? AGYTheme.textPrimary : AGYTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(isSelected ? pair.tag.color.opacity(0.24) : AGYTheme.surface)
-                            .overlay(
-                                Capsule().stroke(
-                                    isSelected ? pair.tag.color.opacity(0.85) : AGYTheme.border,
-                                    lineWidth: 1
-                                )
-                            )
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 9)
+            .padding(.bottom, 3)
         }
+    }
 
-        // Unsent New Chat / Scratchpad drafts saved locally on iPhone
+    @ViewBuilder
+    private var savedDraftNotesSectionView: some View {
+        let newChatDrafts = client.unsentNewChatDrafts()
         if !newChatDrafts.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text("Saved Draft Notes (\(newChatDrafts.count))")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.orange.opacity(0.92))
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, 10)
                 .padding(.bottom, 4)
 
             ForEach(newChatDrafts) { item in
@@ -2227,345 +2167,114 @@ struct iOSContentView: View {
                     .padding(.leading, 16)
             }
         }
+    }
 
-        if visibleOpen.isEmpty {
-            VStack(spacing: 8) {
+    @ViewBuilder
+    private var activeLabeledSectionContentView: some View {
+        let visibleLabeled = filteredLabeledChats
+        let headerTitle: String = {
+            switch activeLabelFilter {
+            case .all, .anyLabel:
+                return "Labeled (\(visibleLabeled.count))"
+            case .color(let tag):
+                return "\(tag.label) (\(visibleLabeled.count))"
+            }
+        }()
+
+        HStack(spacing: 6) {
+            if case .color(let tag) = activeLabelFilter {
+                Circle()
+                    .fill(tag.color)
+                    .frame(width: 8, height: 8)
+            } else {
+                Image(systemName: "tag.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AGYTheme.accent)
+            }
+            Text(headerTitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AGYTheme.textSecondary)
+
+            Spacer()
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    activeLabelFilter = .all
+                }
+            } label: {
+                Text("Show all")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AGYTheme.accent)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 3.5)
+                    .background(AGYTheme.surface)
+                    .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if showSearch { closeSearch() }
+        }
+
+        if visibleLabeled.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Image(systemName: openList.isEmpty && !doneList.isEmpty ? "checkmark.seal.fill" : "sun.max")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(openList.isEmpty && !doneList.isEmpty ? Color.green : AGYTheme.textMuted)
+                    Image(systemName: "tag")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AGYTheme.textMuted)
                     Text(
-                        todayColorFilter != nil
-                            ? "No open chats with \(todayColorFilter!.label) label today"
-                            : (openList.isEmpty && !doneList.isEmpty
-                                ? "All caught up for today (\(doneList.count) done)"
-                                : (client.isConnected ? "No open chats from today" : "Connecting to Mac..."))
+                        {
+                            if case .color(let tag) = activeLabelFilter {
+                                return "No chats with \(tag.label) label"
+                            }
+                            return searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? "No color-labeled chats yet"
+                                : "No labeled chats match your search"
+                        }()
                     )
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(AGYTheme.textSecondary)
-                    Spacer()
-                }
-                if todayColorFilter != nil {
-                    HStack {
-                        Button {
-                            todayColorFilter = nil
-                        } label: {
-                            Text("Show all today's chats")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AGYTheme.accent)
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 16)
-        } else {
-            let todayEntries = visibleOpen.map {
-                SectionedChatRowItem(
-                    section: "today-open",
-                    chat: $0,
-                    extraKey: client.draftBadgeLabel(for: $0.id) ?? ""
-                )
-            }
-            ForEach(todayEntries) { entry in
-                let chat = entry.chat
-                SwipeableChatRow(
-                    onTap: { openChat(chat, fromToday: true) },
-                    onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
-                    onArchive: { markChatDoneWithUndo(chat, done: true) },
-                    pinTitle: chat.pinned ? "Unpin" : "Pin",
-                    pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill",
-                    archiveTitle: "Done",
-                    archiveIcon: "checkmark.circle.fill",
-                    archiveColor: Color(red: 0.14, green: 0.72, blue: 0.36)
-                ) {
-                    todayChatRow(chat: chat, isDoneRow: false)
                 }
 
-                Rectangle()
-                    .fill(AGYTheme.divider)
-                    .frame(height: 1)
-                    .padding(.leading, 48)
-            }
-        }
-
-        // Automatically fetch any older recent pages if `todayChats` wasn't supplied and today had >20 chats
-        if needsOlderRecentPagesForToday {
-            Color.clear
-                .frame(height: 1)
-                .task(id: "today-page-\(client.recentChats.count)") {
-                    _ = await client.loadMoreRecentChats()
-                }
-        }
-
-        // Optional revealed Done section (hidden by default so completed items disappear from Today!)
-        if showDoneInToday && !doneList.isEmpty {
-            Text("Completed Today (\(doneList.count))")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color.green.opacity(0.85))
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 4)
-
-            let doneEntries = doneList.map {
-                SectionedChatRowItem(
-                    section: "today-done",
-                    chat: $0,
-                    extraKey: client.draftBadgeLabel(for: $0.id) ?? ""
-                )
-            }
-            ForEach(doneEntries) { entry in
-                let chat = entry.chat
-                SwipeableChatRow(
-                    onTap: { openChat(chat, fromToday: false) },
-                    onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
-                    onArchive: { markChatDoneWithUndo(chat, done: false) },
-                    pinTitle: chat.pinned ? "Unpin" : "Pin",
-                    pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill",
-                    archiveTitle: "Reopen",
-                    archiveIcon: "arrow.uturn.backward.circle.fill",
-                    archiveColor: AGYTheme.accent
-                ) {
-                    todayChatRow(chat: chat, isDoneRow: true)
-                }
-
-                Rectangle()
-                    .fill(AGYTheme.divider)
-                    .frame(height: 1)
-                    .padding(.leading, 48)
-            }
-        }
-    }
-
-    private func todayChatRow(chat: WatchChatItem, isDoneRow: Bool) -> some View {
-        let unsentCount = client.failedOutboxCount(for: chat.id)
-        let draftBadge = client.draftBadgeLabel(for: chat.id)
-        let draftSnippet = client.draftPreviewSnippet(for: chat.id)
-        let rowIdentity = "today|\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(chat.activeSubagents)|\(chat.lastModifiedAt)|\(chat.pinned)|\(chat.colorTag ?? "")|\(isDoneRow)|\(chat.errorText ?? "")|\(unsentCount)|\(draftBadge ?? "")|\(draftSnippet ?? "")"
-
-        return HStack(alignment: .center, spacing: 10) {
-            // 1-tap Mark Done / Reopen check circle
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    markChatDoneWithUndo(chat, done: !isDoneRow)
-                }
-            } label: {
-                Image(systemName: isDoneRow ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(isDoneRow ? Color.green : AGYTheme.textMuted.opacity(0.9))
-                    .frame(width: 28, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isDoneRow ? "Reopen chat in Today" : "Mark chat as Done")
-
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 5) {
-                    if chat.isLiveActive || chat.isCompleted {
-                        Circle()
-                            .fill(chat.hasError ? Color.red : phaseColor(chat.phase))
-                            .frame(width: 6, height: 6)
-                    }
-                    if showPinBadgeInToday(chat) {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.16))
-                    }
-                    Text(chat.title)
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(isDoneRow ? AGYTheme.textSecondary : AGYTheme.textPrimary)
-                        .strikethrough(isDoneRow, color: AGYTheme.textMuted)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 5) {
-                    Text(chat.projectName)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(phaseColor(chat.phase))
-                    if let badge = draftBadge, unsentCount == 0 {
-                        Text(badge)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.orange)
-                    } else if chat.isLiveActive {
-                        Text(chat.phaseLabel)
-                            .font(.system(size: 11, weight: chat.hasError ? .medium : .regular))
-                            .foregroundStyle(chat.hasError ? Color(red: 0.98, green: 0.45, blue: 0.45) : AGYTheme.textSecondary)
-                            .lineLimit(1)
-                        if chat.activeSubagents > 0 {
-                            Text("+\(chat.activeSubagents)")
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color.purple)
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
-                                .background(Color.purple.opacity(0.18))
-                                .clipShape(Capsule())
-                        }
-                    } else if chat.isCompleted {
-                        Text("New reply ✓")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Color.green.opacity(0.88))
-                            .lineLimit(1)
-                    }
-                }
-
-                if let snippet = draftSnippet, unsentCount == 0 {
-                    Text(snippet)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AGYTheme.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 6)
-
-            // 1-tap Color Label menu directly on the Today row
-            Menu {
-                ForEach(ChatColorTag.allCases) { tag in
-                    Button {
-                        let next = (chat.resolvedColorTag == tag) ? nil : tag.rawValue
-                        Task { _ = await client.setChatColor(chatId: chat.id, color: next) }
-                    } label: {
-                        Label {
-                            Text(chat.resolvedColorTag == tag ? "\(tag.label) ✓" : tag.label)
-                        } icon: {
-                            Image(uiImage: tag.menuDotImage())
-                        }
-                    }
-                }
-                if chat.resolvedColorTag != nil {
-                    Divider()
-                    Button(role: .destructive) {
-                        Task { _ = await client.setChatColor(chatId: chat.id, color: nil) }
-                    } label: {
-                        Label("Clear Color", systemImage: "xmark.circle")
-                    }
-                }
-            } label: {
-                if let tag = chat.resolvedColorTag {
-                    Circle()
-                        .fill(tag.color)
-                        .frame(width: 11, height: 11)
-                        .overlay(Circle().stroke(Color.white.opacity(0.32), lineWidth: 0.8))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                } else {
-                    Image(systemName: "tag")
-                        .font(.system(size: 12.5, weight: .medium))
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   activeLabelFilter == .anyLabel {
+                    Text("Long-press any chat row or tap the color dot inside a chat to tag it.")
+                        .font(.system(size: 12))
                         .foregroundStyle(AGYTheme.textMuted)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
                 }
             }
-            .accessibilityLabel("Set color tag")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        } else {
+            let sectionName = "active-labeled-\(activeLabelFilter.sectionKey)"
+            let labeledEntries = visibleLabeled.map {
+                SectionedChatRowItem(section: sectionName, chat: $0)
+            }
+            ForEach(labeledEntries) { entry in
+                let chat = entry.chat
+                SwipeableChatRow(
+                    onTap: { openChat(chat) },
+                    onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
+                    onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
+                    pinTitle: chat.pinned ? "Unpin" : "Pin",
+                    pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
+                ) {
+                    flatChatRow(chat: chat, showProject: true)
+                }
 
-            if unsentCount > 0 {
-                Text("Unsent")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.red.opacity(0.16))
-                    .clipShape(Capsule())
-            } else if chat.hasError {
-                Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    Task { _ = await client.retryChat(chatId: chat.id, projectId: chat.projectId) }
-                } label: {
-                    Text("Retry")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(Color.red.opacity(0.16))
-                        .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            } else if chat.isWaiting {
-                Text("Reply")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.18))
-                    .overlay(Capsule().stroke(Color.orange.opacity(0.4), lineWidth: 1))
-                    .clipShape(Capsule())
-            } else {
-                Text(formatRelativeTime(chat.lastModifiedAt))
-                    .font(.system(size: 12))
-                    .foregroundStyle(AGYTheme.textMuted)
-                    .frame(minWidth: 26, alignment: .trailing)
-            }
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 14)
-        .padding(.vertical, 8.5)
-        .background {
-            if let tag = chat.resolvedColorTag {
-                LinearGradient(
-                    colors: [tag.color.opacity(0.15), .clear],
-                    startPoint: .leading,
-                    endPoint: .center
-                )
-            }
-        }
-        .overlay(alignment: .leading) {
-            if let tag = chat.resolvedColorTag {
                 Rectangle()
-                    .fill(tag.color)
-                    .frame(width: 3)
+                    .fill(AGYTheme.divider)
+                    .frame(height: 1)
+                    .padding(.leading, 16)
             }
         }
-        .contentShape(Rectangle())
-        .contextMenu {
-            Button {
-                markChatDoneWithUndo(chat, done: !isDoneRow)
-            } label: {
-                Label(
-                    isDoneRow ? "Reopen in Today" : "Mark as Done",
-                    systemImage: isDoneRow ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                )
-            }
-            Menu("Color Tag") {
-                ForEach(ChatColorTag.allCases) { tag in
-                    Button {
-                        let next = (chat.resolvedColorTag == tag) ? nil : tag.rawValue
-                        Task { _ = await client.setChatColor(chatId: chat.id, color: next) }
-                    } label: {
-                        Label {
-                            Text(chat.resolvedColorTag == tag ? "\(tag.label) ✓" : tag.label)
-                        } icon: {
-                            Image(uiImage: tag.menuDotImage())
-                        }
-                    }
-                }
-                if chat.resolvedColorTag != nil {
-                    Divider()
-                    Button(role: .destructive) {
-                        Task { _ = await client.setChatColor(chatId: chat.id, color: nil) }
-                    } label: {
-                        Label("Clear Color", systemImage: "xmark.circle")
-                    }
-                }
-            }
-            Button {
-                Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) }
-            } label: {
-                Label(chat.pinned ? "Unpin" : "Pin", systemImage: chat.pinned ? "pin.slash" : "pin")
-            }
-            Button(role: .destructive) {
-                Task { _ = await client.archiveChat(chatId: chat.id) }
-            } label: {
-                Label("Archive", systemImage: "archivebox")
-            }
-        }
-        .id(rowIdentity)
-    }
-
-    private func showPinBadgeInToday(_ chat: WatchChatItem) -> Bool {
-        chat.pinned
     }
 
     private func flatChatRow(
@@ -2720,7 +2429,7 @@ struct iOSContentView: View {
                 markChatDoneWithUndo(chat, done: !isDone)
             } label: {
                 Label(
-                    isDone ? "Reopen in Today" : "Mark as Done",
+                    isDone ? "Unmark Done" : "Mark as Done",
                     systemImage: isDone ? "arrow.uturn.backward.circle" : "checkmark.circle"
                 )
             }
@@ -3733,9 +3442,6 @@ struct iOSProjectChatsView: View {
 
 struct iOSChatDetailView: View {
     let chat: WatchChatItem
-    var openedFromToday: Bool = false
-    var nextTodayChat: WatchChatItem? = nil
-    var onOpenNextTodayChat: ((WatchChatItem) -> Void)? = nil
 
     @ObservedObject var client = iOSBridgeClient.shared
     @FocusState private var isComposerFocused: Bool
@@ -3790,16 +3496,8 @@ struct iOSChatDetailView: View {
     @State private var selectedListItems: [AGYSelectableListItem] = []
     @State private var isSelectedItemsTrayExpanded = false
 
-    init(
-        chat: WatchChatItem,
-        openedFromToday: Bool = false,
-        nextTodayChat: WatchChatItem? = nil,
-        onOpenNextTodayChat: ((WatchChatItem) -> Void)? = nil
-    ) {
+    init(chat: WatchChatItem) {
         self.chat = chat
-        self.openedFromToday = openedFromToday
-        self.nextTodayChat = nextTodayChat
-        self.onOpenNextTodayChat = onOpenNextTodayChat
         let client = iOSBridgeClient.shared
         let resolvedChat = client.chat(byId: chat.id) ?? chat
         if let stream = client.cachedChatStream(for: chat.id) {
@@ -4046,14 +3744,14 @@ struct iOSChatDetailView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Toggle color label picker")
 
-                    // 1-tap Mark Done Toggle Pill (removes chat from Today tab!)
+                    // 1-tap Mark Done Toggle Pill
                     Button {
                         let targetDone = !isChatDone
                         Task {
                             let res = await client.setChatDone(chatId: liveChat.id, done: targetDone)
                             bannerIsError = !res.ok
                             let msg = res.ok
-                                ? (res.done ? "✓ Marked Done (hidden from Today)" : "Reopened in Today")
+                                ? (res.done ? "✓ Marked as Done" : "Unmarked Done")
                                 : (res.error ?? "Failed to update Done state")
                             statusBanner = msg
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
@@ -4077,29 +3775,7 @@ struct iOSChatDetailView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isChatDone ? "Reopen chat in Today" : "Mark chat as Done")
-
-                    if isChatDone, openedFromToday, let nextChat = nextTodayChat {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            persistCurrentChatDraftState(immediate: true)
-                            onOpenNextTodayChat?(nextChat)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text("Next")
-                                    .font(.system(size: 11, weight: .bold))
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 9.5, weight: .bold))
-                            }
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 8.5)
-                            .padding(.vertical, 4)
-                            .background(AGYTheme.accent)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open next chat in Today")
-                    }
+                    .accessibilityLabel(isChatDone ? "Unmark chat as Done" : "Mark chat as Done")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)

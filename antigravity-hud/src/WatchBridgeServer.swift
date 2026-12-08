@@ -199,6 +199,7 @@ final class WatchBridgeServer {
         let recentIdle = monitor.fetchRecentIdleChats(limit: 20).map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let todayIdle = monitor.fetchTodayIdleChats().map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let pinnedChats = monitor.fetchPinnedChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
+        let labeledChats = monitor.fetchLabeledChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
         let recentChatsTotal = monitor.countRecentIdleChats()
         let archivedChatsTotal = monitor.countArchivedChats()
         let projectsPayload = monitor.fetchProjectsWithChats(maxPerProject: 12).map { group -> [String: Any] in
@@ -229,11 +230,14 @@ final class WatchBridgeServer {
             "recentChats": recentIdle,
             "todayChats": todayIdle,
             "pinnedChats": pinnedChats,
+            "labeledChats": labeledChats,
             "recentChatsTotal": recentChatsTotal,
             "archivedChatsTotal": archivedChatsTotal,
             "projects": projectsPayload,
             "chatColors": monitor.chatColorTags,
-            "chatDone": monitor.chatDoneStates
+            "chatDone": monitor.chatDoneStates,
+            "walkTalkActive": WalkAndTalkEngine.shared.isSessionActive,
+            "walkTalkSeq": WalkAndTalkEngine.shared.latestEventSeq
         ]
     }
 
@@ -927,6 +931,86 @@ final class WatchBridgeServer {
         if (req.method == "GET" || req.method == "POST") && req.path == "/api/voice/summon" {
             VoiceWakeManager.shared.summonManually(fromExternalTrigger: true)
             return .json(["ok": true, "message": "Summoned voice assistant"])
+        }
+
+        // MARK: Walk-and-Talk Dispatcher Endpoints (Live AirPods Multi-Idea Voice Channel)
+
+        // GET /api/walk-talk/state?after=0 — Poll / sync Walk-and-Talk session tasks, local model status & queued ear-briefs
+        if req.method == "GET" && req.path == "/api/walk-talk/state" {
+            let afterSeq = Int64(req.query["after"] ?? "0") ?? 0
+            let inlineAudio = (req.query["inlineAudio"] ?? "0") == "1"
+            let payload = await WalkAndTalkEngine.shared.buildStatePayload(
+                afterSeq: afterSeq,
+                includeInlineAudioOnLatest: inlineAudio
+            )
+            return .json(payload)
+        }
+
+        // POST /api/walk-talk/start — Activate Walk-and-Talk live channel, pre-warm local MLX STT/TTS & Ollama
+        if req.method == "POST" && req.path == "/api/walk-talk/start" {
+            let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+            let lang = (obj["lang"] as? String) ?? req.query["lang"] ?? "auto"
+            let announce = (obj["announce"] as? Bool) ?? ((req.query["announce"] ?? "1") != "0")
+            let payload = await WalkAndTalkEngine.shared.startSession(
+                preferredLanguage: lang,
+                announceGreeting: announce
+            )
+            return .json(payload)
+        }
+
+        // POST /api/walk-talk/stop — End Walk-and-Talk live channel
+        if req.method == "POST" && req.path == "/api/walk-talk/stop" {
+            return .json(WalkAndTalkEngine.shared.stopSession(keepIfMacLocalLive: true))
+        }
+
+        // POST /api/walk-talk/turn?lang=auto — Submit recorded AirPods utterance (.m4a/.wav) or JSON {text} for multi-idea fan-out
+        if req.method == "POST" && req.path == "/api/walk-talk/turn" {
+            let lang = req.query["lang"] ?? "auto"
+            let contentType = (req.headers["content-type"] ?? "").lowercased()
+
+            if contentType.contains("application/json"),
+               let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+               let text = obj["text"] as? String {
+                let textLang = (obj["lang"] as? String) ?? lang
+                let res = await WalkAndTalkEngine.shared.processTextTurn(text: text, languageHint: textLang)
+                let ok = (res["ok"] as? Bool) == true
+                return .json(res, statusCode: ok ? 200 : 422, statusText: ok ? "OK" : "Unprocessable Entity")
+            }
+
+            guard !req.body.isEmpty else {
+                return .json(["ok": false, "error": "Empty audio payload"], statusCode: 400, statusText: "Bad Request")
+            }
+
+            let ext = contentType.contains("wav") ? "wav" : "m4a"
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("agy_walktalk_\(UUID().uuidString).\(ext)")
+            do {
+                try req.body.write(to: tempURL)
+            } catch {
+                return .json(["ok": false, "error": "Failed to write temporary audio"], statusCode: 500, statusText: "Internal Server Error")
+            }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+
+            let res = await WalkAndTalkEngine.shared.processVoiceTurn(audioURL: tempURL, languageHint: lang)
+            let ok = (res["ok"] as? Bool) == true
+            return .json(res, statusCode: ok ? 200 : 422, statusText: ok ? "OK" : "Unprocessable Entity")
+        }
+
+        // GET /api/walk-talk/audio/{eventId} — Stream pre-synthesized local neural TTS audio for ear-briefs
+        if req.method == "GET" && req.path.hasPrefix("/api/walk-talk/audio/") {
+            let eventId = String(req.path.dropFirst("/api/walk-talk/audio/".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !eventId.isEmpty,
+                  let audio = WalkAndTalkEngine.shared.audioForEvent(id: eventId) else {
+                return .json(["ok": false, "error": "Audio event not found"], statusCode: 404, statusText: "Not Found")
+            }
+            return HTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                body: audio.data,
+                contentType: audio.mimeType,
+                cacheControl: "private, max-age=600"
+            )
         }
 
         // POST /api/voice/new-chat — Create a new Antigravity chat from Siri / Shortcut text with voice project routing
@@ -1662,6 +1746,18 @@ final class WatchBridgeServer {
 
     private static func transcribeAudioFile(url: URL, localeId: String) async -> (text: String?, error: String?) {
         let preferWhisper = await MainActor.run { HUDSettings.shared.useWhisperTranscription }
+        if preferWhisper {
+            let langHint = localeId.lowercased().hasPrefix("ru") ? "ru" : "auto"
+            let mlxRes = await LocalVoiceDaemonManager.shared.transcribe(audioURL: url, languageHint: langHint)
+            if let text = mlxRes.text, !text.isEmpty {
+                return (text, nil)
+            }
+        }
+        return await transcribeAudioFileShared(url: url, localeId: localeId)
+    }
+
+    static func transcribeAudioFileShared(url: URL, localeId: String) async -> (text: String?, error: String?) {
+        let preferWhisper = await MainActor.run { HUDSettings.shared.useWhisperTranscription }
         if preferWhisper, let whisperText = await transcribeWithWhisperCLI(url: url, localeId: localeId) {
             return (whisperText, nil)
         }
@@ -1780,9 +1876,11 @@ final class WatchBridgeServer {
       .c-swatch{width:24px;height:24px;border-radius:50%;border:2px solid transparent;cursor:pointer;flex:0 0 auto;padding:0;transition:transform .1s}
       .c-swatch.active{border-color:#fff;transform:scale(1.12)}
       .c-clear{background:var(--card2);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;flex:0 0 auto}
-      .tabs{display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:11px;padding:3px;margin:10px 0 12px}
-      .tab{flex:1;background:transparent;border:none;color:var(--muted);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px}
-      .tab.active{background:var(--card2);color:var(--text)}
+      .label-strip{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:8px 0 6px;scrollbar-width:none}
+      .label-strip::-webkit-scrollbar{display:none}
+      .l-chip{display:inline-flex;align-items:center;gap:5px;background:var(--card);border:1px solid var(--border);color:var(--muted);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer;flex:0 0 auto;white-space:nowrap}
+      .l-chip.active{background:var(--cyan);border-color:var(--cyan);color:#04121d;font-weight:700}
+      .l-chip.color-active{color:var(--text);font-weight:700}
       .done-btn{background:rgba(74,222,128,.14);border:1px solid rgba(74,222,128,.4);color:var(--green);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;flex:0 0 auto}
       .done-btn.is-done{background:var(--green);color:#041a0d}
       .draft-tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(251,146,60,.16);color:var(--orange)}
@@ -1797,10 +1895,7 @@ final class WatchBridgeServer {
       <h1>Antigravity</h1>
       <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
     </header>
-    <div class="tabs">
-      <button id="tabActive" class="tab active" type="button" onclick="setTab('active')">Active</button>
-      <button id="tabToday" class="tab" type="button" onclick="setTab('today')">Today <span id="todayCount" class="badge" style="display:none">0</span></button>
-    </div>
+    <div id="labelFilterBar" class="label-strip"></div>
     <div id="list"></div>
 
     <div id="detail">
@@ -1840,7 +1935,7 @@ final class WatchBridgeServer {
 
     <script>
     let currentChat = null;
-    let currentTab = localStorage.getItem('agy_mobile_tab') || 'active';
+    let activeLabelFilter = 'all';
     let lastData = null;
     let lastMessages = [];
     let lastQueued = [];
@@ -1862,11 +1957,12 @@ final class WatchBridgeServer {
       persistDrafts();
     }
 
-    function setTab(tab){
-      currentTab = (tab === 'today') ? 'today' : 'active';
-      localStorage.setItem('agy_mobile_tab', currentTab);
-      document.getElementById('tabActive').className = 'tab' + (currentTab==='active' ? ' active' : '');
-      document.getElementById('tabToday').className = 'tab' + (currentTab==='today' ? ' active' : '');
+    function setLabelFilter(filter){
+      if(filter !== 'all' && activeLabelFilter === filter){
+        activeLabelFilter = 'all';
+      } else {
+        activeLabelFilter = filter || 'all';
+      }
       if(lastData) renderList(lastData);
     }
 
@@ -1897,27 +1993,20 @@ final class WatchBridgeServer {
       return fresh.concat(tail);
     }
 
-    function isSameLocalDay(iso){
-      if(!iso) return false;
-      const dt = new Date(iso);
-      if(isNaN(dt.getTime())) return false;
-      const now = new Date();
-      return dt.getFullYear()===now.getFullYear() && dt.getMonth()===now.getMonth() && dt.getDate()===now.getDate();
-    }
-
-    function todayOpenChats(d){
+    function allLabeledChats(d){
       if(!d) return [];
-      const doneMap = d.chatDone || {};
       const colors = d.chatColors || {};
+      const doneMap = d.chatDone || {};
       const byId = new Map();
-      const candidates = [...(d.chats||[]), ...(d.todayChats||[]), ...mergedRecentChats(d)];
+      const projChats = (d.projects || []).flatMap(p => (p && p.chats) || []);
+      const candidates = [...(d.chats||[]), ...(d.labeledChats||[]), ...(d.pinnedChats||[]), ...mergedRecentChats(d), ...projChats];
       for(const raw of candidates){
-        if(!raw || !raw.id || byId.has(raw.id)) continue;
+        if(!raw || !raw.id) continue;
         const c = Object.assign({}, raw);
         if(colors[c.id] !== undefined) c.colorTag = colors[c.id];
         if(doneMap[c.id] !== undefined) c.isDone = !!doneMap[c.id];
-        if(c.isDone) continue;
-        if(isSameLocalDay(c.lastModifiedAt) || isSameLocalDay(c.startedAt)){
+        if(!colorHex(c.colorTag)) continue;
+        if(!byId.has(c.id)){
           byId.set(c.id, c);
         }
       }
@@ -1926,7 +2015,8 @@ final class WatchBridgeServer {
 
     function allKnownChats(d){
       if(!d) return extraRecentChats.slice();
-      return [...(d.chats||[]), ...(d.todayChats||[]), ...(d.pinnedChats||[]), ...mergedRecentChats(d)];
+      const projChats = (d.projects || []).flatMap(p => (p && p.chats) || []);
+      return [...(d.chats||[]), ...(d.labeledChats||[]), ...(d.todayChats||[]), ...(d.pinnedChats||[]), ...mergedRecentChats(d), ...projChats];
     }
 
     function togglePinnedSection(){
@@ -2023,7 +2113,7 @@ final class WatchBridgeServer {
             currentChat.isDone = !!d.done;
             updateDetailDoneButton();
           }
-          toast(d.done ? 'Marked as Done' : 'Reopened in Today');
+          toast(d.done ? 'Marked as Done' : 'Unmarked Done');
           if(lastData) renderList(lastData);
           poll();
         }
@@ -2137,21 +2227,39 @@ final class WatchBridgeServer {
       </div>`;
     }
 
-    function renderList(d){
-      document.getElementById('tabActive').className = 'tab' + (currentTab==='active' ? ' active' : '');
-      document.getElementById('tabToday').className = 'tab' + (currentTab==='today' ? ' active' : '');
-      const todayItems = todayOpenChats(d);
-      const tBadge = document.getElementById('todayCount');
-      if(tBadge){
-        tBadge.style.display = todayItems.length > 0 ? 'inline-block' : 'none';
-        tBadge.textContent = String(todayItems.length);
+    function renderLabelFilterBar(labeled){
+      const bar = document.getElementById('labelFilterBar');
+      if(!bar) return;
+      const counts = {};
+      for(const c of labeled){
+        counts[c.colorTag] = (counts[c.colorTag] || 0) + 1;
       }
-      if(currentTab === 'today'){
-        let html = `<div class="sec">Today (${todayItems.length})</div>`;
-        if(todayItems.length){
-          html += todayItems.map(c => cardHTML(c, false, true)).join('');
+      let chips = `<button type="button" class="l-chip${activeLabelFilter==='all'?' active':''}" onclick="setLabelFilter('all')">All</button>`;
+      chips += `<button type="button" class="l-chip${activeLabelFilter==='labeled'?' active':''}" onclick="setLabelFilter('labeled')">Labeled (${labeled.length})</button>`;
+      for(const col of CHAT_COLORS){
+        const cnt = counts[col.id] || 0;
+        if(cnt === 0 && activeLabelFilter !== col.id) continue;
+        const isSel = (activeLabelFilter === col.id);
+        const st = isSel ? ` style="background:${col.hex}33;border-color:${col.hex}"` : '';
+        chips += `<button type="button" class="l-chip${isSel?' color-active':''}"${st} onclick="setLabelFilter('${col.id}')"><span class="c-dot" style="background:${col.hex}"></span>${col.label} (${cnt})</button>`;
+      }
+      bar.innerHTML = chips;
+    }
+
+    function renderList(d){
+      const labeled = allLabeledChats(d);
+      renderLabelFilterBar(labeled);
+      if(activeLabelFilter !== 'all'){
+        const filtered = activeLabelFilter === 'labeled'
+          ? labeled
+          : labeled.filter(c => c.colorTag === activeLabelFilter);
+        const labelMeta = CHAT_COLORS.find(x => x.id === activeLabelFilter);
+        const secTitle = labelMeta ? `${labelMeta.label} (${filtered.length})` : `Labeled (${filtered.length})`;
+        let html = `<div class="sec" style="display:flex;align-items:center;justify-content:space-between"><span>${esc(secTitle)}</span><span style="color:var(--cyan);cursor:pointer;text-transform:none;letter-spacing:0" onclick="setLabelFilter('all')">Show all</span></div>`;
+        if(filtered.length){
+          html += filtered.map(c => cardHTML(c, false)).join('');
         } else {
-          html += `<div class="card"><div class="act">All caught up for today ✓</div></div>`;
+          html += `<div class="card"><div class="act">No chats with this label</div></div>`;
         }
         document.getElementById('list').innerHTML = html;
         return;

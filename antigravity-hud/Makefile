@@ -20,12 +20,16 @@ SRCS = $(wildcard src/*.swift)
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS) Info.plist
+$(TARGET): $(SRCS) Info.plist $(wildcard resources/*)
 	@mkdir -p $(APP_MACOS) $(APP_RESOURCES)
 	SDKROOT= $(SWIFTC) $(SWIFT_FLAGS) $(FRAMEWORKS) $(SRCS) -o $(TARGET)
 	@cp Info.plist $(APP_BUNDLE)/Contents/Info.plist
 	@if [ -f "resources/AppIcon.icns" ]; then \
 		cp "resources/AppIcon.icns" "$(APP_RESOURCES)/AppIcon.icns"; \
+	fi
+	@if [ -f "resources/local_voice_daemon.py" ]; then \
+		cp "resources/local_voice_daemon.py" "$(APP_RESOURCES)/local_voice_daemon.py"; \
+		chmod +x "$(APP_RESOURCES)/local_voice_daemon.py"; \
 	fi
 	@codesign --force --deep --sign - -r='designated => identifier "com.solotounicorn.AntigravityHUD"' $(APP_BUNDLE)
 	@ln -sf AntigravityHUD.app/Contents/MacOS/AntigravityHUD $(BIN_DIR)/AntigravityHUD
