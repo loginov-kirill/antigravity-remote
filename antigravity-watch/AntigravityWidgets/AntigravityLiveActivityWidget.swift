@@ -111,12 +111,53 @@ struct NewChatControlWidget: ControlWidget {
     }
 }
 
+func makeWidgetChatDeepLinkURL(
+    chatId: String,
+    title: String? = nil,
+    projectName: String? = nil,
+    projectId: String? = nil,
+    phase: String? = nil
+) -> URL {
+    let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanId.isEmpty else {
+        return URL(string: "antigravity-remote://home")!
+    }
+    var comps = URLComponents()
+    comps.scheme = "antigravity-remote"
+    comps.host = "chat"
+    comps.path = "/\(cleanId)"
+    var items: [URLQueryItem] = []
+    if let title, !title.isEmpty {
+        items.append(URLQueryItem(name: "title", value: title))
+    }
+    if let projectName, !projectName.isEmpty {
+        items.append(URLQueryItem(name: "project", value: projectName))
+    }
+    if let projectId, !projectId.isEmpty {
+        items.append(URLQueryItem(name: "projectId", value: projectId))
+    }
+    if let phase, !phase.isEmpty {
+        items.append(URLQueryItem(name: "phase", value: phase))
+    }
+    if !items.isEmpty {
+        comps.queryItems = items
+    }
+    return comps.url ?? URL(string: "antigravity-remote://home")!
+}
+
 struct AntigravityLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AntigravityActivityAttributes.self) { context in
             // Lock Screen / Banner Live Activity
             let isWaiting = context.state.phase == "waitingForUser"
             let accent: Color = isWaiting ? .orange : Color(red: 0.28, green: 0.68, blue: 1.0)
+            let chatDeepLink = makeWidgetChatDeepLinkURL(
+                chatId: context.state.primaryChatId,
+                title: context.state.primaryTitle,
+                projectName: context.state.primaryProject,
+                projectId: context.state.primaryProjectId,
+                phase: context.state.phase
+            )
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -207,7 +248,7 @@ struct AntigravityLiveActivityWidget: Widget {
                         .buttonStyle(.plain)
                     }
 
-                    Link(destination: URL(string: "antigravity-remote://chat/\(context.state.primaryChatId)")!) {
+                    Link(destination: chatDeepLink) {
                         HStack(spacing: 5) {
                             Image(systemName: isWaiting ? "arrow.uturn.left" : "bubble.left.fill")
                                 .font(.system(size: 11, weight: .semibold))
@@ -236,10 +277,17 @@ struct AntigravityLiveActivityWidget: Widget {
             .padding(.vertical, 12)
             .activityBackgroundTint(Color(red: 0.08, green: 0.09, blue: 0.11))
             .activitySystemActionForegroundColor(accent)
-            .widgetURL(URL(string: "antigravity-remote://chat/\(context.state.primaryChatId)"))
+            .widgetURL(chatDeepLink)
         } dynamicIsland: { context in
             let isWaiting = context.state.phase == "waitingForUser"
             let accent: Color = isWaiting ? .orange : Color(red: 0.28, green: 0.68, blue: 1.0)
+            let islandChatDeepLink = makeWidgetChatDeepLinkURL(
+                chatId: context.state.primaryChatId,
+                title: context.state.primaryTitle,
+                projectName: context.state.primaryProject,
+                projectId: context.state.primaryProjectId,
+                phase: context.state.phase
+            )
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -289,7 +337,7 @@ struct AntigravityLiveActivityWidget: Widget {
                                 }
                                 .buttonStyle(.plain)
                             }
-                            Link(destination: URL(string: "antigravity-remote://chat/\(context.state.primaryChatId)")!) {
+                            Link(destination: islandChatDeepLink) {
                                 Label(isWaiting ? "Reply" : "Open", systemImage: isWaiting ? "arrow.uturn.left" : "bubble.left.fill")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white)
@@ -324,7 +372,7 @@ struct AntigravityLiveActivityWidget: Widget {
                 Image(systemName: isWaiting ? "exclamationmark.bubble.fill" : "sparkles")
                     .foregroundStyle(accent)
             }
-            .widgetURL(URL(string: "antigravity-remote://chat/\(context.state.primaryChatId)"))
+            .widgetURL(islandChatDeepLink)
             .keylineTint(accent)
         }
     }

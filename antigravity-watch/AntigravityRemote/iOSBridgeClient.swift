@@ -350,7 +350,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
     @Published var pendingDeepLinkChatId: String?
     @Published var deepLinkNavigationRevision: Int = 0
+    @Published private(set) var sceneActivationTick: Int = 0
     @Published private(set) var deepLinkedChatsById: [String: WatchChatItem] = [:]
+    private var serverFetchedChatsById: [String: WatchChatItem] = [:]
+    private var pendingDeepLinkRequestedAt: Date = .distantPast
+    private var recentHandledNotificationKeys: [String: Date] = [:]
     @Published var pendingSharedPrompt: String?
     @Published var pendingNewChatProjectId: String = "outside-of-project"
     @Published var pendingOpenNewChat: Bool = false
@@ -526,6 +530,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
         for item in recentChats {
             map[item.id] = item
+        }
+        for (cid, item) in serverFetchedChatsById {
+            map[cid] = item
         }
         for item in activeChats {
             map[item.id] = item
@@ -912,15 +919,40 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         pendingGoHome = false
         pendingOpenLivePreviews = false
         pendingSharedPrompt = nil
+        WalkAndTalkSessionManager.shared.isCockpitPresented = false
         pendingDeepLinkChatId = cleanId
+        pendingDeepLinkRequestedAt = Date()
         deepLinkNavigationRevision &+= 1
+    }
+
+    func confirmDeepLinkChatOpened(_ chatId: String) {
+        let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty, pendingDeepLinkChatId == cleanId else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
+        pendingDeepLinkChatId = nil
+    }
+
+    func notifySceneDidBecomeActive() {
+        sceneActivationTick &+= 1
+        guard let pending = pendingDeepLinkChatId, !pending.isEmpty else { return }
+        if Date().timeIntervalSince(pendingDeepLinkRequestedAt) > 12.0 {
+            pendingDeepLinkChatId = nil
+            return
+        }
+        if currentlyViewedChatId == pending && UIApplication.shared.applicationState == .active {
+            // View is already mounted; let iOSContentView verify navPath and clear pendingDeepLinkChatId
+            deepLinkNavigationRevision &+= 1
+        } else {
+            deepLinkNavigationRevision &+= 1
+        }
     }
 
     @discardableResult
     func handlePairingURL(_ url: URL) -> Bool {
-        if url.scheme?.lowercased() == "antigravity-remote" {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "antigravity-remote" || scheme == "antigravity" {
             let host = url.host?.lowercased() ?? ""
-            if host == "chat" {
+            if host == "chat" || host == "open" {
                 let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 let queryId = comps?.queryItems?.first(where: { $0.name == "id" || $0.name == "chatId" })?.value ?? ""
@@ -2844,6 +2876,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         if changed {
+            if !serverFetchedChatsById.isEmpty {
+                for c in sanitized.activeChats { serverFetchedChatsById.removeValue(forKey: c.id) }
+                for c in sanitized.recentChats { serverFetchedChatsById.removeValue(forKey: c.id) }
+            }
             rebuildChatLookupCache()
             LiveActivityManager.shared.sync(activeChats: sanitized.activeChats, hostName: decoded.hostName)
             persistStatusToDiskCache()
@@ -3210,6 +3246,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         if snapshotChanged {
+            if !serverFetchedChatsById.isEmpty {
+                for c in sanitized.activeChats { serverFetchedChatsById.removeValue(forKey: c.id) }
+                for c in nextRecent { serverFetchedChatsById.removeValue(forKey: c.id) }
+            }
             rebuildChatLookupCache()
             persistStatusToDiskCache()
             scheduleTopChatsPrefetch()
@@ -3473,64 +3513,86 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     /// Ultra-fast chat stream fetch using ETag (`If-None-Match` -> `304 Not Modified`),
-    /// gzip compression, background JSON decoding, and RAM + upgrade-safe Disk caching.
+    /// gzip compression, background JSON decoding, LAN <-> Quick Tunnel failover, and RAM + upgrade-safe Disk caching.
     func fetchChatStreamDelta(chatId: String, limit: Int = 14, useETag: Bool = true, isPrefetch: Bool = false) async -> ChatStreamFetchResult {
         let prefetchParam = isPrefetch ? "&prefetch=1" : ""
-        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/messages?limit=\(limit)\(prefetchParam)") else {
+        var candidates = readSyncCandidateBaseURLs()
+        if candidates.isEmpty, !baseURLString.isEmpty {
+            candidates = [baseURLString]
+        }
+        guard !candidates.isEmpty else {
             return .failed
         }
-        var req = makeRequest(url: url)
+
         let etagKey = "\(chatId):\(limit)"
         let resolvedETag = chatETags[etagKey] ?? (limit == 14 ? chatStreamsMemoryCache[chatId]?.etag : nil)
-        if useETag, let tag = resolvedETag, !tag.isEmpty {
-            req.setValue(tag, forHTTPHeaderField: "If-None-Match")
-        }
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return .failed
+
+        for candidateBase in candidates {
+            guard let url = URL(string: "\(candidateBase)/api/chat/\(chatId)/messages?limit=\(limit)\(prefetchParam)") else {
+                continue
             }
-            if http.statusCode == 304 {
-                return .notModified
+            var req = makeRequest(url: url, timeout: isPrefetch ? 5.0 : 8.0)
+            if useETag, let tag = resolvedETag, !tag.isEmpty {
+                req.setValue(tag, forHTTPHeaderField: "If-None-Match")
             }
-            guard http.statusCode == 200 else {
-                return .failed
-            }
-            let newTag = http.value(forHTTPHeaderField: "ETag")
-            if let newTag, !newTag.isEmpty {
-                if chatETags[etagKey] != newTag {
-                    chatETags[etagKey] = newTag
-                    scheduleExtendedCachePersist()
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    continue
                 }
+                if http.statusCode == 304 {
+                    return .notModified
+                }
+                guard http.statusCode == 200 else {
+                    continue
+                }
+                let newTag = http.value(forHTTPHeaderField: "ETag")
+                if let newTag, !newTag.isEmpty {
+                    if chatETags[etagKey] != newTag {
+                        chatETags[etagKey] = newTag
+                        scheduleExtendedCachePersist()
+                    }
+                }
+                let decoded = try await Self.decodeInBackground(MessagesResponse.self, from: data)
+                if let serverChat = decoded.chat {
+                    var didUpdateLookup = false
+                    if deepLinkedChatsById[chatId] != serverChat {
+                        deepLinkedChatsById[chatId] = serverChat
+                        didUpdateLookup = true
+                    }
+                    if serverFetchedChatsById[chatId] != serverChat {
+                        serverFetchedChatsById[chatId] = serverChat
+                        didUpdateLookup = true
+                    }
+                    if didUpdateLookup {
+                        rebuildChatLookupCache()
+                    }
+                }
+                let stream = CachedChatStream(
+                    messages: decoded.messages,
+                    liveThinking: decoded.liveThinking,
+                    liveTools: decoded.liveTools,
+                    queuedMessages: decoded.queuedMessages,
+                    pendingQuestions: decoded.pendingQuestions,
+                    agentError: decoded.agentError,
+                    etag: (limit == 14) ? (newTag ?? resolvedETag) : chatStreamsMemoryCache[chatId]?.etag,
+                    savedAt: Date()
+                )
+                let previousCached = chatStreamsMemoryCache[chatId]
+                storeStreamInMemoryCache(chatId: chatId, stream: stream)
+                if previousCached?.messages != stream.messages
+                    || previousCached?.pendingQuestions != stream.pendingQuestions
+                    || previousCached?.agentError != stream.agentError
+                    || previousCached?.queuedMessages != stream.queuedMessages
+                    || previousCached?.etag != stream.etag {
+                    persistChatStreamToDiskCache(chatId: chatId, stream: stream)
+                }
+                return .updated(decoded)
+            } catch {
+                continue
             }
-            let decoded = try await Self.decodeInBackground(MessagesResponse.self, from: data)
-            if let serverChat = decoded.chat, deepLinkedChatsById[chatId] != serverChat {
-                deepLinkedChatsById[chatId] = serverChat
-                rebuildChatLookupCache()
-            }
-            let stream = CachedChatStream(
-                messages: decoded.messages,
-                liveThinking: decoded.liveThinking,
-                liveTools: decoded.liveTools,
-                queuedMessages: decoded.queuedMessages,
-                pendingQuestions: decoded.pendingQuestions,
-                agentError: decoded.agentError,
-                etag: (limit == 14) ? (newTag ?? resolvedETag) : chatStreamsMemoryCache[chatId]?.etag,
-                savedAt: Date()
-            )
-            let previousCached = chatStreamsMemoryCache[chatId]
-            storeStreamInMemoryCache(chatId: chatId, stream: stream)
-            if previousCached?.messages != stream.messages
-                || previousCached?.pendingQuestions != stream.pendingQuestions
-                || previousCached?.agentError != stream.agentError
-                || previousCached?.queuedMessages != stream.queuedMessages
-                || previousCached?.etag != stream.etag {
-                persistChatStreamToDiskCache(chatId: chatId, stream: stream)
-            }
-            return .updated(decoded)
-        } catch {
-            return .failed
         }
+        return .failed
     }
 
     func invalidateChatETag(for chatId: String) {
@@ -5747,12 +5809,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             content.title = "🟠 Waiting for reply · \(sampleChat.projectName)"
             content.subtitle = sampleChat.title
             content.body = "Tap this test notification to open the chat directly."
+            content.threadIdentifier = sampleChat.id
+            content.targetContentIdentifier = sampleChat.id
             content.userInfo = [
                 "chatId": sampleChat.id,
                 "projectId": sampleChat.projectId,
                 "projectName": sampleChat.projectName,
                 "title": sampleChat.title,
                 "phase": sampleChat.phase,
+                "deepLink": "antigravity-remote://chat/\(sampleChat.id)",
                 "type": "test"
             ]
         } else {
@@ -5791,6 +5856,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             content.categoryIdentifier = "AGENT_COMPLETED"
         }
         content.sound = .default
+        content.threadIdentifier = chat.id
+        content.targetContentIdentifier = chat.id
         if #available(iOS 15.0, *) {
             content.interruptionLevel = .timeSensitive
         }
@@ -5802,6 +5869,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             "phase": isWaiting ? "waitingForUser" : "idle",
             "pendingQuestionText": chat.pendingQuestionText ?? "",
             "errorText": chat.errorText ?? "",
+            "deepLink": "antigravity-remote://chat/\(chat.id)",
             "type": isWaiting ? "waiting" : "completed"
         ]
 
@@ -6484,13 +6552,53 @@ extension iOSBridgeClient: WCSessionDelegate {
 }
 
 extension iOSBridgeClient: UNUserNotificationCenterDelegate {
+    nonisolated private static func extractChatId(from notification: UNNotification) -> String {
+        let request = notification.request
+        let content = request.content
+        let info = content.userInfo
+
+        if let raw = (info["chatId"] as? String) ?? (info["chat_id"] as? String) ?? (info["conversationId"] as? String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let target = content.targetContentIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !target.isEmpty {
+            if target.contains("://"), let url = URL(string: target) {
+                let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !pathId.isEmpty { return pathId }
+            } else {
+                return target
+            }
+        }
+        for key in ["deepLink", "click", "url"] {
+            if let rawURL = info[key] as? String,
+               let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let queryId = comps?.queryItems?.first(where: { $0.name == "id" || $0.name == "chatId" })?.value ?? ""
+                let resolved = (!pathId.isEmpty ? pathId : queryId).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !resolved.isEmpty { return resolved }
+            }
+        }
+        let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !threadId.isEmpty {
+            return threadId
+        }
+        let reqId = request.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["agy-wait-", "agy-done-"] where reqId.hasPrefix(prefix) {
+            let rest = String(reqId.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { return rest }
+        }
+        return ""
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let chatId = notification.request.content.userInfo["chatId"] as? String
+        let chatId = Self.extractChatId(from: notification)
         let viewingSameChat = await MainActor.run {
-            guard let chatId else { return false }
+            guard !chatId.isEmpty else { return false }
             return self.isActivelyViewingChat(chatId)
         }
         if viewingSameChat {
@@ -6501,21 +6609,64 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.handleIncomingNotificationResponse(response, completionHandler: completionHandler)
+            }
+        } else {
+            Task { @MainActor in
+                self.handleIncomingNotificationResponse(response, completionHandler: completionHandler)
+            }
+        }
+    }
+
+    @MainActor
+    func handleIncomingNotificationResponse(
+        _ response: UNNotificationResponse,
+        completionHandler: (() -> Void)? = nil
+    ) {
+        let now = Date()
+        recentHandledNotificationKeys = recentHandledNotificationKeys.filter { now.timeIntervalSince($0.value) < 3.0 }
+        let dedupKey = "\(response.notification.request.identifier)|\(response.actionIdentifier)"
+        let isBackgroundButtonAction = (
+            response.actionIdentifier == "APPROVE_ACTION"
+            || response.actionIdentifier == "SKIP_ACTION"
+            || response.actionIdentifier == "REPLY_ACTION"
+        )
+        if let prev = recentHandledNotificationKeys[dedupKey], now.timeIntervalSince(prev) < 1.5 {
+            if !isBackgroundButtonAction {
+                let chatId = Self.extractChatId(from: response.notification)
+                if !chatId.isEmpty && pendingDeepLinkChatId != chatId {
+                    routeToChat(chatId: chatId)
+                }
+            }
+            completionHandler?()
+            return
+        }
+        recentHandledNotificationKeys[dedupKey] = now
+
         let content = response.notification.request.content
         let info = content.userInfo
-        let chatId = (info["chatId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let chatId = Self.extractChatId(from: response.notification)
         let projectId = info["projectId"] as? String ?? ""
         let notifType = info["type"] as? String ?? ""
 
         if response.actionIdentifier == "APPROVE_ACTION", !chatId.isEmpty {
-            await performNotificationApprove(chatId: chatId, projectId: projectId)
+            Task { @MainActor in
+                await self.performNotificationApprove(chatId: chatId, projectId: projectId)
+                completionHandler?()
+            }
             return
         }
 
         if response.actionIdentifier == "SKIP_ACTION", !chatId.isEmpty {
-            await performNotificationSkip(chatId: chatId, projectId: projectId)
+            Task { @MainActor in
+                await self.performNotificationSkip(chatId: chatId, projectId: projectId)
+                completionHandler?()
+            }
             return
         }
 
@@ -6523,8 +6674,13 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
            let textResp = response as? UNTextInputNotificationResponse {
             let replyText = textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !replyText.isEmpty && !chatId.isEmpty {
-                await performNotificationReply(chatId: chatId, projectId: projectId, notifType: notifType, replyText: replyText)
+                Task { @MainActor in
+                    await self.performNotificationReply(chatId: chatId, projectId: projectId, notifType: notifType, replyText: replyText)
+                    completionHandler?()
+                }
+                return
             }
+            completionHandler?()
             return
         }
 
@@ -6551,10 +6707,12 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
                 pendingQuestionText: hintQuestion,
                 errorText: hintError
             )
-            await MainActor.run {
-                self.routeToChat(chatId: chatId, hint: hintItem)
-            }
+            self.routeToChat(chatId: chatId, hint: hintItem)
+        } else if let rawURL = (info["deepLink"] as? String) ?? (info["click"] as? String) ?? (info["url"] as? String),
+                  let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            _ = self.handlePairingURL(url)
         }
+        completionHandler?()
     }
 
     @MainActor

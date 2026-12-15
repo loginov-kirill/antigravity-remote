@@ -47,7 +47,7 @@ clean:
 	rm -rf $(BIN_DIR)
 
 install: $(TARGET)
-	install -d /Applications
+	@mkdir -p /Applications
 	rm -rf /Applications/AntigravityHUD.app
 	cp -R $(APP_BUNDLE) /Applications/
 

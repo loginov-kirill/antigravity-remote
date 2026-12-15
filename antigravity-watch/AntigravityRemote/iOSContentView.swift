@@ -586,6 +586,11 @@ private struct DraggableBrowseTabSwitcher: View {
 // MARK: - Main Screen (Flat Matte-Dark Antigravity Projects + Active + Analytics + Bottom Global Bar)
 
 struct iOSContentView: View {
+    enum iOSNavRoute: Hashable {
+        case chat(String)
+        case archived
+    }
+
     enum BrowseTab: String, CaseIterable, Identifiable {
         case active = "Active"
         case projects = "Projects"
@@ -638,7 +643,8 @@ struct iOSContentView: View {
     @State private var searchText = ""
     @State private var showSearch = false
     @FocusState private var isSearchFocused: Bool
-    @State private var showArchivedChats = false
+    @State private var navPath: [iOSNavRoute] = []
+    @State private var deepLinkVerifyTask: Task<Void, Never>?
     @State private var showLivePreviewsHub = false
     @State private var showSettings = false
     @State private var showQRScanner = false
@@ -649,10 +655,18 @@ struct iOSContentView: View {
     @State private var expandedProjects: Set<String> = []
     @State private var didRestoreExpandedProjects = false
     @State private var fullyExpandedProjects: Set<String> = []
-    @State private var selectedChat: WatchChatItem?
     @State private var activeLabelFilter: ActiveLabelFilter = .all
     @State private var undoDoneNotice: UndoDoneNotice? = nil
     @State private var recentSearchDebounceTask: Task<Void, Never>?
+
+    private var activePushedChatId: String? {
+        for route in navPath.reversed() {
+            if case .chat(let cid) = route {
+                return cid
+            }
+        }
+        return nil
+    }
 
     private func restoreExpandedProjectsIfNeeded() {
         guard !didRestoreExpandedProjects else { return }
@@ -681,8 +695,10 @@ struct iOSContentView: View {
         isSearchFocused = false
         dismissKeyboard()
         client.markCompletedAsSeenLocally(chatId: chat.id)
-        let latest = client.chat(byId: chat.id) ?? chat
-        selectedChat = client.asIdleIfCompleted(latest)
+        let targetRoute = iOSNavRoute.chat(chat.id)
+        if navPath != [targetRoute] {
+            navPath = [targetRoute]
+        }
     }
 
     private func markChatDoneWithUndo(_ chat: WatchChatItem, done: Bool) {
@@ -850,7 +866,7 @@ struct iOSContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             ZStack {
                 AGYTheme.bg
                     .ignoresSafeArea()
@@ -1384,17 +1400,34 @@ struct iOSContentView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(item: $selectedChat) { chat in
-                iOSChatDetailView(chat: chat)
-                    .id(chat.id)
-            }
-            .onChange(of: selectedChat) { oldChat, newChat in
-                if oldChat != nil && newChat == nil {
-                    Task { await client.refreshStatus() }
+            .navigationDestination(for: iOSNavRoute.self) { route in
+                switch route {
+                case .chat(let chatId):
+                    let resolved = client.chat(byId: chatId) ?? client.fallbackChatStub(for: chatId)
+                    iOSChatDetailView(chat: resolved)
+                        .id(chatId)
+                case .archived:
+                    iOSArchivedChatsView(navPath: $navPath)
                 }
             }
-            .navigationDestination(isPresented: $showArchivedChats) {
-                iOSArchivedChatsView()
+            .onChange(of: navPath) { oldPath, newPath in
+                if let pendingId = client.pendingDeepLinkChatId,
+                   !pendingId.isEmpty,
+                   newPath != [.chat(pendingId)] {
+                    DispatchQueue.main.async {
+                        if let stillPending = self.client.pendingDeepLinkChatId,
+                           stillPending == pendingId,
+                           self.navPath != [.chat(stillPending)] {
+                            self.applyDeepLinkNavRoute(chatId: stillPending)
+                        }
+                    }
+                    return
+                }
+                let hadChat = oldPath.contains { if case .chat = $0 { return true }; return false }
+                let hasChat = newPath.contains { if case .chat = $0 { return true }; return false }
+                if hadChat && !hasChat {
+                    Task { await client.refreshStatus() }
+                }
             }
             .sheet(isPresented: $showSettings) {
                 iOSSettingsView()
@@ -1424,6 +1457,15 @@ struct iOSContentView: View {
             .onChange(of: client.deepLinkNavigationRevision) { _, _ in
                 if let targetId = client.pendingDeepLinkChatId, !targetId.isEmpty {
                     openDeepLinkedChat(chatId: targetId)
+                }
+            }
+            .onChange(of: client.sceneActivationTick) { _, _ in
+                if let targetId = client.pendingDeepLinkChatId, !targetId.isEmpty {
+                    if activePushedChatId == targetId && client.currentlyViewedChatId == targetId {
+                        client.confirmDeepLinkChatOpened(targetId)
+                    } else {
+                        openDeepLinkedChat(chatId: targetId)
+                    }
                 }
             }
             .onChange(of: client.pendingSharedPrompt) { _, shared in
@@ -1483,15 +1525,21 @@ struct iOSContentView: View {
     private func handlePendingGoHome() {
         guard client.pendingGoHome else { return }
         client.pendingGoHome = false
+        deepLinkVerifyTask?.cancel()
+        client.pendingDeepLinkChatId = nil
         showSettings = false
+        showLivePreviewsHub = false
         showQRScanner = false
         newChatRequest = nil
-        selectedChat = nil
+        WalkAndTalkSessionManager.shared.isCockpitPresented = false
+        navPath = []
     }
 
     private func handlePendingOpenNewChat() {
         guard client.pendingOpenNewChat else { return }
         client.pendingOpenNewChat = false
+        deepLinkVerifyTask?.cancel()
+        client.pendingDeepLinkChatId = nil
         if showSettings || showQRScanner || newChatRequest != nil {
             UIView.setAnimationsEnabled(false)
             showSettings = false
@@ -1504,46 +1552,100 @@ struct iOSContentView: View {
         client.openNewChatInstantly()
     }
 
+    private func applyDeepLinkNavRoute(chatId: String) {
+        let targetRoute = iOSNavRoute.chat(chatId)
+        guard navPath != [targetRoute] else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            navPath = [targetRoute]
+        }
+    }
+
+    private func dismissAllPresentedUIKitModals(then completion: @escaping @MainActor () -> Void) {
+        let rootVCs: [UIViewController] = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .filter { !$0.isHidden }
+            .compactMap(\.rootViewController)
+
+        if let presentingRoot = rootVCs.first(where: { $0.presentedViewController != nil }) {
+            presentingRoot.dismiss(animated: false) {
+                Task { @MainActor in
+                    completion()
+                }
+            }
+        } else {
+            completion()
+        }
+    }
+
     private func openDeepLinkedChat(chatId: String) {
         let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return }
-        client.pendingDeepLinkChatId = nil
 
         if showSearch {
             closeSearch()
         }
-        let hadCoveringPresentation = showSettings || showLivePreviewsHub || showQRScanner || newChatRequest != nil || showArchivedChats || WalkAndTalkSessionManager.shared.isCockpitPresented
-        if hadCoveringPresentation {
-            UIView.setAnimationsEnabled(false)
-            showSettings = false
-            showLivePreviewsHub = false
-            showQRScanner = false
-            newChatRequest = nil
-            showArchivedChats = false
-            WalkAndTalkSessionManager.shared.isCockpitPresented = false
-            DispatchQueue.main.async {
-                UIView.setAnimationsEnabled(true)
+        isSearchFocused = false
+        dismissKeyboard()
+        client.markCompletedAsSeenLocally(chatId: cleanId)
+
+        let hadCoveringSwiftUIModal = showSettings
+            || showLivePreviewsHub
+            || showQRScanner
+            || newChatRequest != nil
+            || WalkAndTalkSessionManager.shared.isCockpitPresented
+            || client.showInstantNewChat
+            || client.activeDevPreviewSession != nil
+
+        if hadCoveringSwiftUIModal {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                showSettings = false
+                showLivePreviewsHub = false
+                showQRScanner = false
+                newChatRequest = nil
+                WalkAndTalkSessionManager.shared.isCockpitPresented = false
+                client.showInstantNewChat = false
+                client.activeDevPreviewSession = nil
+                client.activeDevPreviewURL = nil
             }
         }
 
-        let initialTarget = client.chat(byId: cleanId) ?? client.fallbackChatStub(for: cleanId)
-        if selectedChat?.id != cleanId {
-            openChat(initialTarget)
-        } else {
-            client.markCompletedAsSeenLocally(chatId: cleanId)
-        }
-
-        // Re-verify on next runloop + after modal dismissal / cold-launch NavigationStack mount
-        DispatchQueue.main.async {
-            if self.selectedChat?.id != cleanId {
-                let target = self.client.chat(byId: cleanId) ?? initialTarget
-                self.openChat(target)
+        applyDeepLinkNavRoute(chatId: cleanId)
+        dismissAllPresentedUIKitModals {
+            if self.client.pendingDeepLinkChatId == cleanId {
+                self.applyDeepLinkNavRoute(chatId: cleanId)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-            if self.selectedChat?.id != cleanId {
-                let target = self.client.chat(byId: cleanId) ?? initialTarget
-                self.openChat(target)
+
+        deepLinkVerifyTask?.cancel()
+        deepLinkVerifyTask = Task { @MainActor in
+            let checkpointsNs: [UInt64] = [
+                35_000_000,
+                140_000_000,
+                340_000_000,
+                700_000_000,
+                1_300_000_000
+            ]
+            for delayNs in checkpointsNs {
+                try? await Task.sleep(nanoseconds: delayNs)
+                if Task.isCancelled { return }
+                guard self.client.pendingDeepLinkChatId == cleanId else { return }
+
+                if self.activePushedChatId != cleanId {
+                    self.dismissAllPresentedUIKitModals {
+                        if self.client.pendingDeepLinkChatId == cleanId {
+                            self.applyDeepLinkNavRoute(chatId: cleanId)
+                        }
+                    }
+                } else if UIApplication.shared.applicationState == .active,
+                          self.client.currentlyViewedChatId == cleanId {
+                    self.client.confirmDeepLinkChatOpened(cleanId)
+                    return
+                }
             }
         }
 
@@ -1627,7 +1729,7 @@ struct iOSContentView: View {
 
             Button {
                 if showSearch { closeSearch() }
-                showArchivedChats = true
+                navPath = [.archived]
             } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "archivebox")
@@ -4768,6 +4870,7 @@ struct iOSChatDetailView: View {
         }
         .onAppear {
             client.currentlyViewedChatId = chat.id
+            client.confirmDeepLinkChatOpened(chat.id)
             client.markCompletedAsSeenLocally(chatId: chat.id)
             restoreSavedChatStateIfNeeded()
             Task {
@@ -4834,6 +4937,10 @@ struct iOSChatDetailView: View {
                 client.markCompletedAsSeenLocally(chatId: chat.id)
             }
         }
+        .onChange(of: client.sceneActivationTick) { _, _ in
+            client.currentlyViewedChatId = chat.id
+            client.confirmDeepLinkChatOpened(chat.id)
+        }
         .onChange(of: client.deepLinkNavigationRevision) { _, _ in
             showLivePreviewsHub = false
             showArtifactsDiffSheet = false
@@ -4841,6 +4948,7 @@ struct iOSChatDetailView: View {
             showPhotoPicker = false
             showCamera = false
             showFileImporter = false
+            client.confirmDeepLinkChatOpened(chat.id)
             Task {
                 await loadMessages(forceFresh: true)
             }
@@ -6338,9 +6446,9 @@ private struct SwipeableChatRow<Content: View>: View {
 // MARK: - Archived Chats Screen
 
 struct iOSArchivedChatsView: View {
+    @Binding var navPath: [iOSContentView.iOSNavRoute]
     @ObservedObject var client = iOSBridgeClient.shared
     @State private var searchText = ""
-    @State private var selectedChat: WatchChatItem?
     @State private var chatPendingDelete: WatchChatItem?
     @State private var hasLoadedOnce = false
     @State private var searchTask: Task<Void, Never>?
@@ -6435,7 +6543,7 @@ struct iOSArchivedChatsView: View {
                             ForEach(archivedEntries) { entry in
                                 let chat = entry.chat
                                 SwipeableChatRow(
-                                    onTap: { selectedChat = chat },
+                                    onTap: { navPath.append(.chat(chat.id)) },
                                     onPin: {
                                         Task { _ = await client.unarchiveChat(chatId: chat.id) }
                                     },
@@ -6514,10 +6622,6 @@ struct iOSArchivedChatsView: View {
         }
         .navigationTitle("Archived")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(item: $selectedChat) { chat in
-            iOSChatDetailView(chat: chat)
-                .id(chat.id)
-        }
         .alert(
             "Delete Chat Permanently?",
             isPresented: Binding(

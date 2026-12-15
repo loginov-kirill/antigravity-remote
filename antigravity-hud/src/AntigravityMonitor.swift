@@ -451,11 +451,38 @@ final class AntigravityMonitor: ObservableObject {
 
     // MARK: - Instant External Push (ntfy.sh / Webhook)
 
-    private func sendExternalPushNotification(title: String, body: String, chatId: String, isWaiting: Bool) {
+    private func sendExternalPushNotification(
+        title: String,
+        body: String,
+        chatId: String,
+        isWaiting: Bool,
+        projectName: String? = nil,
+        chatTitle: String? = nil,
+        projectId: String? = nil
+    ) {
         let rawTopic = HUDSettings.shared.pushNtfyTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTopic.isEmpty else { return }
 
-        let deepLinkURL = "antigravity-remote://chat/\(chatId)"
+        let deepLinkURL: String = {
+            var comps = URLComponents()
+            comps.scheme = "antigravity-remote"
+            comps.host = "chat"
+            comps.path = "/\(chatId)"
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "phase", value: isWaiting ? "waitingForUser" : "idle")
+            ]
+            if let projectName, !projectName.isEmpty {
+                items.append(URLQueryItem(name: "project", value: projectName))
+            }
+            if let chatTitle, !chatTitle.isEmpty {
+                items.append(URLQueryItem(name: "title", value: chatTitle))
+            }
+            if let projectId, !projectId.isEmpty {
+                items.append(URLQueryItem(name: "projectId", value: projectId))
+            }
+            comps.queryItems = items
+            return comps.url?.absoluteString ?? "antigravity-remote://chat/\(chatId)"
+        }()
         var req: URLRequest
 
         if rawTopic.hasPrefix("http://") || rawTopic.hasPrefix("https://") {
@@ -8113,7 +8140,10 @@ final class AntigravityMonitor: ObservableObject {
                         title: "⚠️ Error: \(prevChat.projectName)",
                         body: errInfo.message,
                         chatId: prevId,
-                        isWaiting: true
+                        isWaiting: true,
+                        projectName: prevChat.projectName,
+                        chatTitle: finalTitle,
+                        projectId: prevChat.projectId
                     )
                     WalkAndTalkEngine.shared.notifyAgentTransition(kind: .workerError, chat: errChat)
                     continue
@@ -8156,7 +8186,10 @@ final class AntigravityMonitor: ObservableObject {
                     title: "✅ Done: \(prevChat.projectName)",
                     body: finalTitle,
                     chatId: prevId,
-                    isWaiting: false
+                    isWaiting: false,
+                    projectName: prevChat.projectName,
+                    chatTitle: finalTitle,
+                    projectId: prevChat.projectId
                 )
                 if !isArchivedOrDeleted {
                     WalkAndTalkEngine.shared.notifyAgentTransition(kind: .workerCompleted, chat: doneChat)
@@ -8179,7 +8212,10 @@ final class AntigravityMonitor: ObservableObject {
                         title: "🟠 Needs input: \(chat.projectName)",
                         body: bodyText,
                         chatId: chatId,
-                        isWaiting: true
+                        isWaiting: true,
+                        projectName: chat.projectName,
+                        chatTitle: chat.title,
+                        projectId: chat.projectId
                     )
                     WalkAndTalkEngine.shared.notifyAgentTransition(kind: .workerWaiting, chat: chat)
                 }

@@ -770,6 +770,8 @@ final class BridgeClient: NSObject, ObservableObject {
             content.categoryIdentifier = "AGENT_COMPLETED"
         }
         content.sound = .default
+        content.threadIdentifier = chat.id
+        content.targetContentIdentifier = chat.id
         content.userInfo = [
             "chatId": chat.id,
             "projectId": chat.projectId,
@@ -865,13 +867,35 @@ extension BridgeClient: WCSessionDelegate {
 }
 
 extension BridgeClient: UNUserNotificationCenterDelegate {
+    nonisolated private static func extractChatId(from notification: UNNotification) -> String {
+        let request = notification.request
+        let content = request.content
+        let info = content.userInfo
+        if let raw = (info["chatId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        if let target = content.targetContentIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty {
+            return target
+        }
+        let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !threadId.isEmpty {
+            return threadId
+        }
+        let reqId = request.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["agy-watch-wait-", "agy-watch-done-", "agy-wait-", "agy-done-"] where reqId.hasPrefix(prefix) {
+            let rest = String(reqId.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { return rest }
+        }
+        return ""
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let chatId = notification.request.content.userInfo["chatId"] as? String
+        let chatId = Self.extractChatId(from: notification)
         let viewingSameChat = await MainActor.run {
-            chatId != nil && self.currentlyViewedChatId == chatId
+            !chatId.isEmpty && self.currentlyViewedChatId == chatId
         }
         if viewingSameChat {
             return []
@@ -881,35 +905,35 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let info = response.notification.request.content.userInfo
-        let chatId = info["chatId"] as? String ?? ""
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let content = response.notification.request.content
+        let info = content.userInfo
+        let chatId = Self.extractChatId(from: response.notification)
         let projectId = info["projectId"] as? String ?? ""
         let notifType = info["type"] as? String ?? ""
 
         if response.actionIdentifier == "APPROVE_ACTION", !chatId.isEmpty {
-            await MainActor.run {
-                Task {
-                    let ans = await self.answerQuestion(
-                        chatId: chatId,
-                        projectId: projectId,
-                        answers: [QuestionAnswerPayload(optionIndices: [0], writeIn: "", skip: false)],
-                        action: "submit"
-                    )
-                    if !ans.ok {
-                        _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: "Yes, continue")
-                    }
+            Task { @MainActor in
+                let ans = await self.answerQuestion(
+                    chatId: chatId,
+                    projectId: projectId,
+                    answers: [QuestionAnswerPayload(optionIndices: [0], writeIn: "", skip: false)],
+                    action: "submit"
+                )
+                if !ans.ok {
+                    _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: "Yes, continue")
                 }
+                completionHandler()
             }
             return
         }
 
         if response.actionIdentifier == "SKIP_ACTION", !chatId.isEmpty {
-            await MainActor.run {
-                Task {
-                    _ = await self.answerQuestion(chatId: chatId, projectId: projectId, answers: [], action: "skip")
-                }
+            Task { @MainActor in
+                _ = await self.answerQuestion(chatId: chatId, projectId: projectId, answers: [], action: "skip")
+                completionHandler()
             }
             return
         }
@@ -918,29 +942,29 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
            let textResp = response as? UNTextInputNotificationResponse {
             let replyText = textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !replyText.isEmpty && !chatId.isEmpty {
-                await MainActor.run {
-                    Task {
-                        if notifType == "waiting" {
-                            let ans = await self.answerQuestion(
-                                chatId: chatId,
-                                projectId: projectId,
-                                answers: [QuestionAnswerPayload(optionIndices: [], writeIn: replyText, skip: false)],
-                                action: "submit"
-                            )
-                            if !ans.ok {
-                                _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
-                            }
-                        } else {
+                Task { @MainActor in
+                    if notifType == "waiting" {
+                        let ans = await self.answerQuestion(
+                            chatId: chatId,
+                            projectId: projectId,
+                            answers: [QuestionAnswerPayload(optionIndices: [], writeIn: replyText, skip: false)],
+                            action: "submit"
+                        )
+                        if !ans.ok {
                             _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
                         }
+                    } else {
+                        _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
                     }
+                    completionHandler()
                 }
+                return
             }
+            completionHandler()
             return
         }
 
         if !chatId.isEmpty {
-            let content = response.notification.request.content
             let hintTitle = (info["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? (content.subtitle.isEmpty ? "Chat" : content.subtitle)
             let hintProject = (info["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Antigravity"
@@ -960,9 +984,19 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
                 lastModifiedAt: "",
                 pendingQuestionText: nil
             )
-            await MainActor.run {
-                self.routeToChat(chatId: chatId, hint: hintItem)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.routeToChat(chatId: chatId, hint: hintItem)
+                }
+                completionHandler()
+            } else {
+                Task { @MainActor in
+                    self.routeToChat(chatId: chatId, hint: hintItem)
+                    completionHandler()
+                }
             }
+            return
         }
+        completionHandler()
     }
 }

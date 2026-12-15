@@ -1,14 +1,20 @@
 import SwiftUI
 
+struct WatchDeepLinkChatRoute: Hashable {
+    let chatId: String
+}
+
+struct WatchAutomationsRoute: Hashable {}
+
 struct ContentView: View {
     @ObservedObject var client = BridgeClient.shared
     @State private var showSettings = false
-    @State private var deepLinkChat: WatchChatItem?
+    @State private var navPath = NavigationPath()
 
     private let tightRowInsets = EdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 6)
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             List {
                 // Active / waiting / completed chats
                 if !client.activeChats.isEmpty {
@@ -89,9 +95,7 @@ struct ContentView: View {
 
                         if !autoProjects.isEmpty {
                             let autoActive = autoProjects.reduce(0) { $0 + $1.activeCount }
-                            NavigationLink {
-                                WatchAutomationsListView()
-                            } label: {
+                            NavigationLink(value: WatchAutomationsRoute()) {
                                 HStack(spacing: 5) {
                                     Image(systemName: "clock.arrow.2.circlepath")
                                         .font(.system(size: 11))
@@ -163,9 +167,13 @@ struct ContentView: View {
             .navigationDestination(for: WatchProjectGroup.self) { project in
                 WatchProjectChatsView(project: project)
             }
-            .navigationDestination(item: $deepLinkChat) { chat in
-                ChatDetailView(chat: chat)
-                    .id(chat.id)
+            .navigationDestination(for: WatchAutomationsRoute.self) { _ in
+                WatchAutomationsListView()
+            }
+            .navigationDestination(for: WatchDeepLinkChatRoute.self) { route in
+                let resolved = client.resolveChat(byId: route.chatId) ?? client.fallbackChatStub(for: route.chatId)
+                ChatDetailView(chat: resolved)
+                    .id(route.chatId)
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
@@ -193,18 +201,18 @@ struct ContentView: View {
         client.pendingDeepLinkChatId = nil
         showSettings = false
 
-        let target = client.resolveChat(byId: cleanId) ?? client.fallbackChatStub(for: cleanId)
-        deepLinkChat = target
+        var path = NavigationPath()
+        path.append(WatchDeepLinkChatRoute(chatId: cleanId))
+        navPath = path
         DispatchQueue.main.async {
-            if self.deepLinkChat?.id != cleanId {
-                self.deepLinkChat = self.client.resolveChat(byId: cleanId) ?? target
+            if self.navPath.isEmpty {
+                var retryPath = NavigationPath()
+                retryPath.append(WatchDeepLinkChatRoute(chatId: cleanId))
+                self.navPath = retryPath
             }
         }
         Task {
             await client.refreshStatus()
-            if let refreshed = client.resolveChat(byId: cleanId), deepLinkChat?.id == cleanId {
-                deepLinkChat = refreshed
-            }
         }
     }
 }

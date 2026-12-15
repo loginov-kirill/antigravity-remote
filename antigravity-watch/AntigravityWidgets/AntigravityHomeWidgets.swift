@@ -424,7 +424,17 @@ private struct AntigravityDashboardWidgetView: View {
                 }
             }
         }
-        .widgetURL(primary.flatMap { URL(string: "antigravity-remote://chat/\($0.id)") } ?? URL(string: "antigravity-remote://home"))
+        .widgetURL(
+            primary.map {
+                makeWidgetChatDeepLinkURL(
+                    chatId: $0.id,
+                    title: $0.title,
+                    projectName: $0.projectName,
+                    projectId: $0.projectId,
+                    phase: $0.phase
+                )
+            } ?? URL(string: "antigravity-remote://home")
+        )
     }
 
     // MARK: Medium Dashboard
@@ -609,7 +619,15 @@ private struct AntigravityDashboardWidgetView: View {
 
     private func interactiveChatRow(_ chat: SharedChatSummary) -> some View {
         HStack(spacing: 8) {
-            Link(destination: URL(string: "antigravity-remote://chat/\(chat.id)")!) {
+            Link(
+                destination: makeWidgetChatDeepLinkURL(
+                    chatId: chat.id,
+                    title: chat.title,
+                    projectName: chat.projectName,
+                    projectId: chat.projectId,
+                    phase: chat.phase
+                )
+            ) {
                 HStack(spacing: 7) {
                     Circle()
                         .fill(widgetPhaseColor(chat.phase))
