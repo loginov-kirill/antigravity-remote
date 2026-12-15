@@ -3,6 +3,32 @@ import UIKit
 import UserNotifications
 import AppIntents
 
+final class AntigravityRemoteSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        iOSBridgeClient.shared.installNotificationCenterDelegate()
+        if let response = connectionOptions.notificationResponse {
+            iOSBridgeClient.shared.handleIncomingNotificationResponse(response)
+        }
+        for urlContext in connectionOptions.urlContexts {
+            _ = iOSBridgeClient.shared.handlePairingURL(urlContext.url)
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for urlContext in URLContexts {
+            _ = iOSBridgeClient.shared.handlePairingURL(urlContext.url)
+        }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        iOSBridgeClient.shared.notifySceneDidBecomeActive()
+    }
+}
+
 final class AntigravityRemoteAppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
@@ -24,6 +50,17 @@ final class AntigravityRemoteAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        iOSBridgeClient.shared.installNotificationCenterDelegate()
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = AntigravityRemoteSceneDelegate.self
+        return config
+    }
+
+    func application(
         _ app: UIApplication,
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
@@ -36,6 +73,7 @@ final class AntigravityRemoteAppDelegate: NSObject, UIApplicationDelegate {
 struct AntigravityRemoteApp: App {
     @UIApplicationDelegateAdaptor(AntigravityRemoteAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    @State private var didConsumeInitialLaunchDeepLink = false
 
     init() {
         iOSBridgeClient.shared.installNotificationCenterDelegate()
@@ -53,10 +91,13 @@ struct AntigravityRemoteApp: App {
                 .preferredColorScheme(.dark)
                 .onAppear {
                     iOSBridgeClient.shared.handleBecomeActive()
-                    if let rawLink = UserDefaults.standard.string(forKey: "initialDeepLink"),
-                       !rawLink.isEmpty,
-                       let url = URL(string: rawLink) {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    if !didConsumeInitialLaunchDeepLink {
+                        didConsumeInitialLaunchDeepLink = true
+                        if iOSBridgeClient.shared.pendingDeepLinkChatId == nil,
+                           let rawLink = UserDefaults.standard.string(forKey: "initialDeepLink"),
+                           !rawLink.isEmpty,
+                           let url = URL(string: rawLink) {
+                            UserDefaults.standard.removeObject(forKey: "initialDeepLink")
                             _ = iOSBridgeClient.shared.handlePairingURL(url)
                         }
                     }
@@ -68,6 +109,7 @@ struct AntigravityRemoteApp: App {
                     switch newPhase {
                     case .active:
                         iOSBridgeClient.shared.handleBecomeActive()
+                        iOSBridgeClient.shared.notifySceneDidBecomeActive()
                     case .background:
                         iOSBridgeClient.shared.handleEnterBackground()
                     case .inactive:

@@ -40,6 +40,7 @@ ios-device:
 	$(XCODEBUILD) \
 		-project antigravity-watch/AntigravityWatch.xcodeproj \
 		-scheme AntigravityRemote \
+		-configuration Release \
 		-destination 'generic/platform=iOS' \
 		$(XCCONFIG_FLAG) \
 		-allowProvisioningUpdates \
