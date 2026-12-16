@@ -220,6 +220,15 @@ RSYNC_EXCLUDES=(
   --exclude 'Singleton*'
   --exclude '00_Agent_Browser_Recordings'
   --exclude 'browser_recordings'
+  --exclude 'projects'
+  --exclude 'workbench_data'
+  --exclude 'output'
+  --exclude 'browser-profile'
+  --exclude '*.mp4'
+  --exclude '*.mov'
+  --exclude '*.lock'
+  --exclude '*.shadow'
+  --exclude '*.wal.checkpoint'
 )
 
 echo "==> [3/7] Syncing Antigravity Remote + MCP repositories to ${REMOTE_DEST}:${REMOTE_HOME}/Projects..."
@@ -269,8 +278,17 @@ for smod in "${SCRATCH_MODULES[@]}"; do
   src_scratch="${LOCAL_MAC_HOME}/.gemini/antigravity/scratch/${smod}"
   if [[ -d "${src_scratch}" ]]; then
     echo "    -> Syncing scratch/${smod}..."
-    run_cmd rsync -az --delete "${RSYNC_EXCLUDES[@]}" -e "${RSYNC_RSH}" \
-      "${src_scratch}/" "${REMOTE_DEST}:${REMOTE_HOME}/.gemini/antigravity/scratch/${smod}/"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      run_cmd rsync -az --inplace --delete "${RSYNC_EXCLUDES[@]}" -e "${RSYNC_RSH}" \
+        "${src_scratch}/" "${REMOTE_DEST}:${REMOTE_HOME}/.gemini/antigravity/scratch/${smod}/"
+    else
+      rc=0
+      rsync -az --inplace --delete "${RSYNC_EXCLUDES[@]}" -e "${RSYNC_RSH}" \
+        "${src_scratch}/" "${REMOTE_DEST}:${REMOTE_HOME}/.gemini/antigravity/scratch/${smod}/" || rc=$?
+      if [[ "${rc}" -ne 0 && "${rc}" -ne 23 && "${rc}" -ne 24 ]]; then
+        exit "${rc}"
+      fi
+    fi
   fi
 done
 
@@ -288,7 +306,8 @@ if [[ -d "${LOCAL_MAC_HOME}/.gemini/config" ]]; then
   fi
   run_cmd rsync -az -e "${RSYNC_RSH}" "${STAGE_DIR}/gemini_config/" "${REMOTE_DEST}:${REMOTE_HOME}/.gemini/config/"
   if [[ -f "${STAGE_DIR}/cli_dir/mcp_config.json" ]] || [[ "${DRY_RUN}" -eq 1 ]]; then
-    run_cmd rsync -az --chmod=F600 -e "${RSYNC_RSH}" \
+    [[ "${DRY_RUN}" -eq 0 ]] && chmod -R go-rwx "${STAGE_DIR}/cli_dir"
+    run_cmd rsync -az -e "${RSYNC_RSH}" \
       "${STAGE_DIR}/cli_dir/" "${REMOTE_DEST}:${REMOTE_HOME}/.gemini/antigravity-cli/"
   fi
 fi
@@ -320,8 +339,9 @@ fi
 
 if [[ "${SKIP_GOOGLE_CREDS}" -eq 0 ]] && [[ -d "${LOCAL_MAC_HOME}/.google_workspace_mcp/credentials" ]]; then
   run_cmd ssh "${SSH_OPTS[@]}" "${REMOTE_DEST}" "mkdir -p -m 700 '${REMOTE_HOME}/.google_workspace_mcp/credentials'"
-  run_cmd rsync -az --chmod=F600,D700 -e "${RSYNC_RSH}" \
+  run_cmd rsync -az -e "${RSYNC_RSH}" \
     "${LOCAL_MAC_HOME}/.google_workspace_mcp/credentials/" "${REMOTE_DEST}:${REMOTE_HOME}/.google_workspace_mcp/credentials/"
+  run_cmd ssh "${SSH_OPTS[@]}" "${REMOTE_DEST}" "chmod 700 '${REMOTE_HOME}/.google_workspace_mcp/credentials' && chmod 600 '${REMOTE_HOME}/.google_workspace_mcp/credentials'/* 2>/dev/null || true"
 fi
 
 if [[ "${SKIP_VENV_REBUILD}" -eq 0 ]]; then
@@ -392,11 +412,11 @@ EOF
   else
     : > "${STAGE_DIR}/bridge_identity.json"
   fi
-  run_cmd rsync -az --chmod=F600 -e "${RSYNC_RSH}" \
+  run_cmd rsync -az -e "${RSYNC_RSH}" \
     "${STAGE_DIR}/bridge_identity.json" "${REMOTE_DEST}:/var/lib/antigravity-cloud/bridge/bridge_identity.json"
 fi
 
-if [[ "${SSH_LOGIN_USER}" == "root" ]] || [[ "${RUN_BOOTSTRAP}" -eq 1 ]]; then
+if [[ "${SSH_LOGIN_USER}" == "root" ]] || [[ "${RUN_BOOTSTRAP}" -eq 1 ]] || ssh "${SSH_OPTS[@]}" "root@${REMOTE_HOST}" "true" >/dev/null 2>&1; then
   run_cmd ssh "${SSH_OPTS[@]}" "root@${REMOTE_HOST}" "
     set -e
     # Create clean legacy macOS home compatibility symlinks for .agent_locks & project-local hooks

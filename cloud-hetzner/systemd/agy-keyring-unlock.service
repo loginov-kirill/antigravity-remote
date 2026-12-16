@@ -3,14 +3,16 @@ Description=Headless GNOME Keyring Secret Service Unlock for Antigravity CLI (Go
 After=network.target dbus.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=simple
 User=agy
 Group=agy
 Environment=HOME=/home/agy
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-ExecStart=/bin/bash -c 'mkdir -p "$HOME/.local/share/keyrings" && chmod 700 "$HOME/.local/share/keyrings" && printf "" | /usr/bin/gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true'
+ExecStartPre=/bin/bash -c 'mkdir -p "$HOME/.local/share/keyrings" && chmod 700 "$HOME/.local/share/keyrings" && [ -f "$HOME/.local/share/keyrings/default" ] || printf "login" > "$HOME/.local/share/keyrings/default"'
+ExecStart=/bin/bash -c 'printf "" | exec /usr/bin/gnome-keyring-daemon --foreground --replace --unlock --components=secrets'
+Restart=always
+RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
