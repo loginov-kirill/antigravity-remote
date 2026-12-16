@@ -1,0 +1,16 @@
+[Unit]
+Description=Headless GNOME Keyring Secret Service Unlock for Antigravity CLI (Google AI Ultra OAuth)
+After=network.target dbus.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=agy
+Group=agy
+Environment=HOME=/home/agy
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/bin/bash -c 'mkdir -p "$HOME/.local/share/keyrings" && chmod 700 "$HOME/.local/share/keyrings" && printf "" | /usr/bin/gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true'
+
+[Install]
+WantedBy=multi-user.target

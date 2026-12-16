@@ -29,7 +29,12 @@ LocalSecrets.json
 .env
 .env.*
 !.env.example
+cloud.env
 *.pem
 *.key
 *.p12
 *.mobileprovision
+
+# Python Bytecode
+__pycache__/
+*.py[cod]
