@@ -449,15 +449,37 @@ class ChromeProxyAndMigratorTestCase(unittest.IsolatedAsyncioTestCase):
                 res_no_proxy = await sched.evaluate_and_dispatch(defs["instagram-feed-radar"])
                 self.assertEqual(res_no_proxy["decision"], "PAUSED_NO_VERIFIED_RESIDENTIAL_PROXY")
 
-                # Turn proxy green
+                # Turn proxy IP green WITHOUT ASN/Org metadata -> MUST STILL FAIL CLOSED (`Law #9`)!
                 proxy_state.update(
                     {
                         "proxyConfigured": True,
                         "upstreamHealthy": True,
                         "exitIpVerifiedNonDatacenter": True,
+                        "hostPublicIp": "93.184.216.34",
                         "upstreamExitIp": "84.152.44.19",
                     }
                 )
+                res_missing_asn = await sched.evaluate_and_dispatch(defs["instagram-feed-radar"])
+                self.assertEqual(res_missing_asn["decision"], "PAUSED_NO_VERIFIED_RESIDENTIAL_PROXY")
+
+                # Turn proxy green WITH verified non-datacenter residential ISP ASN/Org
+                proxy_state.update(
+                    {
+                        "hostPublicAsn": "AS51167",
+                        "upstreamAsn": "AS3320",
+                        "upstreamOrg": "Deutsche Telekom AG",
+                    }
+                )
+
+                for init_guard in (
+                    projects / "social-media" / "twitter-x" / "target_creators_and_limits.json",
+                    projects / "social-media" / "linkedin" / "target_creators_and_limits.json",
+                    projects / "social-media" / "threads" / "target_creators_and_limits.json",
+                    projects / "social-media" / "archive" / "facebook" / "fb_automation_guard.json",
+                    projects / "hcmc-gear-sale" / "config" / "fb_marketplace_guard.json",
+                    projects / "hcmc-gear-sale" / ".platform_circuit_breaker.json",
+                ):
+                    init_guard.write_text(json.dumps({"maxDailyItems": 5}), encoding="utf-8")
 
                 # Meta Shared Blast-Radius: Blocking `threads` MUST block `instagram-feed-radar`!
                 threads_guard = projects / "social-media" / "threads" / "target_creators_and_limits.json"
@@ -489,8 +511,14 @@ class ChromeProxyAndMigratorTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await sched.evaluate_and_dispatch(li_general))["decision"], "PAUSED_CIRCUIT_BREAKER")
                 self.assertEqual((await sched.evaluate_and_dispatch(li_dm))["decision"], "DISPATCHED")
 
-                # Second social sidecar immediately afterward MUST defer due to `20m 17s` anti-wave cooldown!
+                # Missing required guard file (`threads_guard.unlink()`) MUST ALSO fail-close (`Law #4`)!
                 threads_guard.unlink()
+                res_missing = await sched.evaluate_and_dispatch(defs["instagram-feed-radar"])
+                self.assertEqual(res_missing["decision"], "PAUSED_CIRCUIT_BREAKER")
+                self.assertIn("Missing required guard file", res_missing["detail"])
+
+                # When valid unblocked guard file is present, second social sidecar immediately afterward MUST defer due to `20m 17s` anti-wave cooldown!
+                threads_guard.write_text(json.dumps({"maxDailyItems": 5}), encoding="utf-8")
                 res_stagger = await sched.evaluate_and_dispatch(defs["instagram-feed-radar"])
                 self.assertEqual(res_stagger["decision"], "DEFERRED_ANTI_WAVE_STAGGER")
             finally:

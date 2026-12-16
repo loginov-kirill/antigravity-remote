@@ -220,6 +220,12 @@ RSYNC_EXCLUDES=(
   --exclude 'Singleton*'
   --exclude '00_Agent_Browser_Recordings'
   --exclude 'browser_recordings'
+  --exclude 'projects'
+  --exclude 'workbench_data'
+  --exclude 'output'
+  --exclude 'browser-profile'
+  --exclude '*.mp4'
+  --exclude '*.mov'
 )
 
 echo "==> [3/7] Syncing Antigravity Remote + MCP repositories to ${REMOTE_DEST}:${REMOTE_HOME}/Projects..."
