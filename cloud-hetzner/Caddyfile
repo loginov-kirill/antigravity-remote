@@ -37,11 +37,7 @@
 
 	# Lifelog 24/7 Cloud Ingest & Advisor API (`/lifelog/api/v1/*` -> `127.0.0.1:17420/api/v1/*`)
 	handle_path /lifelog/* {
-		@lifelog_authorized {
-			header Authorization "Bearer {$LIFELOG_AUTH_TOKEN}"
-			header X-Lifelog-Token "{$LIFELOG_AUTH_TOKEN}"
-			header Authorization "Bearer {$BRIDGE_AUTH_TOKEN}"
-		}
+		@lifelog_authorized expression `{http.request.header.Authorization} == "Bearer " + {env.LIFELOG_AUTH_TOKEN} || {http.request.header.X-Lifelog-Token} == {env.LIFELOG_AUTH_TOKEN} || {http.request.header.Authorization} == "Bearer " + {env.BRIDGE_AUTH_TOKEN}`
 		handle @lifelog_authorized {
 			reverse_proxy {$LIFELOG_UPSTREAM:127.0.0.1:17420}
 		}
@@ -52,7 +48,7 @@
 	@sse_authorized {
 		method GET
 		path /api/stream /api/events
-		expression `{http.request.header.Authorization} == "Bearer " + "{env.BRIDGE_AUTH_TOKEN}" || {http.request.header.X-Bridge-Token} == "{env.BRIDGE_AUTH_TOKEN}" || {http.request.uri.query.token} == "{env.BRIDGE_AUTH_TOKEN}"`
+		expression `{http.request.header.Authorization} == "Bearer " + {env.BRIDGE_AUTH_TOKEN} || {http.request.header.X-Bridge-Token} == {env.BRIDGE_AUTH_TOKEN} || {http.request.uri.query.token} == {env.BRIDGE_AUTH_TOKEN}`
 	}
 	handle @sse_authorized {
 		reverse_proxy {$BRIDGE_UPSTREAM:127.0.0.1:17389} {
@@ -67,7 +63,7 @@
 	# Authenticated Antigravity Bridge REST API (`/api/*`)
 	@api_authorized {
 		path /api/*
-		expression `{http.request.header.Authorization} == "Bearer " + "{env.BRIDGE_AUTH_TOKEN}" || {http.request.header.X-Bridge-Token} == "{env.BRIDGE_AUTH_TOKEN}" || {http.request.uri.query.token} == "{env.BRIDGE_AUTH_TOKEN}"`
+		expression `{http.request.header.Authorization} == "Bearer " + {env.BRIDGE_AUTH_TOKEN} || {http.request.header.X-Bridge-Token} == {env.BRIDGE_AUTH_TOKEN} || {http.request.uri.query.token} == {env.BRIDGE_AUTH_TOKEN}`
 	}
 	handle @api_authorized {
 		reverse_proxy {$BRIDGE_UPSTREAM:127.0.0.1:17389} {

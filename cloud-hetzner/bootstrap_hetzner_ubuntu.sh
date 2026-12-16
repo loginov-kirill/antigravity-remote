@@ -210,7 +210,7 @@ chown -R "${CLOUD_USER}:${CLOUD_USER}" \
 
 loginctl enable-linger "${CLOUD_USER}" || true
 
-echo "==> [6/9] Installing `uv`/`uvx` and official Antigravity CLI (`agy`) for '${CLOUD_USER}'..."
+echo "==> [6/9] Installing uv/uvx and official Antigravity CLI (agy) for '${CLOUD_USER}'..."
 su - "${CLOUD_USER}" -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
 su - "${CLOUD_USER}" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
 
@@ -229,7 +229,9 @@ fi
 echo "==> [7/9] Writing /etc/antigravity-cloud/cloud.env (ENABLE_SOCIAL_SIDECARS=0 fail-closed cutover default)..."
 mkdir -p /var/lib/antigravity-cloud/bridge /var/lib/antigravity-cloud/lifelog /var/lib/antigravity-cloud/day-copilot /etc/antigravity-cloud
 chown -R "${CLOUD_USER}:${CLOUD_USER}" /var/lib/antigravity-cloud
-chmod 700 /var/lib/antigravity-cloud /etc/antigravity-cloud
+chmod 700 /var/lib/antigravity-cloud
+chown root:caddy /etc/antigravity-cloud 2>/dev/null || true
+chmod 750 /etc/antigravity-cloud
 
 PUBLIC_IP="$(curl -4 -fsSL --max-time 5 https://api.ipify.org || curl -4 -fsSL --max-time 5 https://ifconfig.me || hostname -I | awk '{print $1}')"
 if [[ -z "${AGY_DOMAIN}" ]]; then
@@ -258,7 +260,7 @@ DEST_BRIDGE_DIR="${CLOUD_HOME}/Projects/antigravity-remote/cloud-hetzner"
 
 cat > "${ENV_FILE}" <<EOF
 AGY_DOMAIN=${AGY_DOMAIN}
-BRIDGE_HOST_NAME=${HOST_DISPLAY_NAME}
+BRIDGE_HOST_NAME="${HOST_DISPLAY_NAME}"
 PUBLIC_BRIDGE_URL=https://${AGY_DOMAIN}
 SERVER_PUBLIC_IP=${PUBLIC_IP}
 BRIDGE_AUTH_TOKEN=${BRIDGE_TOKEN}
@@ -299,7 +301,8 @@ ANTIGRAVITY_BRIDGE_URL=http://127.0.0.1:17389
 LIFELOG_API_URL=http://127.0.0.1:17420
 TDLIB_RPC_ENABLED=1
 EOF
-chmod 600 "${ENV_FILE}"
+chown root:caddy "${ENV_FILE}" 2>/dev/null || true
+chmod 640 "${ENV_FILE}"
 
 printf "%s\n" "${LIFELOG_TOKEN}" > /var/lib/antigravity-cloud/lifelog/auth_token.txt
 chmod 600 /var/lib/antigravity-cloud/lifelog/auth_token.txt
@@ -340,7 +343,7 @@ systemctl enable --now agent-chrome-xvfb.service
 systemctl enable --now agy-linux-bridge.service
 systemctl enable --now agy-sidecar-scheduler.service
 systemctl enable caddy.service
-systemctl reload-or-restart caddy.service
+systemctl restart caddy.service
 
 [[ -f "${CLOUD_HOME}/Projects/lifelog/mac-daemon/lifelog_daemon.py" ]] \
   && systemctl enable --now lifelog-cloud-daemon.service \

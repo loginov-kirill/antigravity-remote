@@ -1787,7 +1787,7 @@ class AgySessionManager:
                     line = raw_line.strip()
                     if not line or "Fetching available models" in line:
                         continue
-                    parts = re.split(r"\s{2,}", line, maxsplit=1)
+                    parts = re.split(r"\t+|\s{2,}", line, maxsplit=1)
                     if len(parts) == 2 and re.match(r"^[a-z0-9][a-z0-9._-]+$", parts[0]):
                         slug, label = parts[0].strip(), parts[1].strip()
                         effort_match = re.search(r"\((Low|Medium|High|XHigh|Max)\)\s*$", label, re.IGNORECASE)
@@ -1949,6 +1949,9 @@ class AgySessionManager:
         env = os.environ.copy()
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         env["NO_COLOR"] = "1"
+        # Headless Linux systemd services lack SSH_CONNECTION; agy's composite_token_storage.go
+        # enables ~/.gemini/antigravity-cli/antigravity-oauth-token-unified file storage when SSH_CONNECTION is set.
+        env.setdefault("SSH_CONNECTION", "127.0.0.1 22 127.0.0.1 22")
         uid = os.getuid() if hasattr(os, "getuid") else 1000
         env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
         if Path(f"/run/user/{uid}/bus").exists():
