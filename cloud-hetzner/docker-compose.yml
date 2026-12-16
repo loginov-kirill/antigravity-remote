@@ -1,8 +1,9 @@
 # ==============================================================================
-# Docker Compose Alternative for Antigravity 24/7 Hetzner Germany Cloud Stack
+# Provider-Agnostic Docker Compose Stack (Netcup RS 4000/8000, Contabo, Hetzner)
 # - Only Caddy exposes public ports 80/443 (TLS 1.3 + Edge Bearer Auth).
-# - All agent & data daemons run strictly inside `agy_internal` private network
-#   (zero exposed database/Redis/Postgres/SQLite ports to the public internet).
+# - Headed Google Chrome Stable (:9222) + Xvfb (:99) + x11vnc (:5901) + Proxy
+#   Firewall (:19223) share network namespace with `agy-linux-bridge` so all
+#   MCPs reach `http://127.0.0.1:9222` while VNC binds strictly to `127.0.0.1:5901`.
 # ==============================================================================
 
 services:
@@ -32,6 +33,8 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:5901:5901"
     env_file:
       - ./cloud.env
     environment:
@@ -40,11 +43,48 @@ services:
       TRUST_LOOPBACK_WITHOUT_TOKEN: "0"
     volumes:
       - agy_gemini_home:/home/agy/.gemini
+      - agy_chrome_profile:/home/agy/.config/google-flow-chrome
       - agy_keyrings:/home/agy/.local/share/keyrings
       - agy_projects:/home/agy/Projects
       - agy_cloud_state:/var/lib/antigravity-cloud
+      - agy_google_creds:/home/agy/.google_workspace_mcp:ro
     networks:
       - agy_internal
+
+  agent-chrome-xvfb:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    network_mode: "service:agy-linux-bridge"
+    shm_size: "2gb"
+    env_file:
+      - ./cloud.env
+    command: ["/bin/bash", "/opt/agy-cloud-bridge/agent_chrome_xvfb.sh"]
+    volumes:
+      - agy_chrome_profile:/home/agy/.config/google-flow-chrome
+      - agy_keyrings:/home/agy/.local/share/keyrings
+    depends_on:
+      - agy-linux-bridge
+
+  agy-sidecar-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    network_mode: "service:agy-linux-bridge"
+    env_file:
+      - ./cloud.env
+    environment:
+      ANTIGRAVITY_BRIDGE_URL: http://127.0.0.1:17389
+      CHROME_PROXY_HEALTH_URL: http://127.0.0.1:19223/__proxy_health__
+    command: ["python3", "/opt/agy-cloud-bridge/agy_sidecar_scheduler.py"]
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini:ro
+      - agy_projects:/home/agy/Projects:ro
+    depends_on:
+      - agy-linux-bridge
+      - agent-chrome-xvfb
 
   lifelog-cloud-daemon:
     build:
@@ -108,6 +148,7 @@ volumes:
   caddy_data:
   caddy_config:
   agy_gemini_home:
+  agy_chrome_profile:
   agy_keyrings:
   agy_projects:
   agy_cloud_state:
