@@ -598,6 +598,14 @@ class BridgeStateStore:
                 (val, chat_id),
             )
 
+    def clear_seen_completed(self, chat_id: str) -> None:
+        self._ensure_flag_row(chat_id)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE chat_flags SET seen_completed_ts = 0 WHERE chat_id = ?",
+                (chat_id,),
+            )
+
     def get_all_flags(self) -> Tuple[Set[str], Set[str], Set[str], Dict[str, float]]:
         pinned: Set[str] = set()
         archived: Set[str] = set()
@@ -2068,8 +2076,9 @@ class AgySessionManager:
         if not prompt:
             return {"ok": False, "error": "Message text must not be empty"}
 
-        # Auto-reopen Done state when sending a follow-up message (Lesson #25)
+        # Auto-reopen Done & seen-completed state when sending a follow-up message (Lesson #25)
         self.store.set_chat_done(chat_id, False)
+        self.store.clear_seen_completed(chat_id)
 
         requested_slug = self.resolve_model_slug(model) if model else None
         session = self.sessions.get(chat_id)
@@ -2903,11 +2912,14 @@ class AntigravityLinuxBridge:
                 sess.step_count if sess else 0,
                 1,
             )
-            mod_ts = max(
-                float(db_r.get("last_modified_ts") or 0.0),
-                float(loc_r.get("last_modified_ts") or 0.0),
-                sess.last_modified_ts if sess else 0.0,
-                time.time() if sess else 0.0,
+            mod_ts = (
+                max(
+                    float(db_r.get("last_modified_ts") or 0.0),
+                    float(loc_r.get("last_modified_ts") or 0.0),
+                    sess.last_modified_ts if sess else 0.0,
+                    sess.started_at_ts if sess else 0.0,
+                )
+                or time.time()
             )
             started_ts = float(
                 (sess.started_at_ts if sess else 0.0)
@@ -2942,7 +2954,7 @@ class AntigravityLinuxBridge:
                 action_icon = "questionmark.circle.fill"
             elif sess and sess.phase == "completed":
                 seen_ts = seen_completed_ts.get(cid, 0.0)
-                if mod_ts > seen_ts + 0.05:
+                if mod_ts > seen_ts:
                     phase = "completed"
                     current_action = "Response ready"
                     action_icon = "checkmark.circle.fill"

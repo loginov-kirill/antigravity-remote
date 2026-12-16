@@ -1,0 +1,21 @@
+[Unit]
+Description=Singleton Telegram TDLib RPC Daemon (shared tdlib_data for Telegram MCP & Sidecars)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/telegram-tdlib-manager
+EnvironmentFile=/etc/antigravity-cloud/cloud.env
+Environment=HOME=/home/agy
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/agy/Projects/telegram-tdlib-manager/.venv/bin/python /home/agy/Projects/telegram-tdlib-manager/rpc_daemon.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

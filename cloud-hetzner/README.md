@@ -1,6 +1,6 @@
-# Hetzner Germany 24/7 Headless Linux Cloud Stack (`cloud-hetzner/`)
+# Provider-Agnostic 24/7 Ubuntu 24.04 Cloud Stack (`cloud-hetzner/`)
 
-Run **Google Antigravity** (`agy` CLI on your existing **Google AI Ultra** subscription), **`AntigravityRemote` (iOS & Apple Watch)**, **`Lifelog` 24/7 Cloud Daemon**, and **`Day Copilot` Proactive Orchestrator** continuously on a **Hetzner Cloud Germany VPS** (`Ubuntu 24.04 LTS`) so your autonomous agents, voice pipelines, and mobile mission control stay online 24/7 even when your MacBook is shut off.
+Run **Google Antigravity** (`agy` CLI on your existing **Google AI Ultra** subscription), **Full Headed Agent Chrome `:9222`** (`Xvfb 1920x1080x24` + WebGL2 + Fail-Closed Residential Proxy Firewall + SSH-tunneled VNC), **all non-macOS MCP servers & scheduled sidecars** (`google_flow`, `telegram` TDLib RPC, `cognee` RAG, `lifelog`, `day_copilot`, `social-media`, `zalo`, `whatsapp`, `travel_booking`), and **`AntigravityRemote` (iOS & Apple Watch)** continuously 24/7 on **any Ubuntu 24.04 `x86_64` VPS/VDS** (**Netcup RS 4000/8000**, **Contabo**, or **Hetzner Cloud**) with your MacBook completely turned off.
 
 ---
 
@@ -22,105 +22,92 @@ Run **Google Antigravity** (`agy` CLI on your existing **Google AI Ultra** subsc
  │      agy_linux_bridge.py          │   │          lifelog_daemon.py               │
  │  Asyncio REST + SSE Bridge Server │   │  WAL SQLite + FTS5 + Cross-Device Dedup  │
  │  - Parallel warm `agy` sessions   │   │  + Task Orchestrator + Google Drive Sync │
- │  - `--input-format stream-json`   │   └────────────────────┬─────────────────────┘
- │  - Read-only SQLite + JSONL parse │                        │
- └───────────┬───────────────┬───────┘                        │
-             │               ▲                                ▼
+ └───────────┬───────────────┬───────┘   └────────────────────┬─────────────────────┘
+             │               ▲                                │
              ▼               └────────── `127.0.0.1` ─────────┴─────────────────────┐
  ┌───────────────────────────────────┐   ┌──────────────────────────────────────────┐
- │   Official `agy` CLI (`v1.5+`)    │   │          day_copilot daemon              │
- │  `agy login --no-browser` (Ultra) │   │  Routine Learner + Calendar Briefs +     │
- │  D-Bus Headless GNOME Keyring     │   │  Open-Loops + Voice Task Dispatcher      │
- └───────────────────────────────────┘   └──────────────────────────────────────────┘
+ │   Official `agy` CLI (`v1.5+`)    │   │   day_copilot + tdlib-rpc + cognee-sync  │
+ │  `agy login --no-browser` (Ultra) │   │   + agy_sidecar_scheduler.py (10-Law)    │
+ └───────────┬───────────────────────┘   └──────────────────────────────────────────┘
+             │  CDP `http://127.0.0.1:9222` (`google_flow`, `social-media`, `zalo`, `whatsapp`)
+             ▼
+ ┌──────────────────────────────────────────────────────────────────────────────────┐
+ │  agent-chrome-xvfb.service (`Xvfb :99` 1920x1080x24 + `openbox` + `x11vnc :5901`)│
+ │  - Genuine Headed `google-chrome-stable` (NEVER `--headless`, zero stealth hacks)│
+ │  - Always routed via `chrome_proxy_forwarder.py` (`127.0.0.1:19223`):            │
+ │      * Fail-closes (`403`/`503`) 32+ social/messaging/marketplace domains unless │
+ │        `CHROME_PROXY_SERVER` exits via a verified non-datacenter residential IP  │
+ └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Why Hetzner Cloud VPS Over Bare-Metal Dedicated (`AX42`)?
-LLM reasoning (`Gemini 4 Carbon High`, `Neon`, `Hydrogen`, `Claude Opus/Sonnet 5.5`) runs on Google's cloud infrastructure under your existing **Google AI Ultra** quota, so the Germany host only needs fast multi-core CPU, 8–16 GB RAM, NVMe storage, and instant cloud snapshots:
+### Provider-Agnostic Ubuntu 24.04 `x86_64` Server Recommendations
+> **Why `x86_64` (`amd64`)?** Google publishes official **`google-chrome-stable`** (with full H.264/AAC/WebCodecs/WebGL2 support required by `flow.google.com` Veo video generation & Reels canvas) exclusively for `linux/amd64`. Choose an `x86_64` Ubuntu 24.04 LTS plan on any of these providers:
 
-| Hetzner Cloud Plan | Region (Germany) | Architecture | vCPU / RAM / NVMe | Approx. Monthly Cost | Best For |
+| Provider & Plan | Architecture | Dedicated / Shared vCPU & RAM | NVMe Storage | Approx. Monthly Cost | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`CAX31`** *(Best Value)* | Falkenstein (`fsn1`) / Nuremberg (`nbg1`) | Arm64 (`linux_arm64` native `agy`) | `8 vCPU` / `16 GB RAM` / `160 GB NVMe` | `~€12.5–€14.5/mo` | 10+ parallel `agy` agents + Lifelog + Day Copilot (4x cheaper than `$64/mo` bare-metal) |
-| **`CPX31`** *(x86 Alternative)* | Falkenstein (`fsn1`) / Nuremberg (`nbg1`) | x86_64 (`linux_amd64` native `agy`) | `4 vCPU` / `8 GB RAM` / `160 GB NVMe` | `~€15–€16.5/mo` | Workloads requiring x86_64-only third-party binaries |
+| **Netcup `RS 4000 G11` / `RS 8000 G11`** | `x86_64` AMD EPYC | `8–12 Dedicated Cores` / `32–64 GB ECC RAM` | `1–2 TB NVMe` | `~€19–€36/mo` | Maximum RAM & dedicated CPU headroom for headed Chrome + 15+ parallel `agy` agents + Cognee RAG |
+| **Hetzner Cloud `CPX31` / `CCX23`** | `x86_64` AMD EPYC | `4 vCPU` / `8–16 GB RAM` | `160 GB NVMe` | `~€15–€25/mo` | Instant hourly cloud snapshots in Falkenstein (`fsn1`) / Nuremberg (`nbg1`) |
+| **Contabo `Cloud VPS 20 / 30`** | `x86_64` AMD EPYC | `6–8 vCPU` / `12–24 GB RAM` | `200–400 GB NVMe` | `~€10–€18/mo` | Budget high-RAM alternative; runs identical `bootstrap_hetzner_ubuntu.sh` |
 
 ---
 
-## 2. Wire-Protocol Compatibility with `AntigravityRemote` (iOS & watchOS)
+## 2. Full Headed Agent Chrome `:9222` & `platform-ban-guard` Protections
 
-`agy_linux_bridge.py` is a zero-dependency Python 3.10+ (`asyncio` + `sqlite3`) drop-in Linux replacement for macOS `WatchBridgeServer.swift`:
-
-- **Core Status & Real-Time Streaming**:
-  - `GET /api/ping`, `GET /api/status`
-  - `GET /api/stream` & `GET /api/events` (SSE `event: status` frames + 15s `: keepalive` heartbeats + `X-Accel-Buffering: no`)
-  - `GET /api/recent-chats?offset=0&limit=40&q=...` & `GET /api/archived-chats?offset=0&limit=40&q=...`
-- **Parallel Headless `agy` Conversation Control**:
-  - `POST /api/chat/new`, `POST /api/chat/new/upload`, `POST /api/chat/new/voice`
-  - `GET /api/chat/{id}/messages?limit=14&prefetch=0` (64-bit FNV-1a `ETag` -> `304 Not Modified` + `gzip` compression + Lesson #15 embedded Markdown/artifact media extraction)
-  - `POST /api/chat/{id}/send`, `POST /api/chat/{id}/send-queued` (`forceSend` immediate `SIGINT` interrupt + `--conversation` resume), `POST /api/chat/{id}/cancel-queued`
-  - `POST /api/chat/{id}/answer` (interactive `ask_question` single/multi-select & write-in replies)
-  - `POST /api/chat/{id}/stop` & `POST /api/chat/{id}/retry` (Lesson #21 `ERROR` hold recovery)
-- **Triage, Workspace Inspection & Ultra Quota Telemetry**:
-  - `POST /api/chat/{id}/read`, `POST /api/chats/read-all`, `/pin`, `/unpin`, `/color` (LWW `ts`), `/done` (LWW `ts`), `/archive`, `/unarchive`, `/delete`, `GET /api/chat-colors`, `GET /api/chat-done`
-  - `GET /api/chat/{id}/artifacts`, `GET /api/chat/{id}/artifact?name=...`, `GET /api/chat/{id}/media?path=...`, `GET /api/chat/{id}/diff?projectId=...`
-  - `GET /api/models`, `POST /api/model/select`, `GET /api/commands` (built-in `/goal`, `/plan`, `/compact`, `/boost` + workspace `SKILL.md` skills), `GET /api/account` (`agy usage --json` + `agy login --status`), `GET /api/analytics` & `/api/analytics/export`
-- **Zero-QR Encrypted Cloud Rendezvous**:
-  - Derives the exact `HKDF-SHA256` key and `HMAC-SHA256` `ntfy.sh` topic (`agy-rv-<28hex>`) from `BRIDGE_AUTH_TOKEN` and publishes `AES-256-GCM` `v1:<base64>` endpoint beacons so an already-paired iPhone cuts over from MacBook to Hetzner automatically without scanning a new QR code.
+1. **Genuine Headed Google Chrome Stable on `Xvfb :99` (`1920x1080x24` + `openbox`)**:
+   - Never passes `--headless` (which breaks Google Flow WebGL canvas and triggers bot locks) and never passes `--disable-blink-features=AutomationControlled` or fingerprint/UA spoofing flags (`Law #7`).
+   - Uses `~/.config/google-flow-chrome` (symlinked at `~/.config/agent-chrome`) with native unlocked Linux Secret Service (`--password-store=gnome-libsecret`, obeying Global Rule 8).
+2. **Always-On Fail-Closed Proxy Firewall (`chrome_proxy_forwarder.py` on `127.0.0.1:19223`, `Law #9`)**:
+   - Chrome launches unconditionally with `--proxy-server=http://127.0.0.1:19223`, `--disable-quic`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, `--enforce-webrtc-ip-permission-check`, and `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"`.
+   - When `CHROME_PROXY_SERVER` (`http://user:pass@isp-ip:port` or `socks5://user:pass@isp-ip:port`) is empty or fails non-datacenter exit-IP verification (`upstream_exit_ip != SERVER_PUBLIC_IP`), `chrome_proxy_forwarder.py` **fail-closes (`403`/`503`, `0` retries)** all 32+ social, messaging, and marketplace domains (`x.com`, `instagram.com`, `threads.com`, `facebook.com`, `linkedin.com`, `reddit.com`, `tiktok.com`, `youtube.com`, `zalo.me`, `whatsapp.com`, `chotot.com`) so datacenter ASNs never touch your accounts.
+   - Sets `FLOW_CHROME_EXECUTABLE` to `chrome_failclosed_launcher.sh` so no MCP can ever spawn an unproxied standalone Chrome process.
+3. **Zero Cross-OS Cookie Replay (`Laws #7 & #9`) + 1-Time Human Login over SSH VNC (`127.0.0.1:5901`)**:
+   - `sync_mac_to_hetzner.sh` explicitly excludes macOS Chrome profiles and `.*_session_state.json` cookie dumps so macOS cookies are never replayed inside Linux X11 Chrome.
+   - Instead, tunnel `x11vnc` (`-localhost`) over SSH once to log into Google Flow / platforms naturally through your residential ISP proxy:
+     ```bash
+     ssh -L 5901:127.0.0.1:5901 agy@<SERVER_IPV4>
+     # Read generated VNC password: ssh agy@<SERVER_IPV4> "cat ~/.vnc/passwd.txt"
+     # Connect macOS Screen Sharing / VNC Viewer to: vnc://127.0.0.1:5901
+     ```
 
 ---
 
-## 3. Quick Start (3 Commands to 24/7 Germany Cloud)
+## 3. Non-macOS MCPs & Scheduled Sidecars Migration (`mcp_sidecar_migrator.py` & `agy_sidecar_scheduler.py`)
 
-### Step 1 — Bootstrap & Sync from MacBook in One Command
-Once you spin up a fresh **Ubuntu 24.04 LTS** Hetzner Cloud VPS (`CAX31` or `CPX31` in `fsn1` or `nbg1`) with your SSH key:
+`sync_mac_to_hetzner.sh` automatically migrates and rebuilds native Linux environments for:
+- **Rewritten `~/.gemini/config/mcp_config.json` & `~/.gemini/antigravity-cli/mcp_config.json`**: Rewrites macOS `$HOME` -> `/home/agy` and macOS `node`/`uvx` paths -> Linux paths, filters out macOS-only USB `iphone` WDA MCP, and injects Linux env paths for `google_flow` (`:9222`), `telegram` (`tdlib-rpc-daemon.service`), `cognee` (`cognee-nightly-sync.timer` at `03:30`), `lifelog`, `day_copilot`, `social-media`, `zalo`, `whatsapp`, `travel_booking`, `stores_monetization`, `eng-live-mcp`, and `customs_declarant`.
+- **Global `platform-ban-guard` Hook (`~/.gemini/config/hooks.json`, `Law #10`)**: Registers `platform_ban_guard_hook.mjs` globally on `PreToolUse` without modifying tracked git files in `Projects/social-media`.
+- **24/7 Sidecar Cron Dispatcher (`agy-sidecar-scheduler.service`)**:
+  - Defaults `ENABLE_SOCIAL_SIDECARS=0` (single-active-host cutover fence so cloud crons never stack waves while MacBook social schedules are active; pure OAuth sidecars like `daily-gmail-triage` run immediately).
+  - Checks `/__proxy_health__`, all 7 circuit-breaker guard files (treating corrupt JSON as `automationBlocked: true` and linking `threads <-> instagram` + all FB/Marketplace guards), and enforces a global single-flight social mutex with `19m 13s .. 28m 47s` organic non-round jitter and `0` retries.
 
-```bash
-# Preview the WAL-safe SQLite backup & rsync plan first (zero remote changes):
-./cloud-hetzner/sync_mac_to_hetzner.sh <HETZNER_IPV4> --bootstrap --dry-run
+---
 
-# Execute full Ubuntu bootstrap + firewall + Caddy TLS + Mac state/token migration:
-./cloud-hetzner/sync_mac_to_hetzner.sh <HETZNER_IPV4> --bootstrap
-```
-
-*(Optional: pass `--domain agy.yourdomain.com` if you pointed an `A` record to `<HETZNER_IPV4>`; otherwise `bootstrap_hetzner_ubuntu.sh` automatically configures `<HETZNER_IPV4>.sslip.io` with a valid Let's Encrypt TLS certificate.)*
-
-### Step 2 — Bind Your Google AI Ultra Subscription Once via SSH
-`agy` CLI supports headless OAuth without a remote browser:
+## 4. Quick Start (Netcup / Contabo / Hetzner Ubuntu 24.04)
 
 ```bash
-ssh root@<HETZNER_IPV4> "sudo -iu agy bash -lc '
-  export XDG_RUNTIME_DIR=/run/user/\$(id -u)
-  export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$(id -u)/bus
+# 1. Preview full migration plan (WAL-safe SQLite backups, MCP/hook rewrites, redacted tokens):
+./cloud-hetzner/sync_mac_to_hetzner.sh <SERVER_IPV4> --bootstrap --dry-run
+
+# 2. Provision Ubuntu 24.04 + Headed Xvfb Chrome :9222 + Caddy TLS + sync all repos & DBs:
+./cloud-hetzner/sync_mac_to_hetzner.sh <SERVER_IPV4> --bootstrap \
+  --chrome-proxy "socks5://USER:PASS@RESIDENTIAL_ISP_IP:PORT"
+
+# 3. Bind your Google AI Ultra subscription once over SSH:
+ssh root@<SERVER_IPV4> "sudo -iu agy bash -lc '
+  export XDG_RUNTIME_DIR=/run/user/\$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$(id -u)/bus
   printf \"\" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true
   agy login --no-browser
 '"
 ```
 
-1. Open the printed `https://accounts.google.com/...` URL in your local browser and sign in with your **Google AI Ultra** account.
-2. Paste the authorization code back into the SSH prompt.
-3. Verify with `agy login --status` and `agy usage`.
-
-### Step 3 — Verify 24/7 Operation (Close Your MacBook!)
-```bash
-# Print the iOS 1-tap pairing deep link (only needed if not inheriting Mac's bridge_identity.json):
-ssh agy@<HETZNER_IPV4> "python3 ~/Projects/antigravity-remote/cloud-hetzner/agy_linux_bridge.py --print-pairing-uri"
-
-# Check all 24/7 systemd services:
-ssh root@<HETZNER_IPV4> "systemctl status agy-linux-bridge lifelog-cloud-daemon day-copilot-cloud caddy"
-```
-
 ---
 
-## 4. Security & German BSI Hardening Built In
-
-1. **Strict `ufw` Default-Deny Firewall**: `bootstrap_hetzner_ubuntu.sh` blocks all inbound ports except `22/tcp` (SSH), `80/tcp` (ACME HTTP-01), and `443/tcp+udp` (Caddy HTTPS/HTTP3). Internal daemons (`:17389`, `:17420`, `:17435`) and any future databases (`:5432`, `:6379`) bind strictly to `127.0.0.1` so German BSI open-port notices never occur.
-2. **Dual-Layer Constant-Time Bearer Auth**: Caddy verifies `Authorization: Bearer <BRIDGE_AUTH_TOKEN>` at the TLS edge before proxying, and `agy_linux_bridge.py` re-verifies tokens via `secrets.compare_digest` (treating any request carrying `X-Forwarded-For` / `CF-Connecting-IP` as untrusted even over loopback).
-3. **Zero Raw Secrets in Git**: All runtime tokens reside in `/etc/antigravity-cloud/cloud.env` (`0600`) and `/var/lib/antigravity-cloud/` (`0700`).
-
----
-
-## 5. Running Automated Protocol & Crypto Tests
+## 5. Automated Verification Suite
 
 ```bash
 bash -n cloud-hetzner/bootstrap_hetzner_ubuntu.sh
 bash -n cloud-hetzner/sync_mac_to_hetzner.sh
+bash -n cloud-hetzner/agent_chrome_xvfb.sh
+bash -n cloud-hetzner/chrome_failclosed_launcher.sh
 python3 -m unittest discover -v -s cloud-hetzner/tests
 ```

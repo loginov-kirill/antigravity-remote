@@ -1,0 +1,22 @@
+[Unit]
+Description=Persistent Headed Agent Chrome (:9222) on Xvfb 1920x1080x24 + Fail-Closed Proxy Firewall (:19223) + Loopback VNC (:5901)
+After=network-online.target agy-keyring-unlock.service
+Wants=network-online.target agy-keyring-unlock.service
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/antigravity-remote/cloud-hetzner
+EnvironmentFile=/etc/antigravity-cloud/cloud.env
+Environment=HOME=/home/agy
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/bin/bash /home/agy/Projects/antigravity-remote/cloud-hetzner/agent_chrome_xvfb.sh
+Restart=always
+RestartSec=4
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

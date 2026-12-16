@@ -1,0 +1,21 @@
+[Unit]
+Description=Antigravity 24/7 Scheduled Sidecar Cron Dispatcher (platform-ban-guard enforced)
+After=network-online.target agy-linux-bridge.service agent-chrome-xvfb.service
+Wants=agy-linux-bridge.service agent-chrome-xvfb.service
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/antigravity-remote/cloud-hetzner
+EnvironmentFile=/etc/antigravity-cloud/cloud.env
+Environment=HOME=/home/agy
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/agy/Projects/antigravity-remote/cloud-hetzner/agy_sidecar_scheduler.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
