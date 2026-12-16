@@ -1,0 +1,25 @@
+[Unit]
+Description=Antigravity Headless Linux Bridge Server (agy CLI + Google AI Ultra -> iOS & Watch)
+After=network-online.target agy-keyring-unlock.service
+Wants=network-online.target agy-keyring-unlock.service
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/antigravity-remote/cloud-hetzner
+EnvironmentFile=/etc/antigravity-cloud/cloud.env
+Environment=HOME=/home/agy
+Environment=PATH=/home/agy/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
+ExecStart=/usr/bin/python3 /home/agy/Projects/antigravity-remote/cloud-hetzner/agy_linux_bridge.py
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

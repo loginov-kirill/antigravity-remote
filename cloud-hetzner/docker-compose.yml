@@ -1,0 +1,114 @@
+# ==============================================================================
+# Docker Compose Alternative for Antigravity 24/7 Hetzner Germany Cloud Stack
+# - Only Caddy exposes public ports 80/443 (TLS 1.3 + Edge Bearer Auth).
+# - All agent & data daemons run strictly inside `agy_internal` private network
+#   (zero exposed database/Redis/Postgres/SQLite ports to the public internet).
+# ==============================================================================
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    env_file:
+      - ./cloud.env
+    environment:
+      BRIDGE_UPSTREAM: agy-linux-bridge:17389
+      LIFELOG_UPSTREAM: lifelog-cloud-daemon:17420
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - agy-linux-bridge
+    networks:
+      - agy_internal
+
+  agy-linux-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./cloud.env
+    environment:
+      BRIDGE_BIND: 0.0.0.0
+      BRIDGE_PORT: "17389"
+      TRUST_LOOPBACK_WITHOUT_TOKEN: "0"
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini
+      - agy_keyrings:/home/agy/.local/share/keyrings
+      - agy_projects:/home/agy/Projects
+      - agy_cloud_state:/var/lib/antigravity-cloud
+    networks:
+      - agy_internal
+
+  lifelog-cloud-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./cloud.env
+    environment:
+      LIFELOG_BIND: 0.0.0.0
+      LIFELOG_PORT: "17420"
+      LIFELOG_APP_SUPPORT_DIR: /var/lib/antigravity-cloud/lifelog
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        mkdir -p /var/lib/antigravity-cloud/lifelog
+        if [ ! -f /var/lib/antigravity-cloud/lifelog/daemon_state.json ]; then
+          printf '{"paused":false,"mac_capture":{"enabled":false}}\n' > /var/lib/antigravity-cloud/lifelog/daemon_state.json
+        fi
+        exec python3 /home/agy/Projects/lifelog/mac-daemon/lifelog_daemon.py
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini
+      - agy_projects:/home/agy/Projects
+      - agy_cloud_state:/var/lib/antigravity-cloud
+      - agy_google_creds:/home/agy/.google_workspace_mcp:ro
+    networks:
+      - agy_internal
+
+  day-copilot-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    working_dir: /home/agy/Projects/day-copilot
+    env_file:
+      - ./cloud.env
+    environment:
+      DAY_COPILOT_DATA_DIR: /var/lib/antigravity-cloud/day-copilot
+      LIFELOG_DB_PATH: /var/lib/antigravity-cloud/lifelog/lifelog.sqlite
+      LIFELOG_AUTH_TOKEN_PATH: /var/lib/antigravity-cloud/lifelog/auth_token.txt
+      ANTIGRAVITY_BRIDGE_URL: http://agy-linux-bridge:17389
+      LIFELOG_API_URL: http://lifelog-cloud-daemon:17420
+    command: ["python3", "-m", "day_copilot", "daemon", "--interval", "45"]
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini
+      - agy_projects:/home/agy/Projects
+      - agy_cloud_state:/var/lib/antigravity-cloud
+      - agy_google_creds:/home/agy/.google_workspace_mcp:ro
+    depends_on:
+      - agy-linux-bridge
+      - lifelog-cloud-daemon
+    networks:
+      - agy_internal
+
+networks:
+  agy_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  agy_gemini_home:
+  agy_keyrings:
+  agy_projects:
+  agy_cloud_state:
+  agy_google_creds:
