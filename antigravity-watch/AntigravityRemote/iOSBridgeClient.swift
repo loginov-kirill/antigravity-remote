@@ -269,6 +269,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     static let shared = iOSBridgeClient()
 
     private static let defaultHostKey = "bridgeHostAddress"
+    private static let tailscaleAddressKey = "bridgeTailscaleAddressV1"
     private static let remoteURLKey = "bridgeRemoteURL"
     private static let authTokenKey = "bridgeAuthToken"
     private static let rendezvousGistIdKey = "bridgeRendezvousGistIdV1"
@@ -289,6 +290,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     @Published var hostAddress: String {
         didSet {
             UserDefaults.standard.set(hostAddress, forKey: Self.defaultHostKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var tailscaleAddress: String {
+        didSet {
+            UserDefaults.standard.set(tailscaleAddress, forKey: Self.tailscaleAddressKey)
             syncSettingsToWatch()
             syncCredentialsToSharedStore()
         }
@@ -767,6 +776,13 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             defaults.set(savedHost, forKey: Self.defaultHostKey)
         }
 
+        let udTailscale = (defaults.string(forKey: Self.tailscaleAddressKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTailscale = udTailscale.isEmpty ? keychainCreds.tailscaleAddress : udTailscale
+        self.tailscaleAddress = resolvedTailscale
+        if udTailscale.isEmpty && !resolvedTailscale.isEmpty {
+            defaults.set(resolvedTailscale, forKey: Self.tailscaleAddressKey)
+        }
+
         let udRemote = defaults.string(forKey: Self.remoteURLKey) ?? ""
         let resolvedRemote = udRemote.isEmpty ? keychainCreds.remoteURL : udRemote
         self.remoteURL = resolvedRemote
@@ -907,6 +923,13 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     var lanBaseURLString: String {
         normalizedBaseURL(from: hostAddress)
+    }
+
+    var tailscaleBaseURLString: String {
+        let explicit = normalizedBaseURL(from: tailscaleAddress)
+        if !explicit.isEmpty { return explicit }
+        let lan = lanBaseURLString
+        return SharedBridgeCredentials.isTailscaleMeshEndpoint(lan) ? lan : ""
     }
 
     var remoteBaseURLString: String {
@@ -1063,10 +1086,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             return nil
         }
 
-        // 2. Build ordered Mac candidates (fast LAN -> Mac HTTPS tunnel)
+        // Build ordered Mac candidates (Tailscale WireGuard mesh -> Wi-Fi LAN -> Mac HTTPS tunnel)
         var macBases: [String] = []
+        let mesh = tailscaleBaseURLString
+        if !mesh.isEmpty && mesh != cloud {
+            macBases.append(mesh)
+        }
         let primary = baseURLString
-        if !primary.isEmpty && primary != cloud {
+        if !primary.isEmpty && primary != cloud && !macBases.contains(primary) {
             macBases.append(primary)
         }
         let remote = remoteBaseURLString
@@ -1082,7 +1109,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
         for macBase in macBases {
             guard let url = URL(string: "\(macBase)\(pathAndQuery)") else { continue }
-            let isLAN = (macBase == lan && macBase != remote)
+            let isLAN = ((macBase == lan || macBase == mesh) && macBase != remote)
             // Use snappy connect timeout when a Cloud fallback or secondary Mac URL is available
             let perAttemptTimeout: TimeInterval = isLAN
                 ? min(timeout, 2.5)
@@ -1258,9 +1285,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 let projectId = comps?.queryItems?.first(where: { $0.name == "projectId" })?.value
                 self.openNewChatInstantly(projectId: projectId)
                 return true
-            } else if host == "walk-talk" || host == "walktalk" || host == "voice" {
+            } else if host == "walk-talk" || host == "walk-and-talk" || host == "walktalk" || host == "voice" {
                 self.showInstantNewChat = false
                 WalkAndTalkSessionManager.shared.openCockpitAndStartIfNeeded(autoStart: true)
+                return true
+            } else if host == "smart-action" || host == "action-button" {
+                self.triggerSmartActionRouter()
                 return true
             } else if host == "previews" || host == "ports" {
                 self.showInstantNewChat = false
@@ -1290,7 +1320,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 if host == "pair" {
                     let items = comps.queryItems ?? []
                     let hasEndpoint = items.contains {
-                        ($0.name == "url" || $0.name == "lan" || $0.name == "cloud" || $0.name == "cloudUrl")
+                        ($0.name == "url" || $0.name == "lan" || $0.name == "mesh" || $0.name == "cloud" || $0.name == "cloudUrl")
                             && !($0.value ?? "").isEmpty
                     }
                     return hasEndpoint
@@ -1368,6 +1398,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     if let lanStr = dict["lan"], !lanStr.isEmpty {
                         self.hostAddress = lanStr
                         if !appliedAny { self.activeTransport = .lan }
+                        appliedAny = true
+                    }
+                    if let meshStr = dict["mesh"], !meshStr.isEmpty {
+                        self.tailscaleAddress = normalizedBaseURL(from: meshStr)
                         appliedAny = true
                     }
                     if let tokenStr = dict["token"], !tokenStr.isEmpty {
@@ -1803,6 +1837,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     func syncCredentialsToSharedStore() {
         let creds = SharedBridgeCredentials(
             hostAddress: hostAddress,
+            tailscaleAddress: tailscaleAddress,
             remoteURL: remoteURL,
             authToken: authToken,
             hostName: hostName,
@@ -1813,6 +1848,48 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             cloudFallbackMode: cloudFallbackMode
         )
         SharedBridgeStore.saveCredentials(creds)
+    }
+
+    func triggerSmartActionRouter() {
+        if WalkAndTalkSessionManager.shared.isSessionActive {
+            self.showInstantNewChat = false
+            WalkAndTalkSessionManager.shared.openCockpitAndStartIfNeeded(autoStart: false)
+            return
+        }
+        if let waitingChat = activeChats.first(where: { $0.isWaiting }) {
+            self.routeToChat(chatId: waitingChat.id, hint: waitingChat)
+            return
+        }
+        self.openNewChatInstantly()
+    }
+
+    func registerLiveActivityPushToken(_ hexToken: String) {
+        let clean = hexToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 32 else { return }
+        let payload: [String: String] = [
+            "token": clean,
+            "bundleId": Bundle.main.bundleIdentifier ?? "com.solotounicorn.AntigravityRemote",
+            "env": "production"
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var targets: [String] = []
+        for candidate in readSyncCandidateBaseURLs() where !targets.contains(candidate) {
+            targets.append(candidate)
+        }
+        let cloud = cloudBaseURLString
+        if !cloud.isEmpty && !targets.contains(cloud) {
+            targets.append(cloud)
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            for base in targets {
+                guard let url = URL(string: "\(base)/api/live-activity/token") else { continue }
+                var req = await self.makeRequest(url: url, method: "POST", timeout: 4.5)
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = body
+                _ = try? await URLSession.shared.data(for: req)
+            }
+        }
     }
 
     func syncSnapshotToSharedStore(forceWidgetReload: Bool = false) {
@@ -1975,6 +2052,13 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !freshLAN.isEmpty && freshLAN != "127.0.0.1:17389" && self.hostAddress != freshLAN {
             self.hostAddress = freshLAN
             changed = true
+        }
+        if let meshFromBeacon = beacon.mesh {
+            let cleanMesh = normalizedBaseURL(from: meshFromBeacon)
+            if !cleanMesh.isEmpty && self.tailscaleAddress != cleanMesh {
+                self.tailscaleAddress = cleanMesh
+                changed = true
+            }
         }
         let freshHost = beacon.host.trimmingCharacters(in: .whitespacesAndNewlines)
         if !freshHost.isEmpty && !isUsingCloudFallback && self.hostName != freshHost {
@@ -2265,8 +2349,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             return [cloud]
         }
         var urls: [String] = []
+        let mesh = tailscaleBaseURLString
+        if !mesh.isEmpty { urls.append(mesh) }
         let primary = baseURLString
-        if !primary.isEmpty { urls.append(primary) }
+        if !primary.isEmpty && !urls.contains(primary) { urls.append(primary) }
         let remote = remoteBaseURLString
         if !remote.isEmpty && !urls.contains(remote) { urls.append(remote) }
         let lan = lanBaseURLString
@@ -3251,6 +3337,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             changed = true
         }
         if !resolvedIsCloud,
+           let rawMesh = decoded.tailscaleURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawMesh.isEmpty {
+            let cleanMesh = normalizedBaseURL(from: rawMesh)
+            if !cleanMesh.isEmpty && self.tailscaleAddress != cleanMesh {
+                self.tailscaleAddress = cleanMesh
+            }
+        }
+        if !resolvedIsCloud,
            let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            rawTunnel.hasPrefix("https://") {
             var cleanTunnel = rawTunnel
@@ -3725,6 +3819,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         self.lastWorkingTransport = effectiveTransport
         if self.lastError != nil { self.lastError = nil }
         if self.hostName != decoded.hostName { self.hostName = decoded.hostName }
+        if !resolvedIsCloud,
+           let rawMesh = decoded.tailscaleURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawMesh.isEmpty {
+            let cleanMesh = normalizedBaseURL(from: rawMesh)
+            if !cleanMesh.isEmpty && self.tailscaleAddress != cleanMesh {
+                self.tailscaleAddress = cleanMesh
+            }
+        }
         if !resolvedIsCloud,
            let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            rawTunnel.hasPrefix("https://") {

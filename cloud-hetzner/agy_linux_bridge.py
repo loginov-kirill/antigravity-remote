@@ -3325,6 +3325,34 @@ class AntigravityLinuxBridge:
                 }
             )
 
+        # POST /api/live-activity/token (Register iOS ActivityKit APNs push-to-update token)
+        if method == "POST" and path == "/api/live-activity/token":
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            raw_tok = str(payload.get("token") or "").strip()
+            if len(raw_tok) < 32:
+                return _json({"ok": False, "error": "Missing valid Live Activity token"}, 400, "Bad Request")
+            tok_file = Path(self.cfg.data_dir) / "live_activity_tokens.json"
+            tok_file.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                existing = json.loads(tok_file.read_text(encoding="utf-8")) if tok_file.exists() else {}
+            except Exception:
+                existing = {}
+            existing[raw_tok] = {
+                "token": raw_tok,
+                "bundleId": str(payload.get("bundleId") or "com.solotounicorn.AntigravityRemote"),
+                "env": str(payload.get("env") or "production"),
+                "updatedAt": utc_now_iso(),
+            }
+            tok_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+            try:
+                os.chmod(tok_file, 0o600)
+            except Exception:
+                pass
+            return _json({"ok": True, "registered": True})
+
         # GET /api/status
         if method == "GET" and path == "/api/status":
             return _json(self.build_status_payload())

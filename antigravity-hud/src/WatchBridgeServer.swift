@@ -226,6 +226,7 @@ final class WatchBridgeServer {
             "localPortsCount": LocalPortsMonitor.shared.devPorts.count,
             "activeDevTunnelsCount": RemoteTunnelManager.shared.devTunnelMap.count,
             "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
+            "tailscaleURL": Self.tailscaleEndpointURL(port: port) ?? "",
             "runtimeRole": "mac",
             "runtimeMode": "mac-hud",
             "isCloudRuntime": false,
@@ -246,7 +247,41 @@ final class WatchBridgeServer {
         ]
     }
 
-    // MARK: - Local IP Discovery
+    // MARK: - Local & Tailscale Mesh IP Discovery
+
+    static func isTailscaleIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 100 && parts[1] >= 64 && parts[1] <= 127
+    }
+
+    static func tailscaleIPAddress() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
+            let interface = ptr.pointee
+            guard interface.ifa_addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: interface.ifa_name)
+            guard name.hasPrefix("utun") || name.hasPrefix("tailscale") else { continue }
+
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let saLen = socklen_t(interface.ifa_addr.pointee.sa_len)
+            if getnameinfo(interface.ifa_addr, saLen, &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: hostname)
+                if isTailscaleIPv4(ip) {
+                    return ip
+                }
+            }
+        }
+        return nil
+    }
+
+    static func tailscaleEndpointURL(port: UInt16 = 17389) -> String? {
+        guard let tsIP = tailscaleIPAddress() else { return nil }
+        return "http://\(tsIP):\(port)"
+    }
 
     static func localIPAddress() -> String? {
         var address: String?
@@ -272,12 +307,34 @@ final class WatchBridgeServer {
                     break
                 } else if name == "en1" && address == nil {
                     address = ip
-                } else if fallback == nil && !ip.hasPrefix("169.254.") {
+                } else if fallback == nil && !ip.hasPrefix("169.254.") && !isTailscaleIPv4(ip) {
                     fallback = ip
                 }
             }
         }
         return address ?? fallback
+    }
+
+    static func persistLiveActivityPushToken(token: String, bundleId: String, environment: String) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AntigravityHUD")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileURL = dir.appendingPathComponent("live_activity_tokens.json")
+        var map: [String: [String: Any]] = [:]
+        if let existing = try? Data(contentsOf: fileURL),
+           let parsed = try? JSONSerialization.jsonObject(with: existing) as? [String: [String: Any]] {
+            map = parsed
+        }
+        map[token] = [
+            "token": token,
+            "bundleId": bundleId,
+            "env": environment,
+            "updatedAt": ISO8601DateFormatter().string(from: Date())
+        ]
+        if let out = try? JSONSerialization.data(withJSONObject: map, options: [.prettyPrinted]) {
+            try? out.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        }
     }
 
     // MARK: - Connection & HTTP Parsing
@@ -714,22 +771,37 @@ final class WatchBridgeServer {
 
         // GET /api/ping
         if req.method == "GET" && req.path == "/api/ping" {
-            let (tunnelURL, cloudURL) = await MainActor.run {
+            let (tunnelURL, cloudURL, bridgePort) = await MainActor.run {
                 (
                     RemoteTunnelManager.shared.state.publicURL ?? "",
-                    RemoteTunnelManager.shared.normalizedCloudFallbackURL() ?? ""
+                    RemoteTunnelManager.shared.normalizedCloudFallbackURL() ?? "",
+                    self.port
                 )
             }
             return .json([
                 "ok": true,
                 "hostName": Self.cachedHostName,
                 "tunnelURL": tunnelURL,
+                "tailscaleURL": Self.tailscaleEndpointURL(port: bridgePort) ?? "",
                 "mode": "mac-hud",
                 "runtimeRole": "mac",
                 "isCloudRuntime": false,
                 "cloudFallbackURL": cloudURL,
                 "timestamp": iso.string(from: Date())
             ])
+        }
+
+        // POST /api/live-activity/token (Register iOS ActivityKit APNs push-to-update token)
+        if req.method == "POST" && req.path == "/api/live-activity/token" {
+            guard let bodyObj = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any],
+                  let rawToken = (bodyObj["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  rawToken.count >= 32 else {
+                return .json(["ok": false, "error": "Missing valid Live Activity token"], statusCode: 400, statusText: "Bad Request")
+            }
+            let bundleId = (bodyObj["bundleId"] as? String) ?? "com.solotounicorn.AntigravityRemote"
+            let env = (bodyObj["env"] as? String) ?? "production"
+            Self.persistLiveActivityPushToken(token: rawToken, bundleId: bundleId, environment: env)
+            return .json(["ok": true, "registered": true])
         }
 
         // POST /api/dev-tunnel — Spin up (or reuse) an HTTPS tunnel for a local Mac dev port (e.g. localhost:8092)

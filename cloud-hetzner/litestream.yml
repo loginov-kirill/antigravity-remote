@@ -1,0 +1,30 @@
+# ==============================================================================
+# Continuous WAL SQLite Replication (Litestream v0.3.13)
+# - Replicates live WAL frames every 1s to local point-in-time archive
+#   (`/var/backups/antigravity-litestream/*`) out of the box.
+# - Automatically streams to Cloudflare R2 / S3 when LITESTREAM_S3_BUCKET and
+#   LITESTREAM_S3_ENDPOINT are configured in `/etc/antigravity-cloud/cloud.env`.
+# - Never touches `tdlib_data/` (`td.binlog`) or browser cookie DBs.
+# ==============================================================================
+
+dbs:
+  - path: /var/lib/antigravity-cloud/lifelog/lifelog.sqlite
+    replicas:
+      - type: file
+        path: /var/backups/antigravity-litestream/lifelog
+        sync-interval: 1s
+        retention: 168h
+
+  - path: /var/lib/antigravity-cloud/day-copilot/day_copilot.sqlite
+    replicas:
+      - type: file
+        path: /var/backups/antigravity-litestream/day-copilot
+        sync-interval: 1s
+        retention: 168h
+
+  - path: /var/lib/antigravity-cloud/webhooks/events_ledger.sqlite
+    replicas:
+      - type: file
+        path: /var/backups/antigravity-litestream/webhooks
+        sync-interval: 1s
+        retention: 336h

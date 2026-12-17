@@ -220,6 +220,9 @@ final class RemoteTunnelManager: ObservableObject {
         }
         let lanIP = WatchBridgeServer.localIPAddress() ?? "127.0.0.1"
         items.append(URLQueryItem(name: "lan", value: "\(lanIP):\(WatchBridgeServer.shared.port)"))
+        if let meshURL = WatchBridgeServer.tailscaleEndpointURL(port: WatchBridgeServer.shared.port) {
+            items.append(URLQueryItem(name: "mesh", value: meshURL))
+        }
         items.append(URLQueryItem(name: "token", value: authToken))
         let gist = rendezvousGistId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !gist.isEmpty {
@@ -724,6 +727,7 @@ final class RemoteTunnelManager: ObservableObject {
         let v: Int
         let url: String
         let lan: String
+        let mesh: String?
         let host: String
         let ts: Double
         let cloud: String?
@@ -777,6 +781,7 @@ final class RemoteTunnelManager: ObservableObject {
     nonisolated private static func encryptBeaconEnvelope(
         url: String,
         lan: String,
+        mesh: String?,
         host: String,
         cloud: String?,
         authToken: String
@@ -786,6 +791,7 @@ final class RemoteTunnelManager: ObservableObject {
             v: 1,
             url: url,
             lan: lan,
+            mesh: mesh,
             host: host,
             ts: now,
             cloud: cloud,
@@ -814,9 +820,10 @@ final class RemoteTunnelManager: ObservableObject {
 
         let lanIP = WatchBridgeServer.localIPAddress() ?? "127.0.0.1"
         let lanEndpoint = "\(lanIP):\(WatchBridgeServer.shared.port)"
+        let meshURL = WatchBridgeServer.tailscaleEndpointURL(port: WatchBridgeServer.shared.port)
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
         let cloudURL = normalizedCloudFallbackURL()
-        let sig = "\(cleanURL)|\(lanEndpoint)|\(cloudURL ?? "")|\(token)"
+        let sig = "\(cleanURL)|\(lanEndpoint)|\(meshURL ?? "")|\(cloudURL ?? "")|\(token)"
 
         if !force,
            sig == lastPublishedBeaconSignature,
@@ -831,6 +838,7 @@ final class RemoteTunnelManager: ObservableObject {
         guard let envelopeJSON = Self.encryptBeaconEnvelope(
             url: cleanURL,
             lan: lanEndpoint,
+            mesh: meshURL,
             host: hostName,
             cloud: cloudURL,
             authToken: token

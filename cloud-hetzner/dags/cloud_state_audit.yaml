@@ -1,0 +1,11 @@
+description: "Verify cloud state directories, docs vault, and OCR inbox queue"
+schedule: "23 */2 * * *"
+steps:
+  - name: check_cloud_state
+    command: |
+      sh -c '
+        set -e
+        ls -la /var/lib/antigravity-cloud
+        echo "Docs inbox pending: $(ls -1 /var/lib/antigravity-cloud/docs-inbox 2>/dev/null | wc -l)"
+        echo "Docs vault archived: $(find /var/lib/antigravity-cloud/docs-vault -name "*.md" 2>/dev/null | wc -l)"
+      '

@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SQLite3
 import IOKit.pwr_mgt
+import IOKit.ps
 
 private let SQLITE_TRANSIENT_DESTRUCTOR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -419,20 +420,56 @@ final class AntigravityMonitor: ObservableObject {
 
     // MARK: - Prevent Mac Sleep While Active or Remote Access Enabled
 
+    private var lastActiveWorkAt: Date = Date()
+    private static let batteryIdleGraceWithCloudSeconds: TimeInterval = 10 * 60
+    private static let batteryIdleGraceStandaloneSeconds: TimeInterval = 20 * 60
+
+    nonisolated static func isRunningOnBatteryPower() -> Bool {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sourceTypeCF = IOPSGetProvidingPowerSourceType(snapshot)?.takeUnretainedValue() else {
+            return false
+        }
+        return (sourceTypeCF as String) == (kIOPSBatteryPowerValue as String)
+    }
+
     func updateSleepAssertion() {
-        let keepForRemote = HUDSettings.shared.keepAwakeForRemoteAccess && RemoteTunnelManager.shared.isTunnelEnabled
+        let now = Date()
         let keepForAgents = HUDSettings.shared.preventSleepWhileActive && activeCount > 0
         let keepForWalkTalk = WalkAndTalkEngine.shared.isSessionActive
+        if keepForAgents || keepForWalkTalk {
+            lastActiveWorkAt = now
+        }
+
+        let remoteDesired = HUDSettings.shared.keepAwakeForRemoteAccess && RemoteTunnelManager.shared.isTunnelEnabled
+        let onBattery = Self.isRunningOnBatteryPower()
+        let keepForRemote: Bool
+        if !remoteDesired {
+            keepForRemote = false
+        } else if !onBattery {
+            // AC Power: keep CPU & network reachable for iPhone/Watch while allowing display sleep.
+            keepForRemote = true
+        } else {
+            // Battery Power: hand off idle sessions to 24/7 Cloud Server after a short grace window
+            // so the MacBook sleeps cleanly in a backpack instead of draining battery for hours.
+            let hasCloudFallback = RemoteTunnelManager.shared.normalizedCloudFallbackURL() != nil
+            let graceWindow = hasCloudFallback
+                ? Self.batteryIdleGraceWithCloudSeconds
+                : Self.batteryIdleGraceStandaloneSeconds
+            keepForRemote = now.timeIntervalSince(lastActiveWorkAt) < graceWindow
+        }
+
         let shouldHold = keepForRemote || keepForAgents || keepForWalkTalk
         if shouldHold && !isHoldingSleepAssertion {
             var id: IOPMAssertionID = 0
             let reasonText: String
             if keepForWalkTalk {
                 reasonText = "Antigravity Walk-and-Talk Dispatcher session active"
-            } else if keepForRemote {
-                reasonText = "Antigravity Remote Access active for iPhone"
-            } else {
+            } else if keepForAgents {
                 reasonText = "Antigravity agents are actively running"
+            } else {
+                reasonText = onBattery
+                    ? "Antigravity Remote battery grace window active"
+                    : "Antigravity Remote Access active on AC power"
             }
             let reason = reasonText as CFString
             let res = IOPMAssertionCreateWithName(

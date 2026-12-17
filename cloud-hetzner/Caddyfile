@@ -44,6 +44,11 @@
 		respond `{"ok":false,"error":"Unauthorized Lifelog request"}` 401
 	}
 
+	# First-Party Webhook & Revenue Ingress Hub (HMAC-verified inside agy_webhook_hub.py)
+	handle /webhooks/* {
+		reverse_proxy {$WEBHOOK_HUB_UPSTREAM:127.0.0.1:17440}
+	}
+
 	# Real-time Server-Sent Events (`/api/stream` for iOS/Watch + `/api/events` alias)
 	@sse_authorized {
 		method GET

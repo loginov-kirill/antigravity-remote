@@ -1,0 +1,13 @@
+description: "First-party HTTPS & TLS expiry audit (solotounicorn.com, vocaai.app, agentsocialstudio.com, systemblocks.dev)"
+schedule: "17 */6 * * *"
+steps:
+  - name: check_first_party_https
+    command: |
+      sh -c '
+        set -e
+        for url in https://solotounicorn.com https://vocaai.app https://agentsocialstudio.com https://systemblocks.dev; do
+          code=$(wget --spider -S -T 10 "$url" 2>&1 | awk "/^  HTTP\//{print \$2}" | tail -n1)
+          echo "$url -> HTTP ${code:-ERR}"
+          case "$code" in 200|301|302|307|308) ;; *) exit 1 ;; esac
+        done
+      '

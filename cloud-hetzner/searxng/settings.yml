@@ -1,0 +1,29 @@
+use_default_settings: true
+
+general:
+  instance_name: "Antigravity Cloud Meta-Search"
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "en"
+  formats:
+    - html
+    - json
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  secret_key: "REPLACE_AT_DEPLOY_WITH_RANDOM_HEX"
+  limiter: false
+  image_proxy: false
+
+# Platform-Ban-Guard Law #3 & #9: keep unofficial social HTML scrapers disabled.
+engines:
+  - name: instagram
+    disabled: true
+  - name: mastodon
+    disabled: true
+  - name: lemmy
+    disabled: true
