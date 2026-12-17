@@ -80,6 +80,9 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 - **Optional Desktop Sidebar Power-Ups**: Bidirectional 7-color conversation tags (`LWW` sync), collapsible `Automations (N)` grouping for scheduled sidecars, interactive list checkboxes, and per-project model/effort memory.
 - **Hands-Free Voice Summon ("Orbit")**: `⌥ Space` global hotkey and zero-CPU Apple Vocal Shortcuts integration with CoreAudio built-in mic routing (keeping AirPods in stereo A2DP) and phonetic project routing (`"in project <name> ..."`).
 
+### 5. `harness_doctor.py` (Sub-3-Second Harness Self-Diagnostics)
+- **Zero-Dependency 360-Degree Audit (`make doctor`)**: Concurrently verifies `language_server_real` & SQLite WAL health, `<20 KB` `GEMINI.md`/`AGENTS.md` byte caps, `hooks.json` GUI `PATH` safety, local daemons (`:17389` lock-free `/api/health`, `:17420`, `:17435`, `:9222`, `:11434`), `Cognee` Kuzu lock/CPU contention, all configured stdio & remote JSON-RPC MCP servers, OAuth token refresh grants, and `LaunchAgents` in `~2.5s` (`--json`, `--offline`, `--fix-safe`).
+
 ---
 
 ## Architecture & Security

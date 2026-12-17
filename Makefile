@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac doctor test-doctor
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -49,3 +49,9 @@ ios-device:
 clean:
 	$(MAKE) -C antigravity-hud clean
 	rm -rf antigravity-watch/build
+
+doctor:
+	/usr/bin/python3 harness_doctor.py
+
+test-doctor:
+	/usr/bin/python3 -m unittest discover -s tests -p "test_*.py" -v
