@@ -561,7 +561,7 @@ struct HUDRootView: View {
             }
         }
         .padding(7.5)
-        .frame(width: 284)
+        .frame(width: 336)
         .background(
             ZStack {
                 VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
@@ -751,9 +751,9 @@ struct HUDRootView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 4.5) {
+        HStack(spacing: 3.5) {
             ZStack(alignment: .leading) {
-                HStack(spacing: 5.5) {
+                HStack(spacing: 4.5) {
                     Circle()
                         .fill(headerDotColor)
                         .frame(width: 6.5, height: 6.5)
@@ -763,7 +763,8 @@ struct HUDRootView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
-                        .fixedSize()
+                        .minimumScaleFactor(0.82)
+                        .truncationMode(.tail)
 
                     Text(headerBadgeText)
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -774,8 +775,9 @@ struct HUDRootView: View {
                         .clipShape(Capsule())
                         .lineLimit(1)
                         .fixedSize()
+                        .layoutPriority(1)
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 2)
                 }
 
                 // Drag handle covers the header title/spacer area so user can drag effortlessly (or snap between edges when docked)
@@ -986,7 +988,7 @@ struct HUDRootView: View {
             .buttonStyle(.plain)
             .help(settings.dockPosition.isDocked ? "Collapse drawer" : "Collapse to pill")
         }
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 1)
     }
 
     private var localPortsDrawer: some View {
@@ -1173,7 +1175,7 @@ struct HUDRootView: View {
 
     private var headerBadgeText: String {
         if monitor.waitingCount > 0 {
-            return "\(monitor.waitingCount) waiting"
+            return "\(monitor.waitingCount) wait"
         }
         if monitor.activeCount > 0 {
             return "\(monitor.activeCount)"
