@@ -200,7 +200,7 @@ FAKE_AGY_SCRIPT = textwrap.dedent(
 
         turn_num += 1
         prompt = msg["message"]["content"]
-        now_iso = "2026-12-16T17:00:00Z"
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
         with open(transcript_file, "a", encoding="utf-8") as tf:
             tf.write(json.dumps({
@@ -542,6 +542,7 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(decoded)
         assert decoded is not None
         self.assertEqual(decoded["url"], "https://agy-de.example.com")
+        self.assertEqual(decoded["role"], "cloud")
         self.assertIsNone(decrypt_rendezvous_beacon_envelope(envelope, "wrong-token-" + "0" * 32))
 
         etag = compute_fnv1a_etag(b'{"ok":true}')
@@ -576,11 +577,15 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         finally:
             self.bridge.cfg.trust_loopback_without_token = False
 
-        # Query token & X-Bridge-Token both work
+        # Query token & X-Bridge-Token both work, plus /api/health returns cloud runtime metadata
         code_q, _, _ = await self._http(f"/api/ping?token={self.token}", auth=False)
         self.assertEqual(code_q, 200)
-        code_x, _, _ = await self._http("/api/ping", headers={"X-Bridge-Token": self.token}, auth=False)
+        code_x, _, ping_b = await self._http("/api/ping", headers={"X-Bridge-Token": self.token}, auth=False)
         self.assertEqual(code_x, 200)
+        self.assertTrue(json.loads(ping_b)["isCloudRuntime"])
+        code_h, _, health_b = await self._http("/api/health")
+        self.assertEqual(code_h, 200)
+        self.assertTrue(json.loads(health_b)["isCloudRuntime"])
 
     async def test_live_agy_conversation_lifecycle(self) -> None:
         # 1. Create new chat inside Mac-migrated `proj-demo-uuid`
