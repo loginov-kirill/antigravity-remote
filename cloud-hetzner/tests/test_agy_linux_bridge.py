@@ -1,0 +1,975 @@
+#!/usr/bin/env python3
+"""
+Automated Unit & Wire-Protocol Compatibility Tests for `agy_linux_bridge.py`.
+
+Verifies:
+1. NIST SP 800-38D AES-256-GCM, HKDF-SHA256, deterministic `ntfy.sh` topic, and
+   `SharedRendezvousCrypto` `v1:<base64>` beacon round-trip compatibility.
+2. Bearer token authentication & reverse-proxy (`X-Forwarded-For`) untrusted header enforcement.
+3. Live headless `agy --input-format stream-json --output-format stream-json` subprocess
+   orchestration (`POST /api/chat/new`, multi-turn `stdin` reuse, `GET /api/chat/{id}/messages`,
+   FNV-1a `ETag` -> `304 Not Modified`, `gzip`, and `prefetch=1` vs read state transitions).
+4. Queued follow-up messages (`WHEN_IDLE`), `/cancel-queued`, `/send-queued`, and `/stop`.
+5. Interactive `ask_question` -> `POST /api/chat/{id}/answer` and terminal `ERROR` -> `POST /api/chat/{id}/retry`.
+6. LWW Color tags, LWW Done flags, Pin/Archive/Delete, Artifacts, Lesson #15 Markdown media
+   extraction + path-traversal blocking, Git Diff, Models, Account Ultra quotas, Analytics,
+   and real-time SSE streaming on both `GET /api/stream` and `GET /api/events`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+CLOUD_DIR = Path(__file__).resolve().parents[1]
+if str(CLOUD_DIR) not in sys.path:
+    sys.path.insert(0, str(CLOUD_DIR))
+
+from agy_bridge_crypto import (  # noqa: E402
+    aes256_gcm_open_pure,
+    aes256_gcm_seal_pure,
+    build_pairing_uri,
+    compute_fnv1a_etag,
+    decrypt_rendezvous_beacon_envelope,
+    derive_ntfy_rendezvous_topic,
+    encrypt_rendezvous_beacon_envelope,
+)
+from agy_linux_bridge import AntigravityLinuxBridge, BridgeConfig  # noqa: E402
+
+
+FAKE_AGY_SCRIPT = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json
+    import os
+    import signal
+    import sqlite3
+    import sys
+    import time
+    import uuid
+    from pathlib import Path
+
+    args = sys.argv[1:]
+
+    # Subcommands
+    if args and args[0] == "models":
+        sys.stdout.write("\\r⠋ Fetching available models...\\r")
+        sys.stdout.write("gemini-4-carbon-high           Gemini 4 Carbon (High)\\n")
+        sys.stdout.write("gemini-4-neon-medium           Gemini 4 Neon (Medium)\\n")
+        sys.stdout.write("claude-opus-5-5-high           Claude Opus 5.5 (High)\\n")
+        sys.exit(0)
+
+    if args and args[0] == "login" and "--status" in args:
+        sys.stdout.write("Signed in as cloud-founder@example.com (Google OAuth).\\n")
+        sys.exit(0)
+
+    if args and args[0] == "usage" and "--json" in args:
+        payload = {
+            "conversation_id": "",
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "description": "Google AI Ultra quota summary",
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "description": "Gemini 4 Carbon, Neon, Hydrogen",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.82,
+                                    "reset_time": "2026-12-23T06:00:00Z",
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.96,
+                                    "reset_time": "2026-12-17T04:00:00Z",
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "description": "Claude Opus 5.5, Sonnet 5.5",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.91,
+                                    "reset_time": "2026-12-23T08:00:00Z",
+                                }
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        sys.stdout.write(json.dumps(payload) + "\\n")
+        sys.exit(0)
+
+    # Guard against forbidden `-p` / `--print` flag mixed with `--input-format stream-json`
+    if "-p" in args or "--print" in args:
+        sys.stderr.write("Error: -p/--print must not be combined with --input-format stream-json\\n")
+        sys.exit(2)
+
+    assert os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE") == "true", "Auto-update lock guard missing"
+
+    conv_id = str(uuid.uuid4())
+    model_slug = "gemini-4-carbon-high"
+    for i, a in enumerate(args):
+        if a in ("--conversation", "-r", "--resume") and i + 1 < len(args):
+            conv_id = args[i + 1]
+        elif a == "--model" and i + 1 < len(args):
+            model_slug = args[i + 1]
+
+    cli_dir = Path(os.environ["AGY_CLI_DIR"])
+    brain_logs = cli_dir / "brain" / conv_id / ".system_generated" / "logs"
+    brain_logs.mkdir(parents=True, exist_ok=True)
+    transcript_file = brain_logs / "transcript.jsonl"
+
+    interrupted = False
+
+    def _on_sigint(signum, frame):
+        global interrupted
+        interrupted = True
+        out = {
+            "event": "result",
+            "result": {
+                "conversation_id": conv_id,
+                "status": "INTERRUPTED",
+                "response": "",
+                "duration_seconds": 0.1,
+                "num_turns": 1,
+                "usage": {"input_tokens": 10, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 10},
+            },
+        }
+        sys.stdout.write(json.dumps(out) + "\\n")
+        sys.stdout.flush()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _on_sigint)
+
+    init_ev = {
+        "event": "init",
+        "conversation_id": conv_id,
+        "init": {
+            "cwd": os.getcwd(),
+            "model": model_slug,
+            "tools": ["run_command", "write_file", "ask_question"],
+            "permission_mode": "always-proceed",
+        },
+    }
+    sys.stdout.write(json.dumps(init_ev) + "\\n")
+    sys.stdout.flush()
+
+    turn_num = 0
+    step_idx = 0
+
+    for raw_line in sys.stdin:
+        raw_line = raw_line.strip()
+        if not raw_line:
+            continue
+        msg = json.loads(raw_line)
+        if msg.get("event") != "user":
+            sys.stdout.write(json.dumps({
+                "event": "result",
+                "result": {"conversation_id": conv_id, "status": "ERROR", "error": "missing user event"}
+            }) + "\\n")
+            sys.stdout.flush()
+            sys.exit(1)
+
+        turn_num += 1
+        prompt = msg["message"]["content"]
+        now_iso = "2026-12-16T17:00:00Z"
+
+        with open(transcript_file, "a", encoding="utf-8") as tf:
+            tf.write(json.dumps({
+                "step_index": step_idx,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": now_iso,
+                "content": f"<USER_REQUEST>\\n{prompt}\\n</USER_REQUEST>",
+            }) + "\\n")
+        step_idx += 1
+
+        if "SIMULATE_SLOW" in prompt:
+            sys.stdout.write(json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": step_idx,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {"name": "run_command", "parameters": {"toolSummary": "Running long task"}},
+                },
+            }) + "\\n")
+            sys.stdout.flush()
+            for _ in range(30):
+                if interrupted:
+                    break
+                time.sleep(0.05)
+
+        if "SIMULATE_QUESTION" in prompt:
+            sys.stdout.write(json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": step_idx,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "ask_question",
+                    "tool_info": {
+                        "name": "ask_question",
+                        "parameters": {
+                            "questions": [
+                                {
+                                    "question": "Select Germany datacenter region:",
+                                    "is_multi_select": False,
+                                    "options": ["Falkenstein (fsn1)", "Nuremberg (nbg1)"],
+                                }
+                            ]
+                        },
+                    },
+                },
+            }) + "\\n")
+            sys.stdout.write(json.dumps({
+                "event": "result",
+                "result": {
+                    "conversation_id": conv_id,
+                    "status": "WAITING",
+                    "response": "",
+                    "num_turns": turn_num,
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 120},
+                },
+            }) + "\\n")
+            sys.stdout.flush()
+            continue
+
+        if "SIMULATE_ERROR" in prompt:
+            with open(transcript_file, "a", encoding="utf-8") as tf:
+                tf.write(json.dumps({
+                    "step_index": step_idx,
+                    "source": "SYSTEM",
+                    "type": "ERROR_MESSAGE",
+                    "status": "ERROR",
+                    "created_at": now_iso,
+                    "content": "Upstream model stream disconnected after retries",
+                }) + "\\n")
+            step_idx += 1
+            sys.stdout.write(json.dumps({
+                "event": "result",
+                "result": {
+                    "conversation_id": conv_id,
+                    "status": "ERROR",
+                    "response": "",
+                    "error": "Upstream model stream disconnected after retries",
+                    "num_turns": turn_num,
+                    "usage": {"input_tokens": 80, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 80},
+                },
+            }) + "\\n")
+            sys.stdout.flush()
+            sys.exit(1)
+
+        # Normal response with tool + streaming text_delta + artifact creation
+        brain_dir = cli_dir / "brain" / conv_id
+        img_path = brain_dir / "chart.png"
+        img_path.write_bytes(b"\\x89PNG\\r\\n\\x1a\\nFAKEPNG")
+        art_path = brain_dir / "report.md"
+        art_path.write_text(f"# Cloud Report\\n\\n![Architecture Chart]({img_path})\\n", encoding="utf-8")
+
+        reply_text = f"Processed [{model_slug}] turn {turn_num}: {prompt} — see [report.md](file://{art_path})"
+
+        sys.stdout.write(json.dumps({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": conv_id,
+                "step_index": step_idx,
+                "state": "ACTIVE",
+                "step_type": "agent_response",
+                "text_delta": reply_text[:24],
+            },
+        }) + "\\n")
+        sys.stdout.write(json.dumps({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": conv_id,
+                "step_index": step_idx,
+                "state": "DONE",
+                "step_type": "agent_response",
+                "text_delta": reply_text[24:],
+                "usage": {"input_tokens": 500, "output_tokens": 60, "thinking_tokens": 15, "cache_read_tokens": 200, "total_tokens": 560},
+            },
+        }) + "\\n")
+
+        with open(transcript_file, "a", encoding="utf-8") as tf:
+            tf.write(json.dumps({
+                "step_index": step_idx,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": now_iso,
+                "model": model_slug,
+                "input_tokens": 500,
+                "output_tokens": 60,
+                "cache_read_tokens": 200,
+                "content": reply_text,
+            }) + "\\n")
+        step_idx += 1
+
+        # Also update conversation_summaries.db just like real agy CLI
+        db_path = cli_dir / "conversation_summaries.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries ("
+            "conversation_id text PRIMARY KEY, title text, preview text, step_count integer, "
+            "last_modified_time datetime, workspace_uris text, status text, source text, "
+            "project_id text, agent_name text, parent_conversation_id text, nesting_depth integer, "
+            "not_fully_idle numeric, killed numeric, last_user_input_time datetime, app_data_dir text)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                conv_id,
+                f"Task: {prompt[:40]}",
+                reply_text[:80],
+                step_idx,
+                now_iso,
+                f"file://{os.getcwd()}",
+                "CASCADE_RUN_STATUS_IDLE",
+                "cli",
+                "",
+                "",
+                "",
+                0,
+                0,
+                0,
+                now_iso,
+                str(cli_dir),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        sys.stdout.write(json.dumps({
+            "event": "result",
+            "result": {
+                "conversation_id": conv_id,
+                "status": "SUCCESS",
+                "response": reply_text,
+                "duration_seconds": 0.25,
+                "num_turns": turn_num,
+                "usage": {"input_tokens": 500, "output_tokens": 60, "thinking_tokens": 15, "cache_read_tokens": 200, "total_tokens": 560},
+            },
+        }) + "\\n")
+        sys.stdout.flush()
+    """
+)
+
+
+class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="agy_linux_bridge_test_")
+        self.root = Path(self._tmp.name)
+
+        self.cli_dir = self.root / "agy_cli"
+        self.desktop_dir = self.root / "agy_desktop"
+        self.config_dir = self.root / "gemini_config"
+        self.projects_root = self.root / "Projects"
+        self.data_dir = self.root / "bridge_data"
+
+        for d in (self.cli_dir, self.desktop_dir, self.config_dir / "projects", self.config_dir / "skills" / "demo-skill", self.projects_root, self.data_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # Create a real git repository inside Projects/demo-repo
+        self.demo_repo = self.projects_root / "demo-repo"
+        self.demo_repo.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main", str(self.demo_repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.demo_repo), "config", "user.email", "ci@example.com"], check=True)
+        subprocess.run(["git", "-C", str(self.demo_repo), "config", "user.name", "CI Bot"], check=True)
+        (self.demo_repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.demo_repo), "add", "app.py"], check=True)
+        subprocess.run(["git", "-C", str(self.demo_repo), "commit", "-m", "init"], check=True, capture_output=True)
+        # Modify working tree so `/diff` has real changes to report
+        (self.demo_repo / "app.py").write_text("print('v2-cloud')\n", encoding="utf-8")
+
+        # Write a migrated macOS project config JSON to verify Mac -> Linux URI remapping!
+        proj_json = {
+            "id": "proj-demo-uuid",
+            "name": "demo-repo",
+            "projectResources": {
+                "resources": [
+                    {"gitFolder": {"folderUri": "file:///Users/macfounder/Projects/demo-repo", "defaultBranch": "main"}}
+                ]
+            },
+            "isWorkspaceOnly": False,
+            "settings": {},
+        }
+        (self.config_dir / "projects" / "proj-demo-uuid.json").write_text(json.dumps(proj_json), encoding="utf-8")
+
+        # Write an automation sidecar project JSON to verify Lesson #14 classification
+        auto_json = {
+            "id": "proj-auto-uuid",
+            "name": "nightly-digest",
+            "projectResources": {"resources": []},
+            "settings": {"artifactReviewMode": "ARTIFACT_REVIEW_MODE_TURBO"},
+        }
+        (self.config_dir / "projects" / "proj-auto-uuid.json").write_text(json.dumps(auto_json), encoding="utf-8")
+
+        # Write a sample skill SKILL.md
+        (self.config_dir / "skills" / "demo-skill" / "SKILL.md").write_text(
+            "---\nname: demo-skill\ndescription: Custom cloud verification skill\n---\n",
+            encoding="utf-8",
+        )
+
+        # Install executable fake `agy` CLI
+        self.fake_agy = self.root / "fake_agy.py"
+        self.fake_agy.write_text(FAKE_AGY_SCRIPT, encoding="utf-8")
+        os.chmod(self.fake_agy, os.stat(self.fake_agy).st_mode | stat.S_IXUSR)
+
+        self._prev_cli_env = os.environ.get("AGY_CLI_DIR")
+        os.environ["AGY_CLI_DIR"] = str(self.cli_dir)
+
+        self.token = "f" * 48
+        self.cfg = BridgeConfig(
+            bind_host="127.0.0.1",
+            port=0,  # ephemeral port
+            host_name="Hetzner-FSN1-Test",
+            auth_token=self.token,
+            trust_loopback_without_token=False,
+            public_url="https://agy-test.example.com",
+            publish_rendezvous=False,
+            agy_bin=str(self.fake_agy),
+            agy_cli_dir=self.cli_dir,
+            agy_desktop_dir=self.desktop_dir,
+            gemini_config_dir=self.config_dir,
+            projects_root=self.projects_root,
+            data_dir=self.data_dir,
+            default_model="gemini-4-carbon-high",
+            skip_permissions=True,
+        )
+        self.bridge = AntigravityLinuxBridge(self.cfg)
+        host, port = await self.bridge.start()
+        self.base_url = f"http://{host}:{port}"
+
+    async def asyncTearDown(self) -> None:
+        await self.bridge.stop()
+        if self._prev_cli_env is None:
+            os.environ.pop("AGY_CLI_DIR", None)
+        else:
+            os.environ["AGY_CLI_DIR"] = self._prev_cli_env
+        self._tmp.cleanup()
+
+    async def _http(
+        self,
+        path: str,
+        method: str = "GET",
+        body: Optional[bytes] = None,
+        headers: Optional[Dict[str, str]] = None,
+        auth: bool = True,
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        hdrs = dict(headers or {})
+        if auth and "Authorization" not in hdrs and "X-Bridge-Token" not in hdrs:
+            hdrs["Authorization"] = f"Bearer {self.token}"
+
+        def _do() -> Tuple[int, Dict[str, str], bytes]:
+            req = urllib.request.Request(f"{self.base_url}{path}", data=body, method=method, headers=hdrs)
+            try:
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+            except urllib.error.HTTPError as err:
+                return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read()
+
+        return await asyncio.to_thread(_do)
+
+    async def _wait_until(self, predicate: Any, timeout: float = 6.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if await predicate():
+                return
+            await asyncio.sleep(0.05)
+        self.fail("Timed out waiting for condition")
+
+    def test_crypto_nist_and_rendezvous(self) -> None:
+        key = bytes.fromhex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+        iv = bytes.fromhex("cafebabefacedbaddecaf888")
+        pt = bytes.fromhex(
+            "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+            "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+        )
+        ct_tag = aes256_gcm_seal_pure(key, iv, pt)
+        self.assertEqual(ct_tag[-16:].hex(), "b094dac5d93471bdec1a502270e3cc6c")
+        self.assertEqual(aes256_gcm_open_pure(key, iv, ct_tag), pt)
+
+        # Tampered tag MUST raise ValueError
+        tampered = ct_tag[:-1] + bytes([ct_tag[-1] ^ 0xFF])
+        with self.assertRaises(ValueError):
+            aes256_gcm_open_pure(key, iv, tampered)
+
+        topic = derive_ntfy_rendezvous_topic(self.token)
+        self.assertTrue(topic.startswith("agy-rv-"))
+        self.assertEqual(len(topic), len("agy-rv-") + 28)
+
+        envelope = encrypt_rendezvous_beacon_envelope(
+            url="https://agy-de.example.com",
+            lan="127.0.0.1:17389",
+            host="Hetzner Germany",
+            auth_token=self.token,
+            ts=1765900000.0,
+        )
+        decoded = decrypt_rendezvous_beacon_envelope(envelope, self.token)
+        self.assertIsNotNone(decoded)
+        assert decoded is not None
+        self.assertEqual(decoded["url"], "https://agy-de.example.com")
+        self.assertIsNone(decrypt_rendezvous_beacon_envelope(envelope, "wrong-token-" + "0" * 32))
+
+        etag = compute_fnv1a_etag(b'{"ok":true}')
+        self.assertEqual(etag, '"1b4b9c59b3854dc5-b"')
+
+        uri = build_pairing_uri("https://agy-de.example.com", self.token, "Hetzner DE")
+        self.assertIn("antigravity-remote://pair?", uri)
+
+    async def test_auth_and_proxy_enforcement(self) -> None:
+        # HTML shell loads without token so browser dashboard can prompt for token
+        code, hdrs, raw = await self._http("/", auth=False)
+        self.assertEqual(code, 200)
+        self.assertIn("text/html", hdrs["content-type"])
+        self.assertIn(b"Antigravity Cloud", raw)
+
+        # Unauthenticated API request rejected with 401
+        code, _, _ = await self._http("/api/status", auth=False)
+        self.assertEqual(code, 401)
+
+        # Even if `trust_loopback_without_token` is enabled, `X-Forwarded-For` MUST enforce Bearer auth
+        self.bridge.cfg.trust_loopback_without_token = True
+        try:
+            code_direct, _, _ = await self._http("/api/ping", auth=False)
+            self.assertEqual(code_direct, 200)
+
+            code_proxied, _, _ = await self._http(
+                "/api/ping",
+                headers={"X-Forwarded-For": "198.51.100.42"},
+                auth=False,
+            )
+            self.assertEqual(code_proxied, 401)
+        finally:
+            self.bridge.cfg.trust_loopback_without_token = False
+
+        # Query token & X-Bridge-Token both work
+        code_q, _, _ = await self._http(f"/api/ping?token={self.token}", auth=False)
+        self.assertEqual(code_q, 200)
+        code_x, _, _ = await self._http("/api/ping", headers={"X-Bridge-Token": self.token}, auth=False)
+        self.assertEqual(code_x, 200)
+
+    async def test_live_agy_conversation_lifecycle(self) -> None:
+        # 1. Create new chat inside Mac-migrated `proj-demo-uuid`
+        code, _, body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "/goal Build cloud feature"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code, 200)
+        created = json.loads(body)
+        self.assertTrue(created["ok"])
+        chat_id = created["chatId"]
+        self.assertTrue(len(chat_id) >= 16)
+
+        # Wait until background turn finishes (`phase == "completed"`)
+        async def _is_completed() -> bool:
+            _, _, st_b = await self._http("/api/status")
+            st = json.loads(st_b)
+            return any(c["id"] == chat_id and c["phase"] == "completed" for c in st["chats"])
+
+        await self._wait_until(_is_completed)
+
+        # 2. Prefetch messages (`?prefetch=1`) must NOT clear `completed` state, and must support ETag + gzip
+        code, m_hdrs, m_body = await self._http(
+            f"/api/chat/{chat_id}/messages?limit=14&prefetch=1",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(code, 200)
+        if m_hdrs.get("content-encoding") == "gzip":
+            m_body = gzip.decompress(m_body)
+        msg_payload = json.loads(m_body)
+        self.assertTrue(msg_payload["ok"])
+        self.assertEqual(len(msg_payload["messages"]), 2)
+        self.assertEqual(msg_payload["messages"][0]["role"], "user")
+        self.assertEqual(msg_payload["messages"][0]["text"], "/goal Build cloud feature")
+        self.assertEqual(msg_payload["messages"][1]["role"], "assistant")
+        # Lesson #15: embedded image from linked `report.md` artifact extracted automatically!
+        self.assertTrue(len(msg_payload["messages"][1].get("media") or []) >= 1)
+
+        etag = m_hdrs.get("etag")
+        self.assertTrue(etag and etag.startswith('"'))
+
+        # ETag match -> 304 Not Modified
+        code_304, _, body_304 = await self._http(
+            f"/api/chat/{chat_id}/messages?limit=14&prefetch=1",
+            headers={"If-None-Match": etag},
+        )
+        self.assertEqual(code_304, 304)
+        self.assertEqual(body_304, b"")
+
+        # 3. Reading messages without `prefetch=1` transitions chat from `completed` -> `idle` (`recentChats`)
+        code_read, _, _ = await self._http(f"/api/chat/{chat_id}/messages?limit=14")
+        self.assertEqual(code_read, 200)
+        _, _, st_b2 = await self._http("/api/status")
+        st2 = json.loads(st_b2)
+        self.assertEqual(st2["completedCount"], 0)
+        self.assertTrue(any(c["id"] == chat_id and c["phase"] == "idle" for c in st2["recentChats"]))
+
+        # 4. Send follow-up turn reusing warm stdin process
+        code_s, _, _ = await self._http(
+            f"/api/chat/{chat_id}/send",
+            method="POST",
+            body=json.dumps({"text": "Second turn on warm stdin", "projectId": "proj-demo-uuid"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_s, 200)
+        await self._wait_until(_is_completed)
+
+        _, _, m_body2 = await self._http(f"/api/chat/{chat_id}/messages?limit=14")
+        msgs2 = json.loads(m_body2)["messages"]
+        self.assertEqual(len(msgs2), 4)
+        self.assertIn("turn 2: Second turn on warm stdin", msgs2[-1]["text"])
+
+    async def test_queue_force_send_and_stop(self) -> None:
+        _, _, body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "SIMULATE_SLOW first task"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        chat_id = json.loads(body)["chatId"]
+
+        # Queue a follow-up while running
+        _, _, q_body = await self._http(
+            f"/api/chat/{chat_id}/send",
+            method="POST",
+            body=json.dumps({"text": "Queued follow-up", "projectId": "proj-demo-uuid"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertTrue(json.loads(q_body).get("queued"))
+
+        _, _, m_b = await self._http(f"/api/chat/{chat_id}/messages?prefetch=1")
+        self.assertEqual(len(json.loads(m_b)["queuedMessages"]), 1)
+
+        # Cancel queued message
+        await self._http(
+            f"/api/chat/{chat_id}/cancel-queued",
+            method="POST",
+            body=json.dumps({"text": "Queued follow-up"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        _, _, m_b2 = await self._http(f"/api/chat/{chat_id}/messages?prefetch=1")
+        self.assertEqual(len(json.loads(m_b2)["queuedMessages"]), 0)
+
+        # Stop running chat cleanly
+        code_stop, _, _ = await self._http(f"/api/chat/{chat_id}/stop", method="POST", body=b"{}")
+        self.assertEqual(code_stop, 200)
+        _, _, st_b = await self._http("/api/status")
+        st = json.loads(st_b)
+        self.assertFalse(any(c["id"] == chat_id and c["phase"] == "running" for c in st["chats"]))
+
+    async def test_question_answer_and_error_retry(self) -> None:
+        # 1. Interactive `ask_question` flow
+        _, _, body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "SIMULATE_QUESTION deploy"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        q_chat_id = json.loads(body)["chatId"]
+
+        async def _is_waiting_question() -> bool:
+            _, _, st_b = await self._http("/api/status")
+            st = json.loads(st_b)
+            return any(c["id"] == q_chat_id and c["phase"] == "waitingForUser" and c["pendingQuestionText"] for c in st["chats"])
+
+        await self._wait_until(_is_waiting_question)
+
+        _, _, qm_b = await self._http(f"/api/chat/{q_chat_id}/messages?prefetch=1")
+        pqs = json.loads(qm_b)["pendingQuestions"]
+        self.assertEqual(len(pqs), 1)
+        self.assertEqual(pqs[0]["options"][0], "Falkenstein (fsn1)")
+
+        # Answer with option index 0
+        code_ans, _, _ = await self._http(
+            f"/api/chat/{q_chat_id}/answer",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "action": "submit", "answers": [{"optionIndices": [0], "writeIn": "", "skip": False}]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_ans, 200)
+
+        async def _q_completed() -> bool:
+            _, _, st_b = await self._http("/api/status")
+            return any(c["id"] == q_chat_id and c["phase"] == "completed" for c in json.loads(st_b)["chats"])
+
+        await self._wait_until(_q_completed)
+
+        # 2. Terminal `ERROR` -> `Retry` flow (Lesson #21)
+        _, _, e_body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "SIMULATE_ERROR network drop"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        e_chat_id = json.loads(e_body)["chatId"]
+
+        async def _has_error_hold() -> bool:
+            _, _, st_b = await self._http("/api/status")
+            st = json.loads(st_b)
+            return any(c["id"] == e_chat_id and c["phase"] == "waitingForUser" and "disconnected" in c["errorText"] for c in st["chats"])
+
+        await self._wait_until(_has_error_hold)
+
+        _, _, em_b = await self._http(f"/api/chat/{e_chat_id}/messages?prefetch=1")
+        em = json.loads(em_b)
+        self.assertIsNotNone(em.get("agentError"))
+
+        # Retry conversation -> clears error and completes cleanly
+        code_retry, _, _ = await self._http(
+            f"/api/chat/{e_chat_id}/retry",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_retry, 200)
+
+        async def _e_completed() -> bool:
+            _, _, st_b = await self._http("/api/status")
+            return any(c["id"] == e_chat_id and c["phase"] == "completed" for c in json.loads(st_b)["chats"])
+
+        await self._wait_until(_e_completed)
+
+    async def test_triage_sync_artifacts_diff_models_account_analytics_sse(self) -> None:
+        # Open SSE stream on `/api/events` (and verify `/api/stream` as well)
+        host_port = self.base_url.replace("http://", "")
+        h, p_str = host_port.split(":")
+        reader, writer = await asyncio.open_connection(h, int(p_str))
+        writer.write(
+            f"GET /api/events HTTP/1.1\r\nHost: {host_port}\r\nAuthorization: Bearer {self.token}\r\n\r\n".encode("ascii")
+        )
+        await writer.drain()
+        first_chunk = await asyncio.wait_for(reader.read(4096), timeout=4.0)
+        self.assertIn(b"text/event-stream", first_chunk)
+        self.assertIn(b"event: status", first_chunk)
+
+        try:
+            # Create a chat
+            _, _, body = await self._http(
+                "/api/chat/new",
+                method="POST",
+                body=json.dumps({"projectId": "proj-demo-uuid", "text": "Generate cloud artifacts"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            chat_id = json.loads(body)["chatId"]
+
+            async def _done() -> bool:
+                _, _, st_b = await self._http("/api/status")
+                return any(c["id"] == chat_id and c["phase"] == "completed" for c in json.loads(st_b)["chats"])
+
+            await self._wait_until(_done)
+
+            # Verify SSE pushed live update frames
+            live_sse = await asyncio.wait_for(reader.read(8192), timeout=4.0)
+            self.assertIn(chat_id.encode("utf-8"), live_sse)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+        # LWW Color tag sync (older ts ignored!)
+        await self._http(
+            f"/api/chat/{chat_id}/color",
+            method="POST",
+            body=json.dumps({"color": "blue", "ts": 2000.0}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        _, _, stale_c = await self._http(
+            f"/api/chat/{chat_id}/color",
+            method="POST",
+            body=json.dumps({"color": "red", "ts": 1500.0}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(json.loads(stale_c)["color"], "blue")
+
+        # LWW Done sync
+        await self._http(
+            f"/api/chat/{chat_id}/done",
+            method="POST",
+            body=json.dumps({"done": True, "ts": 3000.0}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        _, _, done_b = await self._http("/api/chat-done")
+        self.assertTrue(json.loads(done_b)["done"].get(chat_id))
+
+        # Pin, Archive, Unarchive
+        await self._http(f"/api/chat/{chat_id}/pin", method="POST", body=json.dumps({"pinned": True}).encode("utf-8"))
+        _, _, st_b = await self._http("/api/status")
+        st = json.loads(st_b)
+        self.assertTrue(any(c["id"] == chat_id for c in st["pinnedChats"]))
+        self.assertTrue(any(c["id"] == chat_id and c["colorTag"] == "blue" for c in st["labeledChats"]))
+        # User projects ordered before automation projects (Lesson #14)
+        self.assertFalse(st["projects"][0]["isAutomation"])
+        self.assertTrue(any(p["isAutomation"] and p["name"] == "nightly-digest" for p in st["projects"]))
+
+        await self._http(f"/api/chat/{chat_id}/archive", method="POST", body=b"{}")
+        _, _, arch_b = await self._http("/api/archived-chats?offset=0&limit=20")
+        self.assertEqual(json.loads(arch_b)["total"], 1)
+        await self._http(f"/api/chat/{chat_id}/unarchive", method="POST", body=b"{}")
+
+        # Artifacts & Media security
+        _, _, arts_b = await self._http(f"/api/chat/{chat_id}/artifacts")
+        arts = json.loads(arts_b)["artifacts"]
+        self.assertTrue(any(a["name"] == "report.md" for a in arts))
+
+        _, _, art_c = await self._http(f"/api/chat/{chat_id}/artifact?name=report.md")
+        self.assertIn("Cloud Report", json.loads(art_c)["content"])
+
+        # Path traversal attempt MUST return 404
+        code_trav, _, _ = await self._http(f"/api/chat/{chat_id}/media?path=" + urllib.parse.quote("/etc/passwd"))
+        self.assertEqual(code_trav, 404)
+
+        # Git diff against real modified workspace
+        _, _, diff_b = await self._http(f"/api/chat/{chat_id}/diff?projectId=proj-demo-uuid")
+        diff_obj = json.loads(diff_b)
+        self.assertTrue(diff_obj["ok"])
+        self.assertEqual(diff_obj["branch"], "main")
+        self.assertIn("v2-cloud", diff_obj["diff"])
+
+        # Models, Model selection (human label -> CLI slug), Commands, Account Ultra quotas, Analytics
+        _, _, mod_b = await self._http("/api/models?refresh=1")
+        models_obj = json.loads(mod_b)
+        self.assertTrue(any(m["id"] == "gemini-4-neon-medium" for m in models_obj["models"]))
+
+        _, _, sel_b = await self._http(
+            "/api/model/select",
+            method="POST",
+            body=json.dumps({"model": "Gemini 4 Neon (Medium)"}).encode("utf-8"),
+        )
+        self.assertEqual(json.loads(sel_b)["currentModel"], "gemini-4-neon-medium")
+
+        _, _, cmd_b = await self._http("/api/commands?projectId=proj-demo-uuid")
+        cmds = json.loads(cmd_b)["commands"]
+        self.assertTrue(any(c["name"] == "goal" for c in cmds))
+        self.assertTrue(any(c["name"] == "demo-skill" for c in cmds))
+
+        _, _, acct_b = await self._http("/api/account?refresh=1")
+        acct = json.loads(acct_b)
+        self.assertTrue(acct["ok"])
+        self.assertEqual(acct["account"]["email"], "cloud-founder@example.com")
+        self.assertTrue(any(q["id"] == "carbon" and q["remainingPercent"] == 82 for q in acct["modelQuotas"]))
+
+        _, _, an_b = await self._http("/api/analytics?days=7&refresh=1")
+        an = json.loads(an_b)
+        self.assertTrue(an["ok"])
+        self.assertGreaterEqual(an["allTime"]["totalChats"], 1)
+        self.assertGreaterEqual(an["today"]["totalMessages"], 2)
+
+        code_csv, csv_hdrs, csv_b = await self._http("/api/analytics/export?days=7&format=csv")
+        self.assertEqual(code_csv, 200)
+        self.assertIn("text/csv", csv_hdrs["content-type"])
+        self.assertIn(b"date,weekday,newChats", csv_b)
+
+    async def test_force_send_uploads_pagination_shortcuts_and_ios_sse(self) -> None:
+        # 1. Verify primary iOS `/api/stream` SSE endpoint
+        host_port = self.base_url.replace("http://", "")
+        h, p_str = host_port.split(":")
+        reader, writer = await asyncio.open_connection(h, int(p_str))
+        writer.write(
+            f"GET /api/stream?token={self.token} HTTP/1.1\r\nHost: {host_port}\r\n\r\n".encode("ascii")
+        )
+        await writer.drain()
+        first_chunk = await asyncio.wait_for(reader.read(4096), timeout=4.0)
+        self.assertIn(b"retry: 2000", first_chunk)
+        self.assertIn(b"event: status", first_chunk)
+        writer.close()
+        await writer.wait_closed()
+
+        # 2. Start a slow chat, queue a message, then flush immediately via `/send-queued` (`forceSend`)
+        _, _, body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "SIMULATE_SLOW background crawl"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        chat_id = json.loads(body)["chatId"]
+
+        await self._http(
+            f"/api/chat/{chat_id}/send",
+            method="POST",
+            body=json.dumps({"text": "Urgent flushed task", "projectId": "proj-demo-uuid"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        code_sq, _, _ = await self._http(
+            f"/api/chat/{chat_id}/send-queued",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "Urgent flushed task"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_sq, 200)
+
+        async def _urgent_finished() -> bool:
+            _, _, m_b = await self._http(f"/api/chat/{chat_id}/messages?prefetch=1")
+            msgs = json.loads(m_b)["messages"]
+            return any("Urgent flushed task" in m["text"] and m["role"] == "assistant" for m in msgs)
+
+        await self._wait_until(_urgent_finished, timeout=8.0)
+
+        # 3. File upload to new chat & existing chat
+        code_up, _, up_b = await self._http(
+            "/api/chat/new/upload?projectId=proj-demo-uuid&filename=diagram.png&caption=Check+diagram",
+            method="POST",
+            body=b"\x89PNG\r\n\x1a\nTESTUPLOAD",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code_up, 200)
+        up_cid = json.loads(up_b)["chatId"]
+        self.assertTrue(len(up_cid) >= 16)
+
+        # Mark read so chats appear in `/api/recent-chats` pagination & search
+        await self._http("/api/chats/read-all", method="POST", body=b"{}")
+        _, _, rec_b = await self._http("/api/recent-chats?offset=0&limit=10&q=diagram")
+        rec = json.loads(rec_b)
+        self.assertTrue(rec["ok"])
+        self.assertGreaterEqual(rec["total"], 1)
+
+        # Shortcuts & Walk-and-Talk text turn
+        _, _, sc_b = await self._http("/api/shortcuts/list")
+        self.assertTrue(isinstance(json.loads(sc_b), dict))
+
+        code_wt, _, wt_b = await self._http(
+            "/api/walk-talk/turn",
+            method="POST",
+            body=json.dumps({"text": "Quick voice idea"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_wt, 200)
+        self.assertTrue(json.loads(wt_b)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

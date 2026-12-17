@@ -1,0 +1,27 @@
+[Unit]
+Description=Lifelog 24/7 Cloud Ingest, Deduplication, Task Orchestrator & Google Drive Mirror
+After=network-online.target agy-linux-bridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/lifelog/mac-daemon
+EnvironmentFile=/etc/antigravity-cloud/cloud.env
+Environment=HOME=/home/agy
+Environment=PATH=/home/agy/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=LIFELOG_BIND=127.0.0.1
+Environment=LIFELOG_PORT=17420
+Environment=LIFELOG_APP_SUPPORT_DIR=/var/lib/antigravity-cloud/lifelog
+ExecStartPre=/bin/bash -c 'mkdir -p /var/lib/antigravity-cloud/lifelog && if [ ! -f /var/lib/antigravity-cloud/lifelog/daemon_state.json ]; then printf "{\"paused\":false,\"mac_capture\":{\"enabled\":false}}\n" > /var/lib/antigravity-cloud/lifelog/daemon_state.json; fi'
+ExecStart=/usr/bin/python3 /home/agy/Projects/lifelog/mac-daemon/lifelog_daemon.py
+Restart=always
+RestartSec=4
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
