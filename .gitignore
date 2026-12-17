@@ -35,6 +35,8 @@ cloud.env
 *.p12
 *.mobileprovision
 
-# Python Bytecode
+# Python & Cloud Sync Local State
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.runtime_sync_state/
