@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -49,3 +49,7 @@ ios-device:
 clean:
 	$(MAKE) -C antigravity-hud clean
 	rm -rf antigravity-watch/build
+
+test-cloud-sync:
+	bash -n cloud-sync/sync_agents.sh
+	python3 -m unittest discover -v -s cloud-sync/tests
