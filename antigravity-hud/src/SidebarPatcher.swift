@@ -268,7 +268,7 @@ private final class CDPPageSession: @unchecked Sendable {
         self.urlSession = URLSession(configuration: cfg)
     }
 
-    private static let patchVersion = 10
+    private static let patchVersion = 11
 
     func connectAndConfigure(
         config: AntigravitySidebarPatcher.SidebarConfig,
@@ -3454,9 +3454,11 @@ private final class CDPPageSession: @unchecked Sendable {
             didPatch = true
         }
 
-        // 4a. Keep brand-new empty user projects visible even when "Last 7 days" filter is enabled, and hide 0-chat UI plugin placeholders
+        // 4a. Keep all non-archived user projects visible even when "Last 7 days" filter is enabled
+        //     (both empty newly-created projects and older projects whose latest chat is >7 days old),
+        //     while hiding 0-chat UI plugin placeholders.
         let raFilterTarget = "var va=new Set(ka.map(Fa=>Fa.summary.trajectoryMetadata?.projectId).filter(Fa=>!!Fa));return la.filter(Fa=>{var Ia={project:u.find(Ja=>Ja.project.id===Fa),hasVisibleConversations:va.has(Fa),activeWorkspaceUri:l};return xa.every(Ja=>\nJa(Ia))})},[Aa,la,ka,u,l])"
-        let raFilterReplacement = "var va=new Set(ka.map(Fa=>Fa.summary.trajectoryMetadata?.projectId).filter(Fa=>!!Fa)),_ap=new Set(E.map(Fa=>Fa.summary.trajectoryMetadata?.projectId).filter(Fa=>!!Fa));return la.filter(Fa=>{var _pr=u.find(Ja=>Ja.project.id===Fa);if(!va.has(Fa)&&_pr?.project?.name?.includes(\"/\"))return!1;var _emp=!_ap.has(Fa)&&Fa!==\"default-cli-project\"&&!window.__agyHudIsAutoProj(Fa,_pr)&&!(_pr?.project?.archived)&&((_pr?.project?.projectResources?.resources?.length??0)>0||!(_pr?.project?.settings?.artifactReviewMode)),Ia={project:_pr,hasVisibleConversations:va.has(Fa)||_emp,activeWorkspaceUri:l};return xa.every(Ja=>\nJa(Ia))})},[Aa,la,ka,u,l,E,_agyAutoCfg])"
+        let raFilterReplacement = "var va=new Set(ka.map(Fa=>Fa.summary.trajectoryMetadata?.projectId).filter(Fa=>!!Fa));return la.filter(Fa=>{var _pr=u.find(Ja=>Ja.project.id===Fa);if(!va.has(Fa)&&_pr?.project?.name?.includes(\"/\"))return!1;var _keepUserProj=Fa!==\"default-cli-project\"&&!window.__agyHudIsAutoProj(Fa,_pr)&&!(_pr?.project?.archived)&&((_pr?.project?.projectResources?.resources?.length??0)>0||!(_pr?.project?.settings?.artifactReviewMode)),Ia={project:_pr,hasVisibleConversations:va.has(Fa)||_keepUserProj,activeWorkspaceUri:l};return xa.every(Ja=>\nJa(Ia))})},[Aa,la,ka,u,l,_agyAutoCfg])"
         if patched.contains(raFilterTarget) {
             patched = patched.replacingOccurrences(of: raFilterTarget, with: raFilterReplacement)
             didPatch = true

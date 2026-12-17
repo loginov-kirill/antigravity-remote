@@ -3597,6 +3597,7 @@ struct iOSChatDetailView: View {
     @State private var selectingMessageIds: Set<String> = []
     @State private var selectedListItems: [AGYSelectableListItem] = []
     @State private var isSelectedItemsTrayExpanded = false
+    @State private var didPositionInitialMessages = false
 
     init(chat: WatchChatItem) {
         self.chat = chat
@@ -4034,6 +4035,7 @@ struct iOSChatDetailView: View {
                                                 }
                                             }
                                         }
+                                        .background(AGYMessageAnchorProbe(messageId: msg.id, controller: scrollController))
                                         .id(msg.id)
                                     } else {
                                         // Full-width flat editorial Markdown response (no bubble, just like Antigravity!)
@@ -4138,6 +4140,7 @@ struct iOSChatDetailView: View {
                                             .padding(.top, 2)
                                         }
                                         .padding(.horizontal, 2)
+                                        .background(AGYMessageAnchorProbe(messageId: msg.id, controller: scrollController))
                                         .id(msg.id)
                                     }
                                 }
@@ -4278,17 +4281,20 @@ struct iOSChatDetailView: View {
                     .overlay(alignment: .trailing) {
                         AGYChatScrollbarOverlay(controller: scrollController)
                     }
-                    .onChange(of: messages.count) { _, _ in
-                        if shouldShowThinkingCard {
-                            withAnimation { proxy.scrollTo("live-thinking", anchor: .bottom) }
-                        } else if let last = messages.last {
-                            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-                        }
+                    .onAppear {
+                        performInitialScrollPositionIfNeeded(proxy: proxy)
                     }
-                    .onChange(of: shouldShowThinkingCard) { _, isShowing in
-                        if isShowing {
-                            withAnimation { proxy.scrollTo("live-thinking", anchor: .bottom) }
-                        }
+                    .onChange(of: messages.count) { _, _ in
+                        performInitialScrollPositionIfNeeded(proxy: proxy)
+                    }
+                    .onChange(of: isLoading) { _, _ in
+                        performInitialScrollPositionIfNeeded(proxy: proxy)
+                    }
+                    .onChange(of: pendingQuestions.count) { _, _ in
+                        performInitialScrollPositionIfNeeded(proxy: proxy)
+                    }
+                    .onChange(of: effectiveAgentError) { _, _ in
+                        performInitialScrollPositionIfNeeded(proxy: proxy)
                     }
                     .onChange(of: liveChat.isWorking) { _, running in
                         if running {
@@ -4297,26 +4303,6 @@ struct iOSChatDetailView: View {
                             }
                         } else if awaitingObservedRunning && liveThinking.isEmpty && liveTools.isEmpty {
                             clearOptimisticThinking()
-                        }
-                    }
-                    .onChange(of: queuedMessages.count) { _, _ in
-                        if let lastQ = queuedMessages.last {
-                            withAnimation { proxy.scrollTo("queued-\(lastQ.id)", anchor: .bottom) }
-                        }
-                    }
-                    .onChange(of: chatOutbox.count) { _, _ in
-                        if let lastOut = chatOutbox.last {
-                            withAnimation { proxy.scrollTo("outbox-\(lastOut.id.uuidString)", anchor: .bottom) }
-                        }
-                    }
-                    .onChange(of: pendingQuestions.count) { _, newCount in
-                        if newCount > 0 {
-                            withAnimation { proxy.scrollTo("pending-questions-card", anchor: .bottom) }
-                        }
-                    }
-                    .onChange(of: effectiveAgentError) { _, newErr in
-                        if newErr != nil {
-                            withAnimation { proxy.scrollTo("agent-error-card", anchor: .bottom) }
                         }
                     }
                 }
@@ -4403,6 +4389,7 @@ struct iOSChatDetailView: View {
                         },
                         onClearAll: {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            scrollController.lockViewport(collapsingMessageIds: selectingMessageIds, duration: 0.5)
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 selectedListItems.removeAll()
                                 selectingMessageIds.removeAll()
@@ -5717,6 +5704,7 @@ struct iOSChatDetailView: View {
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                scrollController.lockViewport(collapsingMessageIds: [msgId], duration: 0.45)
                 withAnimation(.easeInOut(duration: 0.16)) {
                     selectingMessageIds.remove(msgId)
                 }
@@ -5748,6 +5736,9 @@ struct iOSChatDetailView: View {
         let isHighlighted = isSelecting || selectedCount > 0
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if selectingMessageIds.contains(msgId) {
+                scrollController.lockViewport(collapsingMessageIds: [msgId], duration: 0.45)
+            }
             withAnimation(.easeInOut(duration: 0.16)) {
                 if selectingMessageIds.contains(msgId) {
                     selectingMessageIds.remove(msgId)
@@ -5828,6 +5819,7 @@ struct iOSChatDetailView: View {
         } else {
             draftText = "\(formatted)\n\n\(current)"
         }
+        scrollController.lockViewport(collapsingMessageIds: selectingMessageIds, duration: 0.5)
         selectedListItems.removeAll()
         selectingMessageIds.removeAll()
         isSelectedItemsTrayExpanded = false
@@ -5868,6 +5860,8 @@ struct iOSChatDetailView: View {
 
         isSendingVoice = true
         statusBanner = nil
+        didPositionInitialMessages = true
+        scrollController.lockViewport(collapsingMessageIds: [], duration: 0.6)
         beginOptimisticThinking()
 
         if !capturedSelectedItems.isEmpty {
@@ -5889,6 +5883,7 @@ struct iOSChatDetailView: View {
             }
 
             let spoken = (res.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            scrollController.lockViewport(collapsingMessageIds: selectingMessageIds, duration: 1.15)
             selectedSlashCommand = nil
             selectedListItems.removeAll()
             selectingMessageIds.removeAll()
@@ -5955,6 +5950,40 @@ struct iOSChatDetailView: View {
         }
     }
 
+    private static func mergeSessionMessages(existing: [WatchMessage], incoming: [WatchMessage]) -> [WatchMessage] {
+        guard !existing.isEmpty, let firstIncoming = incoming.first else {
+            return incoming
+        }
+        let secondIncomingId = incoming.dropFirst().first?.id
+        var overlapIdx: Int?
+        if let secondId = secondIncomingId {
+            for idx in existing.indices where existing[idx].id == firstIncoming.id {
+                if idx + 1 < existing.count {
+                    if existing[idx + 1].id == secondId {
+                        overlapIdx = idx
+                        break
+                    }
+                } else {
+                    overlapIdx = idx
+                    break
+                }
+            }
+        }
+        if overlapIdx == nil {
+            overlapIdx = existing.firstIndex(where: { $0.id == firstIncoming.id })
+        }
+        guard let matchIdx = overlapIdx, matchIdx > 0 else {
+            return incoming
+        }
+        let preservedHead = existing[..<matchIdx]
+        var merged = Array(preservedHead) + incoming
+        let maxInSessionMessages = 120
+        if merged.count > maxInSessionMessages {
+            merged.removeFirst(merged.count - maxInSessionMessages)
+        }
+        return merged
+    }
+
     private func loadMessages(forceFresh: Bool = false) async {
         let result = await client.fetchChatStreamDelta(chatId: chat.id, limit: 14, useETag: !forceFresh)
         switch result {
@@ -5976,8 +6005,9 @@ struct iOSChatDetailView: View {
         case .failed:
             return
         case .updated(let stream):
-            if self.messages != stream.messages {
-                self.messages = stream.messages
+            let mergedMessages = Self.mergeSessionMessages(existing: self.messages, incoming: stream.messages)
+            if self.messages != mergedMessages {
+                self.messages = mergedMessages
             }
             let nextThinking = stream.liveThinking ?? ""
             if self.liveThinking != nextThinking {
@@ -6246,6 +6276,54 @@ struct iOSChatDetailView: View {
         isComposerFocused = true
     }
 
+    private var hasInitialDisplayableContent: Bool {
+        !messages.isEmpty
+            || !pendingQuestions.isEmpty
+            || effectiveAgentError != nil
+            || !queuedMessages.isEmpty
+            || !chatOutbox.isEmpty
+    }
+
+    private func scrollToInitialTarget(proxy: ScrollViewProxy) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            if let selectedMsgId = selectedListItems.first?.messageId ?? selectingMessageIds.first,
+               messages.contains(where: { $0.id == selectedMsgId }) {
+                proxy.scrollTo(selectedMsgId, anchor: .top)
+            } else if !pendingQuestions.isEmpty {
+                proxy.scrollTo("pending-questions-card", anchor: .bottom)
+            } else if effectiveAgentError != nil {
+                proxy.scrollTo("agent-error-card", anchor: .bottom)
+            } else if shouldShowThinkingAfterOutbox {
+                proxy.scrollTo("live-thinking", anchor: .bottom)
+            } else if let lastOut = chatOutbox.last {
+                proxy.scrollTo("outbox-\(lastOut.id.uuidString)", anchor: .bottom)
+            } else if let lastQ = queuedMessages.last {
+                proxy.scrollTo("queued-\(lastQ.id)", anchor: .bottom)
+            } else if shouldShowThinkingCard {
+                proxy.scrollTo("live-thinking", anchor: .bottom)
+            } else if let last = messages.last {
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
+        }
+    }
+
+    private func performInitialScrollPositionIfNeeded(proxy: ScrollViewProxy) {
+        guard !didPositionInitialMessages else { return }
+        if hasInitialDisplayableContent {
+            didPositionInitialMessages = true
+            guard !scrollController.hasUserInteracted else { return }
+            scrollToInitialTarget(proxy: proxy)
+            DispatchQueue.main.async {
+                guard !scrollController.hasUserInteracted else { return }
+                scrollToInitialTarget(proxy: proxy)
+            }
+        } else if !isLoading {
+            didPositionInitialMessages = true
+        }
+    }
+
     private func triggerSendFromUI(forceSend: Bool = false) {
         let rawTrimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let capturedAttachments = pendingAttachments
@@ -6256,6 +6334,9 @@ struct iOSChatDetailView: View {
             selectedItems: selectedListItems,
             userInstruction: draftText
         )
+
+        didPositionInitialMessages = true
+        scrollController.lockViewport(collapsingMessageIds: selectingMessageIds, duration: 1.15)
 
         guard let outboxId = client.enqueueOutboxMessage(
             chatId: liveChat.id,
@@ -11829,13 +11910,151 @@ private final class AGYChatScrollController: ObservableObject {
     @Published var isActivelyScrolling: Bool = false
     @Published var isDraggingThumb: Bool = false
 
+    private(set) var hasUserInteracted: Bool = false
+
+    private struct ViewportLockState {
+        let oldViewportTop: CGFloat
+        let anchorMessageId: String?
+        let offsetFromAnchorTop: CGFloat
+        let fractionIntoAnchor: CGFloat
+        let willAnchorResize: Bool
+        let expiresAt: CFTimeInterval
+    }
+
     private var observations: [NSKeyValueObservation] = []
     private var lastRawOffset: CGFloat = 0
     private var hideScrollHighlightTask: DispatchWorkItem?
+    private let messageProbes = NSHashTable<AGYMessageAnchorProbe.ProbeView>.weakObjects()
+    private var viewportLock: ViewportLockState?
+    private var isApplyingViewportLock: Bool = false
+
+    var hasActiveViewportLock: Bool {
+        viewportLock != nil
+    }
 
     deinit {
         hideScrollHighlightTask?.cancel()
         observations.removeAll()
+    }
+
+    func registerMessageProbe(_ probe: AGYMessageAnchorProbe.ProbeView) {
+        if !messageProbes.contains(probe) {
+            messageProbes.add(probe)
+        }
+    }
+
+    func lockViewport(collapsingMessageIds: Set<String> = [], duration: CFTimeInterval = 1.0) {
+        hasUserInteracted = true
+        guard let sv = scrollView else { return }
+        if sv.isDecelerating {
+            sv.setContentOffset(sv.contentOffset, animated: false)
+        }
+        let insetTop = sv.adjustedContentInset.top
+        let viewportTop = sv.contentOffset.y + insetTop
+
+        var mounted: [(id: String, rect: CGRect)] = []
+        for probe in messageProbes.allObjects {
+            guard !probe.messageId.isEmpty,
+                  probe.window != nil,
+                  probe.bounds.height > 1,
+                  probe.isDescendant(of: sv) else { continue }
+            let rect = probe.convert(probe.bounds, to: sv)
+            if rect.height > 1 && rect.minY.isFinite {
+                mounted.append((id: probe.messageId, rect: rect))
+            }
+        }
+        mounted.sort { $0.rect.minY < $1.rect.minY }
+
+        let chosen = mounted.first(where: { $0.rect.maxY > viewportTop + 6 }) ?? mounted.last
+        let offsetFromTop: CGFloat
+        let fraction: CGFloat
+        let willResize: Bool
+        if let chosen {
+            offsetFromTop = viewportTop - chosen.rect.minY
+            fraction = chosen.rect.height > 0 ? min(max(offsetFromTop / chosen.rect.height, 0), 1) : 0
+            willResize = collapsingMessageIds.contains(chosen.id)
+        } else {
+            offsetFromTop = 0
+            fraction = 0
+            willResize = false
+        }
+
+        viewportLock = ViewportLockState(
+            oldViewportTop: max(0, viewportTop),
+            anchorMessageId: chosen?.id,
+            offsetFromAnchorTop: offsetFromTop,
+            fractionIntoAnchor: fraction,
+            willAnchorResize: willResize,
+            expiresAt: CACurrentMediaTime() + duration
+        )
+
+        DispatchQueue.main.async { [weak self] in
+            self?.enforceViewportLockIfNeeded()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.enforceViewportLockIfNeeded()
+        }
+    }
+
+    private func currentRectInScrollView(forMessageId messageId: String, in sv: UIScrollView) -> CGRect? {
+        for probe in messageProbes.allObjects {
+            guard probe.messageId == messageId,
+                  probe.window != nil,
+                  probe.bounds.height > 1,
+                  probe.isDescendant(of: sv) else { continue }
+            let rect = probe.convert(probe.bounds, to: sv)
+            if rect.height > 1 && rect.minY.isFinite {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    func enforceViewportLockIfNeeded() {
+        guard !isApplyingViewportLock, let lock = viewportLock, let sv = scrollView else { return }
+        if sv.isTracking || sv.isDragging || isDraggingThumb {
+            hasUserInteracted = true
+            viewportLock = nil
+            return
+        }
+        if CACurrentMediaTime() > lock.expiresAt {
+            viewportLock = nil
+            return
+        }
+
+        let insetTop = sv.adjustedContentInset.top
+        let insetBottom = sv.adjustedContentInset.bottom
+        let maxViewportTop = max(0, sv.contentSize.height + insetTop + insetBottom - sv.bounds.height)
+
+        let rawDesiredTop: CGFloat
+        if let anchorId = lock.anchorMessageId,
+           let rectNow = currentRectInScrollView(forMessageId: anchorId, in: sv) {
+            if lock.willAnchorResize && lock.offsetFromAnchorTop > 0 {
+                rawDesiredTop = rectNow.minY + lock.fractionIntoAnchor * rectNow.height
+            } else {
+                rawDesiredTop = rectNow.minY + lock.offsetFromAnchorTop
+            }
+        } else {
+            rawDesiredTop = lock.oldViewportTop
+        }
+
+        let unclampedDesiredOffsetY = -insetTop + max(rawDesiredTop, 0)
+        let clampedTop = min(max(rawDesiredTop, 0), maxViewportTop)
+        let desiredOffsetY = -insetTop + clampedTop
+
+        // When keyboard dismissal animates sv.bounds.height larger in a short chat, let UIKit smoothly
+        // animate clamping upward to maxViewportTop while still blocking any downward drift immediately.
+        if rawDesiredTop > maxViewportTop,
+           UIView.inheritedAnimationDuration > 0,
+           sv.contentOffset.y <= unclampedDesiredOffsetY + 1 {
+            return
+        }
+
+        if abs(sv.contentOffset.y - desiredOffsetY) > 0.5 {
+            isApplyingViewportLock = true
+            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: desiredOffsetY), animated: false)
+            isApplyingViewportLock = false
+        }
     }
 
     func attach(to scrollView: UIScrollView) {
@@ -11860,6 +12079,12 @@ private final class AGYChatScrollController: ObservableObject {
 
     private func syncMetrics(markScrollActivity: Bool) {
         guard let sv = scrollView else { return }
+        if sv.isTracking || sv.isDragging || isDraggingThumb {
+            hasUserInteracted = true
+            viewportLock = nil
+        } else if viewportLock != nil {
+            enforceViewportLockIfNeeded()
+        }
         let insetTop = sv.adjustedContentInset.top
         let insetBottom = sv.adjustedContentInset.bottom
         let viewportHeight = sv.bounds.height
@@ -11900,6 +12125,8 @@ private final class AGYChatScrollController: ObservableObject {
     }
 
     func scrollTo(fraction: CGFloat) {
+        hasUserInteracted = true
+        viewportLock = nil
         guard let sv = scrollView else { return }
         let clamped = min(max(fraction, 0), 1)
         let insetTop = sv.adjustedContentInset.top
@@ -11910,6 +12137,54 @@ private final class AGYChatScrollController: ObservableObject {
         lastRawOffset = clamped * scrollableHeight
         if abs(progress - clamped) > 0.0005 {
             progress = clamped
+        }
+    }
+}
+
+private struct AGYMessageAnchorProbe: UIViewRepresentable {
+    let messageId: String
+    let controller: AGYChatScrollController
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.messageId = messageId
+        view.controller = controller
+        controller.registerMessageProbe(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.messageId = messageId
+        uiView.controller = controller
+        controller.registerMessageProbe(uiView)
+    }
+
+    final class ProbeView: UIView {
+        var messageId: String = ""
+        weak var controller: AGYChatScrollController?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil, let controller {
+                controller.registerMessageProbe(self)
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if let controller, controller.hasActiveViewportLock {
+                controller.enforceViewportLockIfNeeded()
+            }
         }
     }
 }

@@ -265,6 +265,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private static let savedPhasesKey = "savedChatPhasesV1"
     private static let didMigrateCacheV2Key = "didMigrateCacheToAppSupportV2"
     static let bgRefreshTaskId = "com.solotounicorn.AntigravityRemote.refresh"
+    nonisolated static let notificationStackThreadId = "antigravity-agents"
     private static let fallbackDefaultHost = ""
 
     @Published var hostAddress: String {
@@ -5809,7 +5810,6 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             content.title = "🟠 Waiting for reply · \(sampleChat.projectName)"
             content.subtitle = sampleChat.title
             content.body = "Tap this test notification to open the chat directly."
-            content.threadIdentifier = sampleChat.id
             content.targetContentIdentifier = sampleChat.id
             content.userInfo = [
                 "chatId": sampleChat.id,
@@ -5825,6 +5825,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             content.subtitle = "Test Notification"
             content.body = "Notifications on iPhone and Apple Watch are working!"
         }
+        content.threadIdentifier = Self.notificationStackThreadId
         content.sound = .default
         content.categoryIdentifier = "AGENT_WAITING"
         if #available(iOS 15.0, *) {
@@ -5856,7 +5857,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             content.categoryIdentifier = "AGENT_COMPLETED"
         }
         content.sound = .default
-        content.threadIdentifier = chat.id
+        // Shared threadIdentifier stacks all Antigravity alerts into a single Lock Screen / Notification Center stack;
+        // per-chat deep-link routing uses userInfo["chatId"] + targetContentIdentifier.
+        content.threadIdentifier = Self.notificationStackThreadId
         content.targetContentIdentifier = chat.id
         if #available(iOS 15.0, *) {
             content.interruptionLevel = .timeSensitive
@@ -5873,9 +5876,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             "type": isWaiting ? "waiting" : "completed"
         ]
 
+        let center = UNUserNotificationCenter.current()
+        let oppositeReqId = "agy-\(isWaiting ? "done" : "wait")-\(chat.id)"
+        center.removeDeliveredNotifications(withIdentifiers: [oppositeReqId])
+        center.removePendingNotificationRequests(withIdentifiers: [oppositeReqId])
+
         let reqId = "agy-\(isWaiting ? "wait" : "done")-\(chat.id)"
         let request = UNNotificationRequest(identifier: reqId, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        center.add(request)
     }
 
     func registerBackgroundTasks() {
@@ -6581,7 +6589,7 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
             }
         }
         let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !threadId.isEmpty {
+        if !threadId.isEmpty && threadId != Self.notificationStackThreadId {
             return threadId
         }
         let reqId = request.identifier.trimmingCharacters(in: .whitespacesAndNewlines)

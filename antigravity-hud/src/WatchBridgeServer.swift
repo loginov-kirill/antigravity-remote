@@ -2378,7 +2378,7 @@ final class WatchBridgeServer {
       const bar = document.getElementById('dColorBar');
       if(bar) bar.classList.remove('open');
       document.getElementById('detail').classList.add('open');
-      loadMessages(id);
+      loadMessages(id, true);
     }
 
     function closeDetail(){
@@ -2484,20 +2484,21 @@ final class WatchBridgeServer {
       ).join('');
       const errObj = lastAgentErr;
       const errHtml = errObj ? `<div class="q-card" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12)"><div class="q-head"><span class="q-lbl" style="color:#f87171">⚠️ ${esc(errObj.title || 'Agent terminated due to error')}</span><button class="q-act" style="background:#f87171;color:#1f0707" type="button" onclick="retryCurrentChat()">↻ Retry</button></div><div style="font-size:13px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(errObj.message || '')}</div></div>` : '';
+      const prevScrollTop = box.scrollTop;
       box.innerHTML = (msgsHtml + queuedHtml + errHtml) || '<div class="act">No messages yet</div>';
+      box.scrollTop = prevScrollTop;
     }
 
-    async function loadMessages(id){
+    async function loadMessages(id, scrollToBottom){
       try{
         const r = await fetch(`/api/chat/${encodeURIComponent(id)}/messages?limit=10`, {headers: authHeaders()});
         const d = await r.json();
         const box = document.getElementById('msgs');
-        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         lastMessages = d.messages || [];
         lastQueued = d.queuedMessages || [];
         lastAgentErr = d.agentError || null;
         renderCurrentMessagesDOM();
-        if(atBottom) box.scrollTop = box.scrollHeight;
+        if(scrollToBottom) box.scrollTop = box.scrollHeight;
       }catch(e){}
     }
 

@@ -13,6 +13,7 @@ final class BridgeClient: NSObject, ObservableObject {
     private static let authTokenKey = "bridgeAuthToken"
     private static let savedPhasesKey = "watchSavedChatPhasesV1"
     static let bgRefreshTaskId = "com.solotounicorn.AntigravityWatch.refresh"
+    nonisolated static let notificationStackThreadId = "antigravity-agents"
     private static let fallbackDefaultHost = ""
 
     @Published var hostAddress: String {
@@ -770,7 +771,7 @@ final class BridgeClient: NSObject, ObservableObject {
             content.categoryIdentifier = "AGENT_COMPLETED"
         }
         content.sound = .default
-        content.threadIdentifier = chat.id
+        content.threadIdentifier = Self.notificationStackThreadId
         content.targetContentIdentifier = chat.id
         content.userInfo = [
             "chatId": chat.id,
@@ -781,9 +782,14 @@ final class BridgeClient: NSObject, ObservableObject {
             "type": isWaiting ? "waiting" : "completed"
         ]
 
+        let center = UNUserNotificationCenter.current()
+        let oppositeReqId = "agy-watch-\(isWaiting ? "done" : "wait")-\(chat.id)"
+        center.removeDeliveredNotifications(withIdentifiers: [oppositeReqId])
+        center.removePendingNotificationRequests(withIdentifiers: [oppositeReqId])
+
         let reqId = "agy-watch-\(isWaiting ? "wait" : "done")-\(chat.id)"
         let request = UNNotificationRequest(identifier: reqId, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        center.add(request)
     }
 
     func resolveChat(byId chatId: String) -> WatchChatItem? {
@@ -878,7 +884,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
             return target
         }
         let threadId = content.threadIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !threadId.isEmpty {
+        if !threadId.isEmpty && threadId != Self.notificationStackThreadId {
             return threadId
         }
         let reqId = request.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
