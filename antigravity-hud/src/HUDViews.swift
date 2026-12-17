@@ -1707,13 +1707,30 @@ struct ChatCardView: View {
                             .background(Color.white.opacity(0.08))
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 
-                        Image(systemName: chat.actionIcon)
-                            .font(.system(size: 8.5, weight: .medium))
-                            .foregroundStyle(accentColor.opacity(0.9))
+                        let line2Meta: (icon: String, text: String, color: Color, bold: Bool) = {
+                            if chat.phase.isCompleted {
+                                if let act = chat.actionNeededText, !act.isEmpty {
+                                    return ("bolt.fill", "Action needed", Color.orange.opacity(0.95), true)
+                                }
+                                if let sum = chat.summaryText, !sum.isEmpty {
+                                    return ("checkmark.seal.fill", "TL;DR ready", Color.green.opacity(0.90), false)
+                                }
+                            }
+                            return (
+                                chat.actionIcon,
+                                chat.currentAction,
+                                actionTextColor,
+                                chat.phase == .waitingForUser
+                            )
+                        }()
 
-                        Text(chat.currentAction)
-                            .font(.system(size: 10, weight: chat.phase == .waitingForUser ? .semibold : .regular))
-                            .foregroundStyle(actionTextColor)
+                        Image(systemName: line2Meta.icon)
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundStyle(line2Meta.color)
+
+                        Text(line2Meta.text)
+                            .font(.system(size: 10, weight: line2Meta.bold ? .semibold : .regular))
+                            .foregroundStyle(line2Meta.color)
                             .lineLimit(1)
                             .truncationMode(.tail)
 
@@ -1742,6 +1759,11 @@ struct ChatCardView: View {
                 // Inline Question Preview + Quick Reply for waitingForUser cards
                 if chat.phase == .waitingForUser {
                     waitingQuestionSection
+                }
+
+                // Automatic 2-line TL;DR & Action Needed highlight for completed cards
+                if chat.phase.isCompleted && !isPreviewExpanded {
+                    completedSummarySection
                 }
 
                 // Inline Quick Preview for completed cards
@@ -2095,7 +2117,46 @@ struct ChatCardView: View {
         }
     }
 
-    // MARK: - Completed Card Quick Preview
+    // MARK: - Completed Card Automatic TL;DR & Quick Preview
+
+    @ViewBuilder
+    private var completedSummarySection: some View {
+        let summary = (chat.summaryText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionNeeded = (chat.actionNeededText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !summary.isEmpty || !actionNeeded.isEmpty {
+            VStack(alignment: .leading, spacing: 3.5) {
+                if !summary.isEmpty {
+                    HStack(alignment: .top, spacing: 5) {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.green.opacity(0.80))
+                            .frame(width: 2)
+                        Text(summary)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.90))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if !actionNeeded.isEmpty {
+                    HStack(alignment: .top, spacing: 5) {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.orange.opacity(0.90))
+                            .frame(width: 2)
+                        Text("Action: \(actionNeeded)")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.62))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+            .padding(.top, 1.5)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onSelect()
+            }
+        }
+    }
 
     @ViewBuilder
     private var completedPreviewSection: some View {

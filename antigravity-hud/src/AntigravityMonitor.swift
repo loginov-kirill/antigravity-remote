@@ -83,6 +83,14 @@ final class AntigravityMonitor: ObservableObject {
     private var cachedSidecarProjectIds: Set<String> = []
     private var lastKnownProjectsSignature: [String] = []
 
+    private struct CachedOutcomeSummary {
+        let modTimeSec: Int64
+        let stepCount: Int
+        let summary: String?
+        let actionNeeded: String?
+    }
+    private var outcomeSummaryCache: [String: CachedOutcomeSummary] = [:]
+
     private var isFirstPoll = true
     private var debounceWorkItem: DispatchWorkItem?
     private var sleepAssertionID: IOPMAssertionID = 0
@@ -1527,6 +1535,409 @@ final class AntigravityMonitor: ObservableObject {
         return nil
     }
 
+    // MARK: - Fast Scannable TL;DR & Action-Needed Extraction (32KB Tail + O(1) Cache)
+
+    private static let tldrLinePrefixes: [String] = [
+        "tl;dr", "tldr", "итог", "суть", "коротко", "bottom line", "summary"
+    ]
+
+    private static let actionLinePrefixes: [String] = [
+        "от тебя", "что нужно от тебя", "нужно от тебя",
+        "action needed", "need from you", "needed from you", "your action", "action"
+    ]
+
+    private static let emptyActionValues: Set<String> = [
+        "none", "nothing", "nothing needed", "no action", "no action needed", "n/a", "-",
+        "ничего", "ничего не нужно", "ничего не требуется", "нет"
+    ]
+
+    static func parsePrefixedOutcomeLine(_ rawLine: String, prefixes: [String], filterEmptyAction: Bool) -> String? {
+        var s = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+
+        while true {
+            let before = s
+            if s.hasPrefix(">") {
+                s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("#") {
+                s = String(s.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
+                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            if s == before { break }
+        }
+
+        var hadBoldOpen = false
+        if s.hasPrefix("**") || s.hasPrefix("__") {
+            hadBoldOpen = true
+            s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        }
+
+        let lower = s.lowercased()
+        for prefix in prefixes {
+            guard lower.hasPrefix(prefix) else { continue }
+            var rest = String(s.dropFirst(prefix.count))
+            if hadBoldOpen && (rest.hasPrefix("**") || rest.hasPrefix("__")) {
+                rest = String(rest.dropFirst(2))
+            }
+            rest = rest.trimmingCharacters(in: .whitespaces)
+            guard rest.hasPrefix(":") || rest.hasPrefix("—") || rest.hasPrefix("–") else {
+                continue
+            }
+            rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if hadBoldOpen && (rest.hasPrefix("**") || rest.hasPrefix("__")) {
+                rest = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            guard !rest.isEmpty else { return nil }
+            if filterEmptyAction {
+                let norm = rest.trimmingCharacters(in: CharacterSet(charactersIn: ".! ")).lowercased()
+                if emptyActionValues.contains(norm)
+                    || norm.hasPrefix("ничего не нуж")
+                    || norm.hasPrefix("ничего не треб")
+                    || norm.hasPrefix("nothing need")
+                    || norm.hasPrefix("no action need") {
+                    return nil
+                }
+            }
+            return rest
+        }
+        return nil
+    }
+
+    static func cleanInlineMarkdownForPreview(_ raw: String, maxChars: Int = 165) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+
+        while true {
+            let before = s
+            if s.hasPrefix(">") {
+                s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("#") {
+                s = String(s.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
+                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("[ ] ") || s.hasPrefix("[x] ") || s.hasPrefix("[X] ") {
+                s = String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            }
+            if s == before { break }
+        }
+
+        if let dotIdx = s.firstIndex(of: "."),
+           dotIdx > s.startIndex,
+           s[..<dotIdx].allSatisfy(\.isNumber) {
+            let nextIdx = s.index(after: dotIdx)
+            if nextIdx < s.endIndex && s[nextIdx] == " " {
+                s = String(s[s.index(after: nextIdx)...]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+
+        let chars = Array(s)
+        var out = ""
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "`" {
+                var j = i + 1
+                while j < chars.count && chars[j] != "`" { j += 1 }
+                if j < chars.count {
+                    out += String(chars[(i + 1)..<j])
+                    i = j + 1
+                    continue
+                }
+            }
+            if (chars[i] == "*" && i + 1 < chars.count && chars[i + 1] == "*")
+                || (chars[i] == "_" && i + 1 < chars.count && chars[i + 1] == "_") {
+                let delim = chars[i]
+                var j = i + 2
+                while j + 1 < chars.count && !(chars[j] == delim && chars[j + 1] == delim) { j += 1 }
+                if j + 1 < chars.count {
+                    let inner = String(chars[(i + 2)..<j])
+                    out += cleanInlineMarkdownForPreview(inner, maxChars: maxChars * 2)
+                    i = j + 2
+                    continue
+                }
+            }
+            if (chars[i] == "!" && i + 1 < chars.count && chars[i + 1] == "[") || chars[i] == "[" {
+                let isImg = (chars[i] == "!")
+                let openB = isImg ? (i + 1) : i
+                var closeB = openB + 1
+                var bDepth = 1
+                while closeB < chars.count && bDepth > 0 {
+                    if chars[closeB] == "[" { bDepth += 1 }
+                    else if chars[closeB] == "]" { bDepth -= 1 }
+                    if bDepth > 0 { closeB += 1 }
+                }
+                if bDepth == 0 && closeB + 1 < chars.count && chars[closeB + 1] == "(" {
+                    var closeP = closeB + 2
+                    var pDepth = 1
+                    while closeP < chars.count && pDepth > 0 {
+                        if chars[closeP] == "(" { pDepth += 1 }
+                        else if chars[closeP] == ")" { pDepth -= 1 }
+                        if pDepth > 0 { closeP += 1 }
+                    }
+                    if pDepth == 0 && closeP < chars.count {
+                        var label = String(chars[(openB + 1)..<closeB]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if label.hasPrefix("`") && label.hasSuffix("`") && label.count >= 2 {
+                            label = String(label.dropFirst().dropLast())
+                        }
+                        if !isImg || !label.isEmpty {
+                            out += label
+                        }
+                        i = closeP + 1
+                        continue
+                    }
+                }
+            }
+            out.append(chars[i])
+            i += 1
+        }
+
+        if out.contains("file:///"),
+           let fileRegex = try? NSRegularExpression(pattern: #"file:///[^\s)\]`"']+"#) {
+            let ns = out as NSString
+            let matches = fileRegex.matches(in: out, range: NSRange(location: 0, length: ns.length)).reversed()
+            var mutable = out
+            for m in matches {
+                let rawURL = (mutable as NSString).substring(with: m.range)
+                let pathOnly = rawURL.components(separatedBy: "#").first ?? rawURL
+                let baseName = (pathOnly as NSString).lastPathComponent
+                if !baseName.isEmpty, let swiftRange = Range(m.range, in: mutable) {
+                    mutable.replaceSubrange(swiftRange, with: baseName)
+                }
+            }
+            out = mutable
+        }
+
+        out = out
+            .replacingOccurrences(of: " — ", with: ", ")
+            .replacingOccurrences(of: " – ", with: ", ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        guard out.count > maxChars else { return out }
+        let prefix = String(out.prefix(maxChars))
+        if let lastSpace = prefix.lastIndex(of: " "),
+           out.distance(from: out.startIndex, to: lastSpace) >= max(24, maxChars - 24) {
+            return String(prefix[..<lastSpace]).trimmingCharacters(in: CharacterSet(charactersIn: ",;: ")) + "..."
+        }
+        return prefix.trimmingCharacters(in: CharacterSet(charactersIn: ",;: ")) + "..."
+    }
+
+    static func extractScannableOutcome(from raw: String) -> (summary: String?, actionNeeded: String?) {
+        let rawLines = raw.components(separatedBy: "\n")
+        var contentLines: [String] = []
+        var activeFenceLen = 0
+
+        for rawLine in rawLines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let ticks = trimmed.prefix(while: { $0 == "`" }).count
+            if activeFenceLen > 0 {
+                if ticks >= activeFenceLen && trimmed.dropFirst(ticks).trimmingCharacters(in: .whitespaces).isEmpty {
+                    activeFenceLen = 0
+                }
+                continue
+            }
+            if ticks >= 3 {
+                activeFenceLen = ticks
+                continue
+            }
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("<!--") && trimmed.hasSuffix("-->") { continue }
+            if trimmed == "---" || trimmed == "***" { continue }
+            if trimmed.hasPrefix("|") && trimmed.replacingOccurrences(of: "|", with: "")
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: ":", with: "")
+                .trimmingCharacters(in: .whitespaces).isEmpty {
+                continue
+            }
+            contentLines.append(trimmed)
+        }
+
+        guard !contentLines.isEmpty else { return (nil, nil) }
+
+        var explicitSummary: String? = nil
+        var actionNeeded: String? = nil
+
+        for (idx, line) in contentLines.enumerated() {
+            if explicitSummary == nil {
+                if let matchedTLDR = parsePrefixedOutcomeLine(line, prefixes: tldrLinePrefixes, filterEmptyAction: false) {
+                    let cleaned = cleanInlineMarkdownForPreview(matchedTLDR, maxChars: 170)
+                    if !cleaned.isEmpty {
+                        explicitSummary = cleaned
+                    }
+                } else {
+                    let bare = line
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "#>*_ \t:"))
+                        .lowercased()
+                    if (bare == "tl;dr" || bare == "tldr" || bare == "итог" || bare == "bottom line"),
+                       idx + 1 < contentLines.count {
+                        let nextCleaned = cleanInlineMarkdownForPreview(contentLines[idx + 1], maxChars: 170)
+                        if !nextCleaned.isEmpty {
+                            explicitSummary = nextCleaned
+                        }
+                    }
+                }
+            }
+            if actionNeeded == nil,
+               let matchedAction = parsePrefixedOutcomeLine(line, prefixes: actionLinePrefixes, filterEmptyAction: true) {
+                let cleanedAction = cleanInlineMarkdownForPreview(matchedAction, maxChars: 145)
+                if !cleanedAction.isEmpty {
+                    actionNeeded = cleanedAction
+                }
+            }
+        }
+
+        if let explicitSummary {
+            return (explicitSummary, actionNeeded)
+        }
+
+        // Smart fallback for historical / non-TL;DR responses: pick the first substantive sentence or bullet
+        for (idx, line) in contentLines.enumerated() {
+            if parsePrefixedOutcomeLine(line, prefixes: actionLinePrefixes, filterEmptyAction: false) != nil,
+               contentLines.count > 1 {
+                continue
+            }
+            let cleaned = cleanInlineMarkdownForPreview(line, maxChars: 170)
+            if cleaned.isEmpty { continue }
+
+            let isHeaderOnlyLabel = (line.hasPrefix("#") || cleaned.hasSuffix(":") || cleaned.count <= 28)
+                && cleaned.count <= 36
+                && idx + 1 < contentLines.count
+                && !cleaned.contains(".")
+            if isHeaderOnlyLabel {
+                continue
+            }
+            return (cleaned, actionNeeded)
+        }
+
+        let firstCleaned = cleanInlineMarkdownForPreview(contentLines[0], maxChars: 170)
+        return (firstCleaned.isEmpty ? nil : firstCleaned, actionNeeded)
+    }
+
+    func resolvedOutcomeSummary(
+        conversationId: String,
+        appDataDir: String,
+        lastModifiedAt: Date,
+        stepCount: Int
+    ) -> (summary: String?, actionNeeded: String?) {
+        guard !conversationId.isEmpty, stepCount > 0 else { return (nil, nil) }
+        let modSec = Int64(lastModifiedAt.timeIntervalSince1970.rounded())
+        if let hit = outcomeSummaryCache[conversationId],
+           hit.modTimeSec == modSec && hit.stepCount == stepCount {
+            return (hit.summary, hit.actionNeeded)
+        }
+
+        func storeAndReturn(_ summary: String?, _ actionNeeded: String?) -> (summary: String?, actionNeeded: String?) {
+            if outcomeSummaryCache.count > 1600 {
+                outcomeSummaryCache.removeAll(keepingCapacity: true)
+            }
+            outcomeSummaryCache[conversationId] = CachedOutcomeSummary(
+                modTimeSec: modSec,
+                stepCount: stepCount,
+                summary: summary,
+                actionNeeded: actionNeeded
+            )
+            return (summary, actionNeeded)
+        }
+
+        let searchDirs = appDataDir.isEmpty ? candidateDataDirs : [appDataDir]
+        var transcriptPath: String?
+        for dir in searchDirs {
+            let candidate = "\(dir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
+            if FileManager.default.fileExists(atPath: candidate) {
+                transcriptPath = candidate
+                break
+            }
+        }
+        guard let path = transcriptPath, let fh = FileHandle(forReadingAtPath: path) else {
+            return storeAndReturn(nil, nil)
+        }
+        defer { try? fh.close() }
+
+        let fileSize = (try? fh.seekToEnd()) ?? 0
+        let tailWindow: UInt64 = 32_768
+        let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
+        try? fh.seek(toOffset: startOffset)
+
+        guard let rawTailData = try? fh.readToEnd(), !rawTailData.isEmpty else {
+            return storeAndReturn(nil, nil)
+        }
+
+        let alignedData: Data
+        if startOffset > 0, let firstNewline = rawTailData.firstIndex(of: 0x0A) {
+            let nextIdx = rawTailData.index(after: firstNewline)
+            alignedData = rawTailData[nextIdx...]
+        } else {
+            alignedData = rawTailData
+        }
+
+        let tailString = String(decoding: alignedData, as: UTF8.self)
+        let lines = tailString.components(separatedBy: "\n")
+
+        for line in lines.reversed() where !line.isEmpty {
+            guard line.contains("\"PLANNER_RESPONSE\"")
+                || line.contains("\"USER_INPUT\"")
+                || line.contains("\"ERROR_MESSAGE\"") else {
+                continue
+            }
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let stepType = obj["type"] as? String else {
+                continue
+            }
+
+            if stepType == "ERROR_MESSAGE" {
+                return storeAndReturn(nil, nil)
+            }
+            if stepType == "USER_INPUT" {
+                let raw = obj["content"] as? String ?? ""
+                let cleaned = cleanUserInputContent(raw)
+                if !cleaned.isEmpty {
+                    return storeAndReturn(nil, nil)
+                }
+                continue
+            }
+            if stepType == "PLANNER_RESPONSE" {
+                var rawContent = (obj["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawContent.isEmpty {
+                    let truncatedFields = obj["truncated_fields"] as? [String] ?? []
+                    if truncatedFields.contains("content"),
+                       let si = obj["step_index"] as? Int {
+                        let fullPath = path.replacingOccurrences(of: "/transcript.jsonl", with: "/transcript_full.jsonl")
+                        if let fullText = loadFullStepContents(from: fullPath, stepIndices: [si])[si]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !fullText.isEmpty {
+                            rawContent = fullText
+                        }
+                    }
+                    let outcome = Self.extractScannableOutcome(from: rawContent)
+                    return storeAndReturn(outcome.summary, outcome.actionNeeded)
+                }
+            }
+        }
+
+        return storeAndReturn(nil, nil)
+    }
+
+    private func enrichWithOutcomeSummary(
+        _ chat: ChatActivity,
+        updateCurrentActionWhenCompleted: Bool = false
+    ) -> ChatActivity {
+        guard chat.stepCount > 0 else { return chat }
+        var copy = chat
+        let outcome = resolvedOutcomeSummary(
+            conversationId: chat.id,
+            appDataDir: chat.appDataDir,
+            lastModifiedAt: chat.lastModifiedAt,
+            stepCount: chat.stepCount
+        )
+        copy.summaryText = outcome.summary
+        copy.actionNeededText = outcome.actionNeeded
+        if updateCurrentActionWhenCompleted, let s = outcome.summary, !s.isEmpty {
+            copy.currentAction = s
+        }
+        return copy
+    }
+
     /// Attaches a local file (uploaded from iPhone) directly into an Antigravity conversation via CDP `DOM.setFileInputFiles`.
     func attachFileToConversation(
         conversationId: String,
@@ -2530,7 +2941,7 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         if let bestIdle {
-            return (bestIdle, true)
+            return (enrichWithOutcomeSummary(bestIdle), true)
         }
         return nil
     }
@@ -2698,7 +3109,9 @@ final class AntigravityMonitor: ObservableObject {
             (orderIndex[lhs.chat.id] ?? Int.max) < (orderIndex[rhs.chat.id] ?? Int.max)
         }
 
-        let ordered = unlisted + listed
+        let ordered = (unlisted + listed).map { entry -> (chat: ChatActivity, isIdle: Bool) in
+            entry.isIdle ? (enrichWithOutcomeSummary(entry.chat), true) : entry
+        }
         if !hadReadFailure {
             cachedPinnedChats = ordered
         }
@@ -2860,6 +3273,8 @@ final class AntigravityMonitor: ObservableObject {
                 return lhs.chat.lastModifiedAt > rhs.chat.lastModifiedAt
             }
             return lhs.chat.id < rhs.chat.id
+        }.map { entry -> (chat: ChatActivity, isIdle: Bool) in
+            entry.isIdle ? (enrichWithOutcomeSummary(entry.chat), true) : entry
         }
         if !hadReadFailure {
             cachedLabeledChats = ordered
@@ -3064,7 +3479,7 @@ final class AntigravityMonitor: ObservableObject {
                 let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
                 return lDate > rDate
             }.prefix(limit)
-        )
+        ).map { enrichWithOutcomeSummary($0) }
         if !hadReadFailure && (!sorted.isEmpty || cachedRecentIdleChats.isEmpty) {
             if sorted.count >= cachedRecentIdleChats.count || limit >= 20 {
                 cachedRecentIdleChats = sorted
@@ -3196,7 +3611,7 @@ final class AntigravityMonitor: ObservableObject {
                 let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
                 return lDate > rDate
             }.prefix(maxLimit)
-        )
+        ).map { enrichWithOutcomeSummary($0) }
     }
 
     /// Returns total count of top-level idle chats in SQLite (excluding ones currently in `items`).
@@ -3322,7 +3737,9 @@ final class AntigravityMonitor: ObservableObject {
                     : (!preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preview : "Chat")
 
                 if !trimmedQuery.isEmpty {
-                    let hay = "\(resolvedTitle) \(projectName) \(preview)".lowercased()
+                    let cachedSummary = outcomeSummaryCache[id]?.summary ?? ""
+                    let cachedAction = outcomeSummaryCache[id]?.actionNeeded ?? ""
+                    let hay = "\(resolvedTitle) \(projectName) \(preview) \(cachedSummary) \(cachedAction)".lowercased()
                     if !hay.contains(trimmedQuery) { continue }
                 }
 
@@ -3373,7 +3790,9 @@ final class AntigravityMonitor: ObservableObject {
         let total = sorted.count
         let safeOffset = max(0, offset)
         let safeLimit = max(1, min(limit, 200))
-        let page = safeOffset < total ? Array(sorted[safeOffset..<min(total, safeOffset + safeLimit)]) : []
+        let page = safeOffset < total
+            ? Array(sorted[safeOffset..<min(total, safeOffset + safeLimit)]).map { enrichWithOutcomeSummary($0) }
+            : []
         let hasMore = (safeOffset + page.count) < total
         return (page, total, hasMore)
     }
@@ -3492,7 +3911,9 @@ final class AntigravityMonitor: ObservableObject {
                     : (!preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preview : "Chat")
 
                 if !trimmedQuery.isEmpty {
-                    let hay = "\(resolvedTitle) \(projectName) \(preview)".lowercased()
+                    let cachedSummary = outcomeSummaryCache[id]?.summary ?? ""
+                    let cachedAction = outcomeSummaryCache[id]?.actionNeeded ?? ""
+                    let hay = "\(resolvedTitle) \(projectName) \(preview) \(cachedSummary) \(cachedAction)".lowercased()
                     if !hay.contains(trimmedQuery) { continue }
                 }
 
@@ -3529,7 +3950,9 @@ final class AntigravityMonitor: ObservableObject {
         let total = sorted.count
         let safeOffset = max(0, offset)
         let safeLimit = max(1, min(limit, 200))
-        let page = safeOffset < total ? Array(sorted[safeOffset..<min(total, safeOffset + safeLimit)]) : []
+        let page = safeOffset < total
+            ? Array(sorted[safeOffset..<min(total, safeOffset + safeLimit)]).map { enrichWithOutcomeSummary($0) }
+            : []
         let hasMore = (safeOffset + page.count) < total
         return (page, total, hasMore)
     }
@@ -4007,8 +4430,11 @@ final class AntigravityMonitor: ObservableObject {
                     return nil
                 }
             }()
-            let activeCnt = orderedChats.filter { !$0.isIdle && $0.chat.phase.isActive }.count
-            let latestChatDate = orderedChats
+            let enrichedChats = orderedChats.map { item -> (chat: ChatActivity, isIdle: Bool) in
+                item.isIdle ? (enrichWithOutcomeSummary(item.chat), true) : item
+            }
+            let activeCnt = enrichedChats.filter { !$0.isIdle && $0.chat.phase.isActive }.count
+            let latestChatDate = enrichedChats
                 .map { effectiveRecencyDate(for: $0.chat.id, lastModifiedAt: $0.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps) }
                 .max()
             let latest = latestChatDate ?? entry.fallbackModifiedAt ?? Date.distantPast
@@ -4020,7 +4446,7 @@ final class AntigravityMonitor: ObservableObject {
                 isAutomation: isAuto,
                 activeCount: activeCnt,
                 totalCount: entry.seenIds.count,
-                chats: orderedChats,
+                chats: enrichedChats,
                 lastModifiedAt: latest
             )
         }.filter { group in
@@ -8174,6 +8600,7 @@ final class AntigravityMonitor: ObservableObject {
                 doneChat.actionIcon = "checkmark.circle.fill"
                 doneChat.errorText = nil
                 doneChat.activeSubagents = 0
+                doneChat = enrichWithOutcomeSummary(doneChat, updateCurrentActionWhenCompleted: true)
 
                 if settings.completionHoldSeconds != 0 && !wasReadLocally && !wasReadInDesktop && !isArchivedOrDeleted {
                     completedHold[prevId] = doneChat
@@ -8182,9 +8609,19 @@ final class AntigravityMonitor: ObservableObject {
                 if settings.playCompletionSound {
                     HUDSettings.playSound(named: settings.completionSoundName)
                 }
+                let pushTitle = "✅ \(prevChat.projectName) · \(finalTitle)"
+                let pushBody: String = {
+                    if let tldr = doneChat.summaryText, !tldr.isEmpty {
+                        if let act = doneChat.actionNeededText, !act.isEmpty {
+                            return "\(tldr)\n⚡ \(act)"
+                        }
+                        return tldr
+                    }
+                    return finalTitle
+                }()
                 sendExternalPushNotification(
-                    title: "✅ Done: \(prevChat.projectName)",
-                    body: finalTitle,
+                    title: pushTitle,
+                    body: pushBody,
                     chatId: prevId,
                     isWaiting: false,
                     projectName: prevChat.projectName,
@@ -8461,7 +8898,7 @@ final class AntigravityMonitor: ObservableObject {
 
                 guard holdSec != 0, isExplicitlyUnread || isUnviewedRecent else { continue }
 
-                completedHold[id] = ChatActivity(
+                let hydratedDone = ChatActivity(
                     id: id,
                     title: resolvedTitle,
                     projectName: projectName,
@@ -8476,6 +8913,7 @@ final class AntigravityMonitor: ObservableObject {
                     lastModifiedAt: modDate,
                     appDataDir: dataDir
                 )
+                completedHold[id] = enrichWithOutcomeSummary(hydratedDone, updateCurrentActionWhenCompleted: true)
             }
         }
     }

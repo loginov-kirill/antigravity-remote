@@ -1532,7 +1532,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 projectName: $0.projectName,
                 projectId: $0.projectId,
                 phase: $0.phase,
-                currentAction: $0.currentAction,
+                currentAction: ($0.isCompleted || $0.isIdle) ? ($0.displaySummary ?? $0.currentAction) : $0.currentAction,
                 stepCount: $0.stepCount,
                 activeSubagents: $0.activeSubagents,
                 pendingQuestionText: $0.pendingQuestionText
@@ -1545,7 +1545,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 projectName: $0.projectName,
                 projectId: $0.projectId,
                 phase: $0.phase,
-                currentAction: $0.currentAction,
+                currentAction: $0.displaySummary ?? $0.currentAction,
                 stepCount: $0.stepCount,
                 activeSubagents: $0.activeSubagents,
                 pendingQuestionText: $0.pendingQuestionText
@@ -1811,6 +1811,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             startedAt: chat.startedAt,
             lastModifiedAt: chat.lastModifiedAt,
             pendingQuestionText: nil,
+            summaryText: chat.summaryText ?? chat.displaySummary,
+            actionNeededText: chat.actionNeededText,
             isPinned: chat.isPinned,
             colorTag: chat.colorTag,
             isDone: chat.isDone
@@ -5852,7 +5854,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         } else {
             content.title = "✅ Done · \(chat.projectName)"
             content.subtitle = chat.title
-            content.body = "Agent finished the task"
+            if let summary = chat.displaySummary {
+                if let action = chat.displayActionNeeded {
+                    content.body = "\(summary)\n⚡ \(action)"
+                } else {
+                    content.body = summary
+                }
+            } else {
+                content.body = "Agent finished the task"
+            }
             content.categoryIdentifier = "AGENT_COMPLETED"
         }
         content.sound = .default

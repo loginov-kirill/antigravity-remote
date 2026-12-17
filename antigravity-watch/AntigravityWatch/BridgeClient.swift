@@ -386,6 +386,8 @@ final class BridgeClient: NSObject, ObservableObject {
             startedAt: chat.startedAt,
             lastModifiedAt: chat.lastModifiedAt,
             pendingQuestionText: nil,
+            summaryText: chat.summaryText ?? chat.displaySummary,
+            actionNeededText: chat.actionNeededText,
             isPinned: chat.isPinned,
             colorTag: chat.colorTag,
             isDone: chat.isDone

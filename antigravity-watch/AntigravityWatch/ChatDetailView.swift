@@ -814,16 +814,64 @@ private struct WatchMarkdownView: View {
                         .padding(.top, 2)
 
                 case .paragraph(_, let text):
-                    Text(Self.inlineAttributed(text, baseSize: 11))
-                        .fixedSize(horizontal: false, vertical: true)
-
-                case .bullet(_, let text):
-                    HStack(alignment: .top, spacing: 4) {
-                        Text("•")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.secondary)
+                    if let tldr = ChatOutcomeFormatter.parseTLDRLine(text) {
+                        HStack(alignment: .top, spacing: 5) {
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(Color.green)
+                                .frame(width: 2.5)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("TL;DR")
+                                    .font(.system(size: 9, weight: .heavy))
+                                    .foregroundStyle(.green)
+                                Text(Self.inlineAttributed(tldr, baseSize: 11, weight: .medium))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.green.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else if let act = ChatOutcomeFormatter.parseActionLine(text) {
+                        HStack(alignment: .top, spacing: 5) {
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(Color.orange)
+                                .frame(width: 2.5)
+                            Text(Self.inlineAttributed("**Action:** \(act)", baseSize: 10.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 3)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else {
                         Text(Self.inlineAttributed(text, baseSize: 11))
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                case .bullet(_, let text):
+                    if let act = ChatOutcomeFormatter.parseActionLine(text) {
+                        HStack(alignment: .top, spacing: 5) {
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(Color.orange)
+                                .frame(width: 2.5)
+                            Text(Self.inlineAttributed("**Action:** \(act)", baseSize: 10.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 3)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        HStack(alignment: .top, spacing: 4) {
+                            Text("•")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            Text(Self.inlineAttributed(text, baseSize: 11))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
 
                 case .numbered(_, let number, let text):

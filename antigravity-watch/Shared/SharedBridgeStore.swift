@@ -797,13 +797,17 @@ public enum SharedBridgeAPI {
         let parseChats: ([[String: Any]]?) -> [SharedChatSummary] = { arr in
             (arr ?? []).prefix(8).compactMap { item in
                 guard let id = item["id"] as? String else { return nil }
+                let phase = (item["phase"] as? String) ?? "idle"
+                let rawAction = (item["currentAction"] as? String) ?? ""
+                let rawSummary = ((item["summaryText"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedAction = ((phase == "completed" || phase == "idle") && !rawSummary.isEmpty) ? rawSummary : rawAction
                 return SharedChatSummary(
                     id: id,
                     title: (item["title"] as? String) ?? "Chat",
                     projectName: (item["projectName"] as? String) ?? "Global",
                     projectId: (item["projectId"] as? String) ?? "",
-                    phase: (item["phase"] as? String) ?? "idle",
-                    currentAction: (item["currentAction"] as? String) ?? "",
+                    phase: phase,
+                    currentAction: resolvedAction,
                     stepCount: (item["stepCount"] as? Int) ?? 0,
                     activeSubagents: (item["activeSubagents"] as? Int) ?? 0,
                     pendingQuestionText: item["pendingQuestionText"] as? String
