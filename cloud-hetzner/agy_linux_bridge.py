@@ -3089,6 +3089,16 @@ class AntigravityLinuxBridge:
             "localPortsCount": len(self.dev_tunnels.list_ports(include_system=False)),
             "activeDevTunnelsCount": len(self.dev_tunnels.active_tunnels()),
             "tunnelURL": self.cfg.public_url,
+            "runtimeRole": "cloud",
+            "runtimeMode": "hetzner-linux-bridge",
+            "isCloudRuntime": True,
+            "cloudFallbackURL": self.cfg.public_url,
+            "unavailableMacTools": [
+                "Social Chrome :9222",
+                "Xcode & iPhone USB",
+                "Mac CoreAudio & Apple Silicon ML",
+                "macOS Keychain",
+            ],
             "chats": [self._strip_internal_fields(c) for c in active_chats_raw],
             "recentChats": [self._strip_internal_fields(c) for c in idle_chats_raw[:20]],
             "todayChats": today_idle[:40],
@@ -3284,6 +3294,22 @@ class AntigravityLinuxBridge:
                 "Unauthorized",
             )
 
+        # GET /api/health (and /health) matching WatchBridgeServer
+        if method == "GET" and path in ("/api/health", "/health"):
+            return _json(
+                {
+                    "ok": True,
+                    "service": "agy-linux-bridge",
+                    "port": int(self.cfg.port),
+                    "pid": os.getpid(),
+                    "hostName": self.cfg.host_name,
+                    "runtimeRole": "cloud",
+                    "isCloudRuntime": True,
+                    "sseClients": len(self._sse_clients),
+                    "timestampMs": int(time.time() * 1000),
+                }
+            )
+
         # GET /api/ping
         if method == "GET" and path == "/api/ping":
             return _json(
@@ -3292,6 +3318,9 @@ class AntigravityLinuxBridge:
                     "hostName": self.cfg.host_name,
                     "tunnelURL": self.cfg.public_url,
                     "mode": "hetzner-linux-bridge",
+                    "runtimeRole": "cloud",
+                    "isCloudRuntime": True,
+                    "cloudFallbackURL": self.cfg.public_url,
                     "timestamp": utc_now_iso(),
                 }
             )

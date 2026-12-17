@@ -302,9 +302,9 @@ private struct AntigravityDashboardWidgetView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(entry.snapshot.isConnected ? WidgetTheme.green : WidgetTheme.textMuted)
+                    .fill(entry.snapshot.isConnected ? (entry.snapshot.isCloudFallback ? WidgetTheme.accent : WidgetTheme.green) : WidgetTheme.textMuted)
                     .frame(width: 6, height: 6)
-                Text("Antigravity")
+                Text(entry.snapshot.isCloudFallback ? "Cloud" : "Antigravity")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(WidgetTheme.textPrimary)
                     .lineLimit(1)
@@ -547,10 +547,10 @@ private struct AntigravityDashboardWidgetView: View {
     private var dashboardHeaderBar: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(entry.snapshot.isConnected ? WidgetTheme.green : WidgetTheme.textMuted)
+                .fill(entry.snapshot.isConnected ? (entry.snapshot.isCloudFallback ? WidgetTheme.accent : WidgetTheme.green) : WidgetTheme.textMuted)
                 .frame(width: 6.5, height: 6.5)
 
-            Text(entry.snapshot.hostName)
+            Text(entry.snapshot.isCloudFallback ? "Cloud · \(entry.snapshot.hostName)" : entry.snapshot.hostName)
                 .font(.system(size: 12.5, weight: .bold))
                 .foregroundStyle(WidgetTheme.textPrimary)
                 .lineLimit(1)

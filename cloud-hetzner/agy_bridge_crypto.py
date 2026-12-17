@@ -271,19 +271,22 @@ def encrypt_rendezvous_beacon_envelope(
     host: str,
     auth_token: str,
     ts: Optional[float] = None,
+    role: Optional[str] = "cloud",
 ) -> str:
     """
     Create the JSON beacon envelope consumed by `SharedRendezvousResolver` on iOS/watchOS:
     `{"v": 1, "enc": "v1:<base64(nonce12 || ciphertext || tag16)>", "updatedAt": <epoch_sec>}`
     """
     now = float(ts if ts is not None else time.time())
-    beacon_payload = {
+    beacon_payload: Dict[str, Any] = {
         "v": 1,
         "url": url.strip(),
         "lan": lan.strip(),
         "host": host.strip(),
         "ts": now,
     }
+    if role:
+        beacon_payload["role"] = role.strip()
     plain = json.dumps(beacon_payload, separators=(",", ":")).encode("utf-8")
     key = derive_rendezvous_symmetric_key(auth_token)
     combined = aes256_gcm_seal(key, plain)

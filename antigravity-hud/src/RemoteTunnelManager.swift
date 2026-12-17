@@ -46,6 +46,8 @@ final class RemoteTunnelManager: ObservableObject {
     nonisolated private static let cfTokenKey = "remoteCloudflareTunnelToken"
     nonisolated private static let rendezvousGistKey = "remoteRendezvousGistId"
     nonisolated private static let defaultRendezvousGistId = ""
+    nonisolated private static let cloudFallbackURLKey = "remoteCloudFallbackURL"
+    nonisolated private static let defaultCloudFallbackURL = ""
     nonisolated private static let lastQuickTunnelURLKey = "remoteLastQuickTunnelURL"
     nonisolated private static let lastQuickTunnelPIDKey = "remoteLastQuickTunnelPID"
 
@@ -75,7 +77,18 @@ final class RemoteTunnelManager: ObservableObject {
         didSet {
             let trimmed = rendezvousGistId.trimmingCharacters(in: .whitespacesAndNewlines)
             UserDefaults.standard.set(trimmed, forKey: Self.rendezvousGistKey)
-            Self.saveIdentityBackup(authToken: authToken, gistId: trimmed)
+            Self.saveIdentityBackup(authToken: authToken, gistId: trimmed, cloudFallbackURL: cloudFallbackURL)
+        }
+    }
+    @Published var cloudFallbackURL: String {
+        didSet {
+            let trimmed = cloudFallbackURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.set(trimmed, forKey: Self.cloudFallbackURLKey)
+            Self.saveIdentityBackup(authToken: authToken, gistId: rendezvousGistId, cloudFallbackURL: trimmed)
+            if let url = state.publicURL {
+                publishRendezvousBeacon(publicURL: url, force: true)
+            }
+            WatchBridgeServer.shared.broadcastStatusUpdate()
         }
     }
     @Published private(set) var authToken: String
@@ -125,7 +138,16 @@ final class RemoteTunnelManager: ObservableObject {
             : ((backup.gistId?.isEmpty == false) ? backup.gistId! : Self.defaultRendezvousGistId)
         self.rendezvousGistId = resolvedGist
         UserDefaults.standard.set(resolvedGist, forKey: Self.rendezvousGistKey)
-        Self.saveIdentityBackup(authToken: resolvedToken, gistId: resolvedGist)
+
+        let udCloud = (UserDefaults.standard.string(forKey: Self.cloudFallbackURLKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCloud = !udCloud.isEmpty
+            ? udCloud
+            : ((backup.cloudFallbackURL?.isEmpty == false) ? backup.cloudFallbackURL! : Self.defaultCloudFallbackURL)
+        self.cloudFallbackURL = resolvedCloud
+        UserDefaults.standard.set(resolvedCloud, forKey: Self.cloudFallbackURLKey)
+
+        Self.saveIdentityBackup(authToken: resolvedToken, gistId: resolvedGist, cloudFallbackURL: resolvedCloud)
 
         self.permanentTunnelURL = UserDefaults.standard.string(forKey: Self.permanentURLKey) ?? ""
         self.cloudflareTunnelToken = UserDefaults.standard.string(forKey: Self.cfTokenKey) ?? ""
@@ -147,7 +169,7 @@ final class RemoteTunnelManager: ObservableObject {
         let fresh = Self.generateSecureToken()
         UserDefaults.standard.set(fresh, forKey: Self.tokenKey)
         self.authToken = fresh
-        Self.saveIdentityBackup(authToken: fresh, gistId: rendezvousGistId)
+        Self.saveIdentityBackup(authToken: fresh, gistId: rendezvousGistId, cloudFallbackURL: cloudFallbackURL)
         if let url = state.publicURL {
             publishRendezvousBeacon(publicURL: url, force: true)
         }
@@ -170,6 +192,22 @@ final class RemoteTunnelManager: ObservableObject {
 
     // MARK: - Pairing Payloads
 
+    func normalizedCloudFallbackURL() -> String? {
+        var raw = cloudFallbackURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while raw.hasSuffix("/") { raw.removeLast() }
+        guard !raw.isEmpty else { return nil }
+        if !raw.hasPrefix("http://") && !raw.hasPrefix("https://") {
+            let lower = raw.lowercased()
+            let looksLocal = lower.hasPrefix("127.")
+                || lower.hasPrefix("localhost")
+                || lower.hasPrefix("192.168.")
+                || lower.hasPrefix("10.")
+                || lower.contains(".local")
+            raw = looksLocal ? "http://\(raw)" : "https://\(raw)"
+        }
+        return raw
+    }
+
     /// Deep-link URI encoded into the QR code for AntigravityRemote iOS app & iPhone Camera.
     var pairingURI: String {
         var comps = URLComponents()
@@ -186,6 +224,9 @@ final class RemoteTunnelManager: ObservableObject {
         let gist = rendezvousGistId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !gist.isEmpty {
             items.append(URLQueryItem(name: "gist", value: gist))
+        }
+        if let cloudURL = normalizedCloudFallbackURL() {
+            items.append(URLQueryItem(name: "cloud", value: cloudURL))
         }
         items.append(URLQueryItem(name: "name", value: Host.current().localizedName ?? "Mac"))
         comps.queryItems = items
@@ -685,6 +726,8 @@ final class RemoteTunnelManager: ObservableObject {
         let lan: String
         let host: String
         let ts: Double
+        let cloud: String?
+        let role: String?
     }
 
     nonisolated private static var identityBackupURL: URL {
@@ -692,21 +735,22 @@ final class RemoteTunnelManager: ObservableObject {
             .appendingPathComponent("Library/Application Support/AntigravityHUD/bridge_identity.json")
     }
 
-    nonisolated private static func loadIdentityBackup() -> (authToken: String?, gistId: String?) {
+    nonisolated private static func loadIdentityBackup() -> (authToken: String?, gistId: String?, cloudFallbackURL: String?) {
         guard let data = try? Data(contentsOf: identityBackupURL),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
-        return (obj["authToken"], obj["gistId"])
+        return (obj["authToken"], obj["gistId"], obj["cloudFallbackURL"])
     }
 
-    nonisolated private static func saveIdentityBackup(authToken: String, gistId: String) {
+    nonisolated private static func saveIdentityBackup(authToken: String, gistId: String, cloudFallbackURL: String = "") {
         let url = identityBackupURL
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let payload: [String: String] = [
             "authToken": authToken,
-            "gistId": gistId
+            "gistId": gistId,
+            "cloudFallbackURL": cloudFallbackURL
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) else { return }
         try? data.write(to: url, options: .atomic)
@@ -734,10 +778,19 @@ final class RemoteTunnelManager: ObservableObject {
         url: String,
         lan: String,
         host: String,
+        cloud: String?,
         authToken: String
     ) -> String? {
         let now = Date().timeIntervalSince1970
-        let beacon = RendezvousBeaconPayload(v: 1, url: url, lan: lan, host: host, ts: now)
+        let beacon = RendezvousBeaconPayload(
+            v: 1,
+            url: url,
+            lan: lan,
+            host: host,
+            ts: now,
+            cloud: cloud,
+            role: "mac"
+        )
         guard let plainData = try? JSONEncoder().encode(beacon) else { return nil }
         let key = deriveRendezvousSymmetricKey(authToken: authToken)
         guard let sealed = try? AES.GCM.seal(plainData, using: key),
@@ -762,7 +815,8 @@ final class RemoteTunnelManager: ObservableObject {
         let lanIP = WatchBridgeServer.localIPAddress() ?? "127.0.0.1"
         let lanEndpoint = "\(lanIP):\(WatchBridgeServer.shared.port)"
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        let sig = "\(cleanURL)|\(lanEndpoint)|\(token)"
+        let cloudURL = normalizedCloudFallbackURL()
+        let sig = "\(cleanURL)|\(lanEndpoint)|\(cloudURL ?? "")|\(token)"
 
         if !force,
            sig == lastPublishedBeaconSignature,
@@ -778,6 +832,7 @@ final class RemoteTunnelManager: ObservableObject {
             url: cleanURL,
             lan: lanEndpoint,
             host: hostName,
+            cloud: cloudURL,
             authToken: token
         ) else { return }
 
