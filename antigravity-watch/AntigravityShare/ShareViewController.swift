@@ -84,6 +84,8 @@ private final class ShareComposerViewModel: ObservableObject {
     @Published var isLoadingItems = true
     @Published var isConnected = false
     @Published var isConfigured = false
+    @Published var isCloudFallback = false
+    @Published var unavailableMacToolsSummary: String? = nil
     @Published var hostName = "Mac"
     @Published var destinationMode: DestinationMode = .newChat
 
@@ -176,6 +178,8 @@ private final class ShareComposerViewModel: ObservableObject {
             self.hostName = snap.hostName
         }
         self.isConnected = snap.isConnected
+        self.isCloudFallback = snap.isCloudFallback
+        self.unavailableMacToolsSummary = snap.unavailableMacToolsSummary
 
         var projList: [SharedProjectSummary] = [
             SharedProjectSummary(id: "outside-of-project", name: "Global", projectId: "outside-of-project", activeCount: 0, totalCount: 0)
@@ -564,6 +568,28 @@ private struct ShareComposerView: View {
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
+                                if viewModel.isCloudFallback {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: "icloud.bolt.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(accent)
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Cloud Fallback Active (Mac Offline)")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(.white)
+                                            Text("Paused until Mac wakes: \(viewModel.unavailableMacToolsSummary ?? MacOnlyToolsCatalog.compactSummary)")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.white.opacity(0.66))
+                                                .lineLimit(2)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(10)
+                                    .background(accent.opacity(0.11))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.36), lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
                                 sharedItemsSection
                                 destinationSection
                                 promptSection
@@ -604,9 +630,9 @@ private struct ShareComposerView: View {
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill(viewModel.isConnected ? green : Color.orange)
+                    .fill(viewModel.isConnected ? (viewModel.isCloudFallback ? accent : green) : Color.orange)
                     .frame(width: 7, height: 7)
-                Text("Send to \(viewModel.hostName)")
+                Text(viewModel.isCloudFallback ? "Send to Cloud · \(viewModel.hostName)" : "Send to \(viewModel.hostName)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)

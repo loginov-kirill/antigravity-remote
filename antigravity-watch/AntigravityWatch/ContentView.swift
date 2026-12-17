@@ -16,6 +16,19 @@ struct ContentView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             List {
+                if client.isConnected && client.isUsingCloudFallback {
+                    HStack(spacing: 5) {
+                        Image(systemName: "icloud.bolt.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.cyan)
+                        Text("Cloud Fallback (Mac Asleep)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                            .lineLimit(1)
+                    }
+                    .listRowInsets(tightRowInsets)
+                }
+
                 // Active / waiting / completed chats
                 if !client.activeChats.isEmpty {
                     Section {

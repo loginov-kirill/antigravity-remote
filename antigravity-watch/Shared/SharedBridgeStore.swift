@@ -4,12 +4,129 @@ import Security
 
 // MARK: - Shared Models (App + Home Screen Widgets + Share Extension)
 
+public enum CloudFallbackMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto
+    case preferCloud
+    case macOnly
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .auto:
+            return "Auto (Mac Primary, Cloud When Asleep)"
+        case .preferCloud:
+            return "Cloud Only (Force 24/7 Cloud)"
+        case .macOnly:
+            return "Mac Only (No Cloud Fallback)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .auto: return "Auto"
+        case .preferCloud: return "Cloud"
+        case .macOnly: return "Mac Only"
+        }
+    }
+}
+
+public struct MacOnlyToolCapability: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let detail: String
+    public let icon: String
+
+    public init(id: String, title: String, detail: String, icon: String) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.icon = icon
+    }
+}
+
+public enum MacOnlyToolsCatalog {
+    public static let compactSummary = "Social Chrome :9222, Xcode/iPhone USB, Mac CoreAudio & Keychain"
+
+    public static let cloudReadySummary = "Coding & Git, Web Search, Gmail/Calendar/Drive, YouGile, Telegram, Lifelog, Cognee RAG, Sentry/VocaAI/Stores"
+
+    public static let defaultCapabilities: [MacOnlyToolCapability] = [
+        MacOnlyToolCapability(
+            id: "social_chrome_9222",
+            title: "Social & Marketplace Chrome (:9222)",
+            detail: "X, LinkedIn, Instagram, Threads, Facebook, Zalo & WhatsApp browser actions (residential IP anti-ban lock)",
+            icon: "safari.fill"
+        ),
+        MacOnlyToolCapability(
+            id: "xcode_iphone_usb",
+            title: "Xcode & iPhone Hardware Deploy",
+            detail: "xcodebuild, physical iOS/watchOS device installs, Simulator & USB WebDriverAgent (iphone MCP)",
+            icon: "hammer.fill"
+        ),
+        MacOnlyToolCapability(
+            id: "mac_coreaudio_mlx",
+            title: "Mac CoreAudio & Apple Silicon ML",
+            detail: "Mac room mic tap, local Metal mlx-audio Whisper/Kokoro & Desktop HUD / Electron CDP",
+            icon: "waveform.and.mic"
+        ),
+        MacOnlyToolCapability(
+            id: "macos_keychain_local",
+            title: "macOS Keychain & Local Mac Ports",
+            detail: "Keychain-bound desktop cookies, local Apple Health exports & Mac localhost dev previews",
+            icon: "key.horizontal.fill"
+        )
+    ]
+
+    public static var defaultDisplayLines: [String] {
+        defaultCapabilities.map { "\($0.title): \($0.detail)" }
+    }
+}
+
 public struct RendezvousEndpointBeacon: Codable, Equatable, Sendable {
     public let v: Int
     public let url: String
     public let lan: String
     public let host: String
     public let ts: Double
+    public let cloud: String?
+    public let role: String?
+
+    enum CodingKeys: String, CodingKey {
+        case v, url, lan, host, ts, cloud, role
+    }
+
+    public init(
+        v: Int = 1,
+        url: String,
+        lan: String,
+        host: String,
+        ts: Double,
+        cloud: String? = nil,
+        role: String? = nil
+    ) {
+        self.v = v
+        self.url = url
+        self.lan = lan
+        self.host = host
+        self.ts = ts
+        self.cloud = cloud
+        self.role = role
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.v = try c.decodeIfPresent(Int.self, forKey: .v) ?? 1
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.lan = try c.decodeIfPresent(String.self, forKey: .lan) ?? ""
+        self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? "Mac"
+        self.ts = try c.decodeIfPresent(Double.self, forKey: .ts) ?? 0
+        self.cloud = try c.decodeIfPresent(String.self, forKey: .cloud)
+        self.role = try c.decodeIfPresent(String.self, forKey: .role)
+    }
+
+    public var isCloudBeacon: Bool {
+        role?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cloud"
+    }
 }
 
 public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
@@ -19,9 +136,13 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     public var hostName: String
     public var preferInternet: Bool
     public var rendezvousGistId: String
+    public var cloudFallbackURL: String
+    public var cloudAuthToken: String
+    public var cloudFallbackMode: CloudFallbackMode
 
     enum CodingKeys: String, CodingKey {
         case hostAddress, remoteURL, authToken, hostName, preferInternet, rendezvousGistId
+        case cloudFallbackURL, cloudAuthToken, cloudFallbackMode
     }
 
     public init(
@@ -30,7 +151,10 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         authToken: String = SharedBridgeStore.defaultBootstrapAuthToken,
         hostName: String = "Mac",
         preferInternet: Bool = false,
-        rendezvousGistId: String = SharedBridgeStore.defaultRendezvousGistId
+        rendezvousGistId: String = SharedBridgeStore.defaultRendezvousGistId,
+        cloudFallbackURL: String = SharedBridgeStore.defaultCloudFallbackURL,
+        cloudAuthToken: String = "",
+        cloudFallbackMode: CloudFallbackMode = .auto
     ) {
         self.hostAddress = hostAddress
         self.remoteURL = remoteURL
@@ -38,6 +162,9 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         self.hostName = hostName
         self.preferInternet = preferInternet
         self.rendezvousGistId = rendezvousGistId
+        self.cloudFallbackURL = cloudFallbackURL
+        self.cloudAuthToken = cloudAuthToken
+        self.cloudFallbackMode = cloudFallbackMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,9 +177,13 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         self.preferInternet = try c.decodeIfPresent(Bool.self, forKey: .preferInternet) ?? false
         let rawGist = (try c.decodeIfPresent(String.self, forKey: .rendezvousGistId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         self.rendezvousGistId = rawGist.isEmpty ? SharedBridgeStore.defaultRendezvousGistId : rawGist
+        let rawCloud = (try c.decodeIfPresent(String.self, forKey: .cloudFallbackURL) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.cloudFallbackURL = rawCloud.isEmpty ? SharedBridgeStore.defaultCloudFallbackURL : rawCloud
+        self.cloudAuthToken = (try c.decodeIfPresent(String.self, forKey: .cloudAuthToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.cloudFallbackMode = try c.decodeIfPresent(CloudFallbackMode.self, forKey: .cloudFallbackMode) ?? .auto
     }
 
-    public static func normalizedBaseURL(from raw: String) -> String {
+    public static func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
@@ -61,11 +192,30 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return trimmed
         }
+        if defaultHTTPS {
+            let lower = trimmed.lowercased()
+            let looksLocal = lower.hasPrefix("127.")
+                || lower.hasPrefix("localhost")
+                || lower.hasPrefix("192.168.")
+                || lower.hasPrefix("10.")
+                || lower.contains(".local")
+            return looksLocal ? "http://\(trimmed)" : "https://\(trimmed)"
+        }
         return "http://\(trimmed)"
     }
 
     public var lanBaseURL: String { Self.normalizedBaseURL(from: hostAddress) }
     public var remoteBaseURL: String { Self.normalizedBaseURL(from: remoteURL) }
+    public var cloudBaseURL: String { Self.normalizedBaseURL(from: cloudFallbackURL, defaultHTTPS: true) }
+
+    public var effectiveCloudAuthToken: String {
+        let overrideToken = cloudAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return overrideToken.isEmpty ? authToken.trimmingCharacters(in: .whitespacesAndNewlines) : overrideToken
+    }
+
+    public var isCloudFallbackAllowed: Bool {
+        cloudFallbackMode != .macOnly && !cloudBaseURL.isEmpty
+    }
 
     public var candidateBaseURLs: [(base: String, isLAN: Bool)] {
         let lan = lanBaseURL
@@ -82,7 +232,7 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     }
 
     public var isConfigured: Bool {
-        !lanBaseURL.isEmpty || !remoteBaseURL.isEmpty
+        !lanBaseURL.isEmpty || !remoteBaseURL.isEmpty || (isCloudFallbackAllowed && !cloudBaseURL.isEmpty)
     }
 }
 
@@ -202,6 +352,8 @@ public struct SharedModelQuota: Codable, Identifiable, Equatable, Hashable, Send
 public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
     public var hostName: String
     public var isConnected: Bool
+    public var isCloudFallback: Bool
+    public var unavailableMacToolsSummary: String?
     public var activeCount: Int
     public var waitingCount: Int
     public var localPortsCount: Int
@@ -214,7 +366,8 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
     public var updatedAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case hostName, isConnected, activeCount, waitingCount
+        case hostName, isConnected, isCloudFallback, unavailableMacToolsSummary
+        case activeCount, waitingCount
         case localPortsCount, activeDevTunnelsCount
         case activeChats, recentChats, projects, modelQuotas
         case accountTier, updatedAt
@@ -223,6 +376,8 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
     public init(
         hostName: String = "Mac",
         isConnected: Bool = false,
+        isCloudFallback: Bool = false,
+        unavailableMacToolsSummary: String? = nil,
         activeCount: Int = 0,
         waitingCount: Int = 0,
         localPortsCount: Int = 0,
@@ -236,6 +391,8 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
     ) {
         self.hostName = hostName
         self.isConnected = isConnected
+        self.isCloudFallback = isCloudFallback
+        self.unavailableMacToolsSummary = unavailableMacToolsSummary
         self.activeCount = activeCount
         self.waitingCount = waitingCount
         self.localPortsCount = localPortsCount
@@ -252,6 +409,8 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "Mac"
         self.isConnected = try c.decodeIfPresent(Bool.self, forKey: .isConnected) ?? false
+        self.isCloudFallback = try c.decodeIfPresent(Bool.self, forKey: .isCloudFallback) ?? false
+        self.unavailableMacToolsSummary = try c.decodeIfPresent(String.self, forKey: .unavailableMacToolsSummary)
         self.activeCount = try c.decodeIfPresent(Int.self, forKey: .activeCount) ?? 0
         self.waitingCount = try c.decodeIfPresent(Int.self, forKey: .waitingCount) ?? 0
         self.localPortsCount = try c.decodeIfPresent(Int.self, forKey: .localPortsCount) ?? 0
@@ -313,6 +472,7 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
 public enum SharedBridgeStore {
     public static let defaultBootstrapAuthToken = ""
     public static let defaultRendezvousGistId = ""
+    public static let defaultCloudFallbackURL = ""
 
     private static let serviceName = "com.solotounicorn.AntigravityRemote.bridge"
     private static let sharedGroupSuffix = "com.solotounicorn.AntigravityRemote.shared"
@@ -451,6 +611,9 @@ public enum SharedBridgeStore {
         }
         if decoded.rendezvousGistId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             decoded.rendezvousGistId = defaultRendezvousGistId
+        }
+        if decoded.cloudFallbackURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            decoded.cloudFallbackURL = defaultCloudFallbackURL
         }
         return decoded
     }
@@ -702,18 +865,73 @@ public enum SharedBridgeAPI {
         contentType: String? = nil,
         body: Data? = nil,
         timeout: TimeInterval? = nil
-    ) async -> (data: Data, statusCode: Int, usedBase: String)? {
+    ) async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
         var creds = SharedBridgeStore.loadCredentials()
+
+        func tryCloudCandidate() async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
+            let cloudBase = creds.cloudBaseURL
+            guard creds.isCloudFallbackAllowed, !cloudBase.isEmpty,
+                  let url = URL(string: "\(cloudBase)\(pathAndQuery)") else {
+                return nil
+            }
+            var req = makeRequest(url: url, method: method, authToken: creds.effectiveCloudAuthToken, timeout: timeout)
+            if let contentType {
+                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            }
+            req.httpBody = body
+            if let (data, resp) = try? await remoteSession.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                if http.statusCode == 401 {
+                    return (data, 401, cloudBase, true)
+                }
+                if (200..<500).contains(http.statusCode) {
+                    return (data, http.statusCode, cloudBase, true)
+                }
+            }
+            return nil
+        }
+
+        if creds.cloudFallbackMode == .preferCloud, !creds.cloudBaseURL.isEmpty {
+            return await tryCloudCandidate()
+        }
+
         if creds.remoteBaseURL.isEmpty {
             if let beacon = await SharedRendezvousResolver.shared.resolveLatestEndpoint(
                 authToken: creds.authToken,
                 gistId: creds.rendezvousGistId,
                 force: false
             ) {
-                creds.remoteURL = SharedBridgeCredentials.normalizedBaseURL(from: beacon.url)
-                if !beacon.lan.isEmpty { creds.hostAddress = beacon.lan }
-                if !beacon.host.isEmpty { creds.hostName = beacon.host }
-                SharedBridgeStore.saveCredentials(creds)
+                let normalizedBeaconURL = SharedBridgeCredentials.normalizedBaseURL(from: beacon.url, defaultHTTPS: true)
+                var didChange = false
+                if beacon.isCloudBeacon {
+                    if !normalizedBeaconURL.isEmpty && creds.cloudBaseURL != normalizedBeaconURL {
+                        creds.cloudFallbackURL = normalizedBeaconURL
+                        didChange = true
+                    }
+                } else {
+                    if !normalizedBeaconURL.isEmpty && normalizedBeaconURL != creds.cloudBaseURL {
+                        creds.remoteURL = normalizedBeaconURL
+                        didChange = true
+                    }
+                    if !beacon.lan.isEmpty && beacon.lan != "127.0.0.1:17389" {
+                        creds.hostAddress = beacon.lan
+                        didChange = true
+                    }
+                    if !beacon.host.isEmpty {
+                        creds.hostName = beacon.host
+                        didChange = true
+                    }
+                }
+                if let cloudFromBeacon = beacon.cloud {
+                    let cleanCloud = SharedBridgeCredentials.normalizedBaseURL(from: cloudFromBeacon, defaultHTTPS: true)
+                    if !cleanCloud.isEmpty && creds.cloudBaseURL != cleanCloud {
+                        creds.cloudFallbackURL = cleanCloud
+                        didChange = true
+                    }
+                }
+                if didChange {
+                    SharedBridgeStore.saveCredentials(creds)
+                }
             }
         }
 
@@ -730,26 +948,33 @@ public enum SharedBridgeAPI {
                 let (data, resp) = try await sess.data(for: req)
                 guard let http = resp as? HTTPURLResponse else { continue }
                 if http.statusCode == 401 {
-                    return (data, 401, candidate.base)
+                    return (data, 401, candidate.base, false)
                 }
                 if (200..<500).contains(http.statusCode) {
-                    return (data, http.statusCode, candidate.base)
+                    return (data, http.statusCode, candidate.base, false)
                 }
             } catch {
                 continue
             }
         }
 
-        // Self-heal rotated Quick Tunnel URL via Encrypted Cloud Rendezvous and retry immediately
+        // Self-heal rotated Mac Quick Tunnel URL via Encrypted Cloud Rendezvous and retry immediately
         if let beacon = await SharedRendezvousResolver.shared.resolveLatestEndpoint(
             authToken: creds.authToken,
             gistId: creds.rendezvousGistId,
             force: false
         ) {
-            let freshRemote = SharedBridgeCredentials.normalizedBaseURL(from: beacon.url)
-            if !freshRemote.isEmpty && freshRemote != creds.remoteBaseURL {
+            if let cloudFromBeacon = beacon.cloud {
+                let cleanCloud = SharedBridgeCredentials.normalizedBaseURL(from: cloudFromBeacon, defaultHTTPS: true)
+                if !cleanCloud.isEmpty && creds.cloudBaseURL != cleanCloud {
+                    creds.cloudFallbackURL = cleanCloud
+                    SharedBridgeStore.saveCredentials(creds)
+                }
+            }
+            let freshRemote = SharedBridgeCredentials.normalizedBaseURL(from: beacon.url, defaultHTTPS: true)
+            if !beacon.isCloudBeacon && !freshRemote.isEmpty && freshRemote != creds.remoteBaseURL && freshRemote != creds.cloudBaseURL {
                 creds.remoteURL = freshRemote
-                if !beacon.lan.isEmpty { creds.hostAddress = beacon.lan }
+                if !beacon.lan.isEmpty && beacon.lan != "127.0.0.1:17389" { creds.hostAddress = beacon.lan }
                 if !beacon.host.isEmpty { creds.hostName = beacon.host }
                 creds.preferInternet = true
                 SharedBridgeStore.saveCredentials(creds)
@@ -763,10 +988,15 @@ public enum SharedBridgeAPI {
                     if let (data, resp) = try? await remoteSession.data(for: req),
                        let http = resp as? HTTPURLResponse,
                        (200..<500).contains(http.statusCode) {
-                        return (data, http.statusCode, freshRemote)
+                        return (data, http.statusCode, freshRemote, false)
                     }
                 }
             }
+        }
+
+        // Transparent fallback to 24/7 Cloud runtime when MacBook is asleep or offline
+        if let cloudRes = await tryCloudCandidate() {
+            return cloudRes
         }
 
         return nil
@@ -787,12 +1017,35 @@ public enum SharedBridgeAPI {
             return nil
         }
 
+        if !res.isCloud,
+           let advertisedCloud = (obj["cloudFallbackURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !advertisedCloud.isEmpty {
+            var creds = SharedBridgeStore.loadCredentials()
+            let cleanCloud = SharedBridgeCredentials.normalizedBaseURL(from: advertisedCloud, defaultHTTPS: true)
+            if !cleanCloud.isEmpty && creds.cloudBaseURL != cleanCloud {
+                creds.cloudFallbackURL = cleanCloud
+                SharedBridgeStore.saveCredentials(creds)
+            }
+        }
+
         let existing = SharedBridgeStore.loadSnapshot()
         let hostName = (obj["hostName"] as? String) ?? existing?.hostName ?? "Mac"
         let activeCount = (obj["activeCount"] as? Int) ?? 0
         let waitingCount = (obj["waitingCount"] as? Int) ?? 0
         let localPortsCount = (obj["localPortsCount"] as? Int) ?? 0
         let activeDevTunnelsCount = (obj["activeDevTunnelsCount"] as? Int) ?? 0
+        let runtimeRole = (obj["runtimeRole"] as? String)?.lowercased() ?? ""
+        let runtimeMode = (obj["runtimeMode"] as? String)?.lowercased() ?? ""
+        let serverFlaggedCloud = (obj["isCloudRuntime"] as? Bool) == true
+            || runtimeRole == "cloud"
+            || runtimeMode.contains("cloud")
+            || runtimeMode.contains("linux")
+            || runtimeMode.contains("hetzner")
+        let isCloud = res.isCloud || serverFlaggedCloud
+        let unavailableList = (obj["unavailableMacTools"] as? [String])?.filter { !$0.isEmpty } ?? []
+        let unavailableSummary: String? = isCloud
+            ? (unavailableList.isEmpty ? MacOnlyToolsCatalog.compactSummary : unavailableList.joined(separator: ", "))
+            : nil
 
         let parseChats: ([[String: Any]]?) -> [SharedChatSummary] = { arr in
             (arr ?? []).prefix(8).compactMap { item in
@@ -834,6 +1087,8 @@ public enum SharedBridgeAPI {
         let snapshot = SharedWidgetSnapshot(
             hostName: hostName,
             isConnected: true,
+            isCloudFallback: isCloud,
+            unavailableMacToolsSummary: unavailableSummary,
             activeCount: activeCount,
             waitingCount: waitingCount,
             localPortsCount: localPortsCount,

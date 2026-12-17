@@ -583,6 +583,158 @@ private struct DraggableBrowseTabSwitcher: View {
     }
 }
 
+// MARK: - 24/7 Cloud Fallback Banner (Clear Notice of Unavailable Mac-Only Tools Until Mac Wakes)
+
+struct CloudFallbackBannerView: View {
+    @ObservedObject var client = iOSBridgeClient.shared
+    @AppStorage("isCloudFallbackBannerExpandedV1") private var isExpanded: Bool = false
+    @State private var probeFeedback: String?
+
+    var body: some View {
+        let isPinnedToCloud = (client.cloudFallbackMode == .preferCloud)
+        let customTools = client.serverUnavailableMacTools
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "icloud.bolt.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AGYTheme.accent)
+                    .frame(width: 26, height: 26)
+                    .background(AGYTheme.accent.opacity(0.16))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(isPinnedToCloud ? "Cloud Runtime Active (Pinned)" : "Cloud Fallback Active (Mac Offline)")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(AGYTheme.textPrimary)
+                        .lineLimit(1)
+
+                    Text("Paused until Mac wakes: \(client.activeUnavailableMacToolsSummary)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AGYTheme.textSecondary)
+                        .lineLimit(isExpanded ? 3 : 2)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task {
+                        let switched = await client.checkMacAndSwitchBackIfOnline()
+                        if !switched {
+                            probeFeedback = "Mac still asleep"
+                            try? await Task.sleep(nanoseconds: 2_200_000_000)
+                            if probeFeedback == "Mac still asleep" {
+                                probeFeedback = nil
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if client.isCheckingMacWake {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AGYTheme.accent)
+                        }
+                        Text(probeFeedback ?? (isPinnedToCloud ? "Auto Mode" : "Check Mac"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(AGYTheme.accent.opacity(0.18))
+                    .foregroundStyle(AGYTheme.accent)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(client.isCheckingMacWake)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AGYTheme.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "Hide Mac-only tool details" : "Show Mac-only tool details")
+            }
+
+            if isExpanded {
+                Divider()
+                    .overlay(AGYTheme.border)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("UNAVAILABLE UNTIL MAC WAKES")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.orange.opacity(0.92))
+
+                    if customTools.isEmpty {
+                        ForEach(MacOnlyToolsCatalog.defaultCapabilities) { cap in
+                            HStack(alignment: .top, spacing: 7) {
+                                Image(systemName: cap.icon)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.orange.opacity(0.9))
+                                    .frame(width: 15, alignment: .center)
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(cap.title)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AGYTheme.textPrimary)
+                                    Text(cap.detail)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(AGYTheme.textSecondary)
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(customTools, id: \.self) { line in
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "pause.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.orange.opacity(0.9))
+                                Text(line)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(AGYTheme.textSecondary)
+                            }
+                        }
+                    }
+
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.green.opacity(0.9))
+                            .padding(.top, 1)
+                        Text("Ready 24/7 in Cloud: \(MacOnlyToolsCatalog.cloudReadySummary)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                    }
+                    .padding(.top, 2)
+
+                    if !isPinnedToCloud {
+                        Text("New chats and messages run in 24/7 Cloud now and hand back to your MacBook automatically on wake.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(AGYTheme.textMuted)
+                    }
+                }
+            }
+        }
+        .padding(11)
+        .background(AGYTheme.accent.opacity(0.08))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AGYTheme.accent.opacity(0.36), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 // MARK: - Main Screen (Flat Matte-Dark Antigravity Projects + Active + Analytics + Bottom Global Bar)
 
 struct iOSContentView: View {
@@ -982,7 +1134,11 @@ struct iOSContentView: View {
                                         Text(client.isAutoDiscovering ? "Auto-discovering Mac tunnel..." : (client.lastError ?? "Waiting for Mac..."))
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(AGYTheme.textPrimary)
-                                        Text(client.remoteURL.isEmpty ? "Encrypted cloud auto-attach active" : client.remoteURL)
+                                        Text(
+                                            client.cloudBaseURLString.isEmpty
+                                                ? (client.remoteURL.isEmpty ? "Add Cloud Fallback URL in Settings for 24/7 offline runs" : client.remoteURL)
+                                                : "Probing Mac & 24/7 Cloud Fallback..."
+                                        )
                                             .font(.caption2)
                                             .foregroundStyle(AGYTheme.textSecondary)
                                             .lineLimit(1)
@@ -1004,6 +1160,10 @@ struct iOSContentView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .padding(.horizontal, 14)
                                 .padding(.top, 10)
+                            } else if client.isUsingCloudFallback {
+                                CloudFallbackBannerView()
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 10)
                             }
 
                             if selectedTab == .active {
@@ -1663,14 +1823,22 @@ struct iOSContentView: View {
             } label: {
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(client.isConnected ? Color.green : Color.red)
+                        .fill(client.isConnected ? (client.isUsingCloudFallback ? AGYTheme.accent : Color.green) : Color.red)
                         .frame(width: 7, height: 7)
-                    if client.isConnected && client.activeTransport == .internet {
+                    if client.isConnected && client.isUsingCloudFallback {
+                        Image(systemName: "icloud.bolt.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AGYTheme.accent)
+                    } else if client.isConnected && client.activeTransport == .internet {
                         Image(systemName: "globe")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(AGYTheme.accent)
                     }
-                    Text(client.isConnected ? client.hostName : "offline")
+                    Text(
+                        client.isConnected
+                            ? (client.isUsingCloudFallback ? "Cloud · \(client.hostName)" : client.hostName)
+                            : "offline"
+                    )
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(AGYTheme.textPrimary)
                         .lineLimit(1)
@@ -1680,10 +1848,10 @@ struct iOSContentView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(AGYTheme.surface)
+                .background(client.isUsingCloudFallback ? AGYTheme.accent.opacity(0.10) : AGYTheme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
-                        .stroke(AGYTheme.border, lineWidth: 1)
+                        .stroke(client.isUsingCloudFallback ? AGYTheme.accent.opacity(0.42) : AGYTheme.border, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
@@ -3114,6 +3282,34 @@ struct iOSNewChatSheet: View {
                         .padding(.horizontal, 16)
                     }
 
+                    if client.isUsingCloudFallback || (!client.isConnected && client.isCloudFallbackAllowed) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "icloud.bolt.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AGYTheme.accent)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Launching on 24/7 Cloud Runtime (Mac Offline)")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(AGYTheme.textPrimary)
+                                Text("Paused until Mac wakes: \(client.activeUnavailableMacToolsSummary)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(AGYTheme.textSecondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(AGYTheme.accent.opacity(0.09))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11)
+                                .stroke(AGYTheme.accent.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                        .padding(.horizontal, 16)
+                    }
+
                     let newChatPlaceholder: String = {
                         if let cmd = selectedSlashCommand {
                             return "Message for /\(cmd.name)... (optional)"
@@ -3144,13 +3340,14 @@ struct iOSNewChatSheet: View {
                     Button {
                         Task { await submitNewChat() }
                     } label: {
+                        let willRunInCloud = client.isUsingCloudFallback || (!client.isConnected && client.isCloudFallbackAllowed)
                         HStack(spacing: 8) {
                             if isCreating {
                                 ProgressView().tint(.black)
                             } else {
-                                Image(systemName: "sparkles")
+                                Image(systemName: willRunInCloud ? "icloud.bolt.fill" : "sparkles")
                             }
-                            Text(isCreating ? "Starting..." : "Create Chat")
+                            Text(isCreating ? "Starting..." : (willRunInCloud ? "Create Cloud Chat" : "Create Chat"))
                                 .font(.subheadline.weight(.bold))
                         }
                         .frame(maxWidth: .infinity)
@@ -3834,8 +4031,21 @@ struct iOSChatDetailView: View {
                 let isChatDone = client.isChatDone(liveChat.id)
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(client.isConnected ? effectiveStatusColor : Color.red)
+                        .fill(client.isConnected ? (client.isUsingCloudFallback ? AGYTheme.accent : effectiveStatusColor) : Color.red)
                         .frame(width: 7, height: 7)
+                    if client.isUsingCloudFallback {
+                        HStack(spacing: 3) {
+                            Image(systemName: "icloud.bolt.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text("Cloud")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(AGYTheme.accent)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(AGYTheme.accent.opacity(0.16))
+                        .clipShape(Capsule())
+                    }
                     Text(client.isConnected ? "\(liveChat.projectName) · \(effectivePhaseLabel)" : "Offline · auto-saved")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(client.isConnected ? AGYTheme.textSecondary : .orange)
@@ -3955,6 +4165,23 @@ struct iOSChatDetailView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(AGYTheme.surface)
+
+                if client.isUsingCloudFallback {
+                    HStack(spacing: 6) {
+                        Image(systemName: "pause.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                        Text("Paused until Mac wakes: \(client.activeUnavailableMacToolsSummary)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(AGYTheme.accent.opacity(0.07))
+                }
 
                 // Fast 1-tap inline 7-color swatch bar inside the chat
                 if showInlineColorBar {
@@ -9304,9 +9531,12 @@ struct iOSSettingsView: View {
     @State private var draftHost = ""
     @State private var draftRemoteURL = ""
     @State private var draftToken = ""
+    @State private var draftCloudURL = ""
+    @State private var draftCloudToken = ""
     @State private var showScanner = false
     @State private var scanFeedback: String?
     @State private var scanFeedbackIsError = false
+    @State private var cloudSaveFeedback: String?
 
     var body: some View {
         NavigationStack {
@@ -9391,6 +9621,61 @@ struct iOSSettingsView: View {
                 }
 
                 Section {
+                    Picker("Routing Mode", selection: Binding(
+                        get: { client.cloudFallbackMode },
+                        set: { nextMode in
+                            client.cloudFallbackMode = nextMode
+                            Task { await client.refreshStatus() }
+                        }
+                    )) {
+                        ForEach(CloudFallbackMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+
+                    TextField("https://cloud.yourdomain.com", text: $draftCloudURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+
+                    SecureField("Cloud Access Token (optional, uses Mac token if empty)", text: $draftCloudToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    HStack {
+                        Button("Save Cloud Fallback") {
+                            client.cloudFallbackURL = draftCloudURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                            client.cloudAuthToken = draftCloudToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                            cloudSaveFeedback = client.cloudBaseURLString.isEmpty ? "Cloud fallback cleared" : "Cloud fallback saved"
+                            Task {
+                                await client.refreshStatus()
+                            }
+                        }
+                        Spacer()
+                        if client.isUsingCloudFallback {
+                            Button(client.isCheckingMacWake ? "Checking Mac..." : "Check Mac Now") {
+                                Task {
+                                    let switched = await client.checkMacAndSwitchBackIfOnline()
+                                    cloudSaveFeedback = switched ? "Switched back to Mac" : "Mac is still asleep"
+                                }
+                            }
+                            .disabled(client.isCheckingMacWake)
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+
+                    if let cloudMsg = cloudSaveFeedback {
+                        Text(cloudMsg)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                } header: {
+                    Text("24/7 Cloud Fallback Runtime")
+                } footer: {
+                    Text("While your MacBook is awake, iPhone drives Mac directly with 100% of local tools. When Mac sleeps or turns off, chats and agent launches route automatically to your 24/7 Cloud server (pausing Social Chrome :9222, Xcode/USB, Mac CoreAudio & Keychain until Mac wakes).")
+                }
+
+                Section {
                     Toggle("Agent waiting for reply", isOn: $client.notifyOnWaiting)
                     Toggle("Agent finished task", isOn: $client.notifyOnComplete)
                     if !client.notificationsAuthorized {
@@ -9430,6 +9715,8 @@ struct iOSSettingsView: View {
                         client.hostAddress = draftHost.trimmingCharacters(in: .whitespacesAndNewlines)
                         client.remoteURL = draftRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         client.authToken = draftToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                        client.cloudFallbackURL = draftCloudURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        client.cloudAuthToken = draftCloudToken.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task {
                             await client.refreshStatus()
                             if client.isConnected { dismiss() }
@@ -9462,17 +9749,26 @@ struct iOSSettingsView: View {
                 Section("Status") {
                     HStack {
                         Circle()
-                            .fill(client.isConnected ? Color.green : Color.red)
+                            .fill(client.isConnected ? (client.isUsingCloudFallback ? AGYTheme.accent : Color.green) : Color.red)
                             .frame(width: 8, height: 8)
-                        Text(client.isConnected ? "Connected: \(client.hostName)" : (client.lastError ?? "Offline"))
+                        Text(
+                            client.isConnected
+                                ? (client.isUsingCloudFallback ? "Connected (Cloud Fallback): \(client.hostName)" : "Connected: \(client.hostName)")
+                                : (client.lastError ?? "Offline")
+                        )
                     }
                     if client.isConnected {
                         HStack {
-                            Image(systemName: client.activeTransport == .internet ? "globe" : "wifi")
+                            Image(systemName: client.activeTransport.iconName)
                                 .foregroundStyle(AGYTheme.accent)
                             Text("Channel: \(client.activeTransport.label)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                        if client.isUsingCloudFallback {
+                            Text("Paused until Mac wakes: \(client.activeUnavailableMacToolsSummary)")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
                         }
                     }
                     let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -9494,6 +9790,8 @@ struct iOSSettingsView: View {
                     draftHost = client.hostAddress
                     draftRemoteURL = client.remoteURL
                     draftToken = client.authToken
+                    draftCloudURL = client.cloudFallbackURL
+                    draftCloudToken = client.cloudAuthToken
                     scanFeedback = res.message
                     scanFeedbackIsError = !res.ok
                     if res.ok {
@@ -9522,10 +9820,18 @@ struct iOSSettingsView: View {
             .onChange(of: client.authToken) { _, newValue in
                 draftToken = newValue
             }
+            .onChange(of: client.cloudFallbackURL) { _, newValue in
+                draftCloudURL = newValue
+            }
+            .onChange(of: client.cloudAuthToken) { _, newValue in
+                draftCloudToken = newValue
+            }
             .onAppear {
                 draftHost = client.hostAddress
                 draftRemoteURL = client.remoteURL
                 draftToken = client.authToken
+                draftCloudURL = client.cloudFallbackURL
+                draftCloudToken = client.cloudAuthToken
                 if client.isConnected {
                     Task { await client.fetchAccountStatus(forceRefresh: false) }
                 }

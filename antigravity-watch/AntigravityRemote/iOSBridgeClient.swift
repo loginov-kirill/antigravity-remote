@@ -10,13 +10,28 @@ import WidgetKit
 enum BridgeTransport: String {
     case lan
     case internet
+    case cloudFallback
     case offline
 
     var label: String {
         switch self {
         case .lan: return "Wi-Fi (LAN)"
-        case .internet: return "Internet (HTTPS)"
+        case .internet: return "Internet (Mac Tunnel)"
+        case .cloudFallback: return "24/7 Cloud Fallback"
         case .offline: return "Offline"
+        }
+    }
+
+    var isCloud: Bool {
+        self == .cloudFallback
+    }
+
+    var iconName: String {
+        switch self {
+        case .lan: return "wifi"
+        case .internet: return "globe"
+        case .cloudFallback: return "icloud.bolt.fill"
+        case .offline: return "wifi.slash"
         }
     }
 }
@@ -257,6 +272,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private static let remoteURLKey = "bridgeRemoteURL"
     private static let authTokenKey = "bridgeAuthToken"
     private static let rendezvousGistIdKey = "bridgeRendezvousGistIdV1"
+    private static let cloudFallbackURLKey = "bridgeCloudFallbackURLV1"
+    private static let cloudAuthTokenKey = "bridgeCloudAuthTokenV1"
+    private static let cloudFallbackModeKey = "bridgeCloudFallbackModeV1"
     private static let hostNameKey = "bridgeHostNameV1"
     private static let lastWorkingTransportKey = "bridgeLastWorkingTransportV1"
     private static let analyticsRangeDaysKey = "analyticsRangeDaysV1"
@@ -299,6 +317,32 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
     }
 
+    @Published var cloudFallbackURL: String {
+        didSet {
+            UserDefaults.standard.set(cloudFallbackURL, forKey: Self.cloudFallbackURLKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var cloudAuthToken: String {
+        didSet {
+            UserDefaults.standard.set(cloudAuthToken, forKey: Self.cloudAuthTokenKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var cloudFallbackMode: CloudFallbackMode {
+        didSet {
+            UserDefaults.standard.set(cloudFallbackMode.rawValue, forKey: Self.cloudFallbackModeKey)
+            syncSettingsToWatch()
+            syncCredentialsToSharedStore()
+        }
+    }
+
+    @Published var serverUnavailableMacTools: [String] = []
+    @Published var isCheckingMacWake = false
     @Published var isAutoDiscovering = false
 
     @Published var activeTransport: BridgeTransport = .offline
@@ -461,6 +505,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var hasRefreshedModelsThisSession = false
     private var hasRefreshedAccountThisSession = false
     private var didRunStorageMaintenanceThisSession = false
+    private var activeRuntimeIsCloud = false
+    private var lastMacInternetProbeWhileOnCloudAt: Date = .distantPast
+    private var forceMacProbeOnNextRefresh = false
 
     private let lanSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -469,6 +516,17 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         cfg.waitsForConnectivity = false
         cfg.httpMaximumConnectionsPerHost = 8
         cfg.httpShouldUsePipelining = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
+
+    private let macProbeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 3.2
+        cfg.timeoutIntervalForResource = 5.0
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 4
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
         return URLSession(configuration: cfg)
@@ -736,6 +794,32 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             defaults.set(resolvedGist, forKey: Self.rendezvousGistIdKey)
         }
 
+        let udCloudURL = (defaults.string(forKey: Self.cloudFallbackURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let kcCloudURL = keychainCreds.cloudFallbackURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCloudURL = !udCloudURL.isEmpty
+            ? udCloudURL
+            : (!kcCloudURL.isEmpty ? kcCloudURL : SharedBridgeStore.defaultCloudFallbackURL)
+        self.cloudFallbackURL = resolvedCloudURL
+        if udCloudURL != resolvedCloudURL {
+            defaults.set(resolvedCloudURL, forKey: Self.cloudFallbackURLKey)
+        }
+
+        let udCloudToken = (defaults.string(forKey: Self.cloudAuthTokenKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let kcCloudToken = keychainCreds.cloudAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCloudToken = !udCloudToken.isEmpty ? udCloudToken : kcCloudToken
+        self.cloudAuthToken = resolvedCloudToken
+        if udCloudToken != resolvedCloudToken {
+            defaults.set(resolvedCloudToken, forKey: Self.cloudAuthTokenKey)
+        }
+
+        if let rawMode = defaults.string(forKey: Self.cloudFallbackModeKey),
+           let parsedMode = CloudFallbackMode(rawValue: rawMode) {
+            self.cloudFallbackMode = parsedMode
+        } else {
+            self.cloudFallbackMode = keychainCreds.cloudFallbackMode
+            defaults.set(keychainCreds.cloudFallbackMode.rawValue, forKey: Self.cloudFallbackModeKey)
+        }
+
         let udHostName = defaults.string(forKey: Self.hostNameKey) ?? ""
         let resolvedHostName = !udHostName.isEmpty
             ? udHostName
@@ -797,11 +881,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 self.lastNetworkPathSignature = sig
 
                 if wifiChanged || pathChanged {
-                    if !wifi && !self.remoteBaseURLString.isEmpty {
+                    if !wifi && !self.remoteBaseURLString.isEmpty && self.activeTransport != .cloudFallback && self.cloudFallbackMode != .preferCloud {
                         self.activeTransport = .internet
                         self.restartSSEStream()
                         await self.refreshStatus()
                     } else if isSatisfied {
+                        if wifi && self.activeTransport == .cloudFallback && self.cloudFallbackMode == .auto {
+                            self.forceMacProbeOnNextRefresh = true
+                        }
                         self.restartSSEStream()
                         await self.refreshStatus()
                     }
@@ -814,16 +901,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     // MARK: - URL Normalization & Auth
 
-    private func normalizedBaseURL(from raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        if trimmed.isEmpty { return "" }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return trimmed
-        }
-        return "http://\(trimmed)"
+    private func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
+        SharedBridgeCredentials.normalizedBaseURL(from: raw, defaultHTTPS: defaultHTTPS)
     }
 
     var lanBaseURLString: String {
@@ -834,8 +913,53 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         normalizedBaseURL(from: remoteURL)
     }
 
-    /// Currently active endpoint (uses Internet HTTPS on cellular or when internet transport is active/last-working).
+    var cloudBaseURLString: String {
+        normalizedBaseURL(from: cloudFallbackURL, defaultHTTPS: true)
+    }
+
+    var effectiveCloudAuthToken: String {
+        let overrideTok = cloudAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return overrideTok.isEmpty ? authToken.trimmingCharacters(in: .whitespacesAndNewlines) : overrideTok
+    }
+
+    var isCloudFallbackAllowed: Bool {
+        cloudFallbackMode != .macOnly && !cloudBaseURLString.isEmpty
+    }
+
+    var isUsingCloudFallback: Bool {
+        isConnected && (activeTransport == .cloudFallback || activeRuntimeIsCloud)
+    }
+
+    var activeUnavailableMacTools: [String] {
+        guard isUsingCloudFallback else { return [] }
+        let clean = serverUnavailableMacTools
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return clean.isEmpty ? MacOnlyToolsCatalog.defaultDisplayLines : clean
+    }
+
+    var activeUnavailableMacToolsSummary: String {
+        let clean = serverUnavailableMacTools
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if clean.isEmpty {
+            return MacOnlyToolsCatalog.compactSummary
+        }
+        return clean.joined(separator: ", ")
+    }
+
+    /// Currently active endpoint (routes to Cloud when Cloud Fallback or Force Cloud is active; otherwise Mac LAN / Mac Tunnel).
     var baseURLString: String {
+        if cloudFallbackMode == .preferCloud, !cloudBaseURLString.isEmpty {
+            return cloudBaseURLString
+        }
+        if activeTransport == .cloudFallback, isCloudFallbackAllowed {
+            return cloudBaseURLString
+        }
+        if activeTransport == .offline, lastWorkingTransport == .cloudFallback,
+           lanBaseURLString.isEmpty, remoteBaseURLString.isEmpty, isCloudFallbackAllowed {
+            return cloudBaseURLString
+        }
         let preferInternet = !isWiFiAvailable
             || activeTransport == .internet
             || (activeTransport == .offline && lastWorkingTransport == .internet)
@@ -845,7 +969,17 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !lanBaseURLString.isEmpty {
             return lanBaseURLString
         }
-        return remoteBaseURLString
+        if !remoteBaseURLString.isEmpty {
+            return remoteBaseURLString
+        }
+        return isCloudFallbackAllowed ? cloudBaseURLString : ""
+    }
+
+    private func isCloudEndpointURL(_ url: URL) -> Bool {
+        let cloud = cloudBaseURLString
+        guard !cloud.isEmpty else { return false }
+        let abs = url.absoluteString
+        return abs == cloud || abs.hasPrefix("\(cloud)/") || abs.hasPrefix("\(cloud)?")
     }
 
     private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
@@ -856,11 +990,140 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if let timeout {
             req.timeoutInterval = timeout
         }
-        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tok = isCloudEndpointURL(url)
+            ? effectiveCloudAuthToken
+            : authToken.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tok.isEmpty {
             req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         }
         return req
+    }
+
+    private static func isGatewayOrMacSleepingStatus(_ statusCode: Int) -> Bool {
+        statusCode == 502 || statusCode == 503 || statusCode == 504 || statusCode == 530
+    }
+
+    private func resetRuntimeScopedSyncCaches(newRuntimeIsCloud: Bool) {
+        guard activeRuntimeIsCloud != newRuntimeIsCloud else { return }
+        activeRuntimeIsCloud = newRuntimeIsCloud
+        lastAppliedServerSeq = nil
+        lastAppliedServerTimestamp = nil
+        recentChatsNextOffset = 0
+        recentChatsReachedEnd = false
+        hasRestoredUnverifiedBootRecentTail = false
+        serverFetchedChatsById.removeAll()
+        chatETags.removeAll()
+        endpointETags.removeAll()
+        slashCommandsFetchedAt.removeAll()
+        prefetchedChatIds.removeAll()
+        hasRefreshedModelsThisSession = false
+        hasRefreshedAccountThisSession = false
+        if !newRuntimeIsCloud {
+            serverUnavailableMacTools = []
+        }
+    }
+
+    private func promoteToCloudFallbackAfterDirectAction() {
+        resetRuntimeScopedSyncCaches(newRuntimeIsCloud: true)
+        if !isConnected { isConnected = true }
+        if activeTransport != .cloudFallback { activeTransport = .cloudFallback }
+        lastWorkingTransport = .cloudFallback
+        lastError = nil
+        restartSSEStream()
+        startOfflineRendezvousStreamIfNeeded()
+        Task { await self.refreshStatus() }
+    }
+
+    /// Executes a write/launch request (`POST /api/chat/new`, `/send`, `/voice`, `/upload`, etc.) against the active
+    /// primary Mac endpoint first, and if the MacBook just went to sleep or turned off (`URLError` or `502/503/504/530`),
+    /// transparently fails over to the 24/7 Cloud Fallback runtime on the spot without dropping the user's prompt.
+    private func performActionWithCloudFailover(
+        pathAndQuery: String,
+        method: String = "POST",
+        contentType: String? = "application/json; charset=utf-8",
+        body: Data? = nil,
+        timeout: TimeInterval = 15.0,
+        allowCloudFallback: Bool = true
+    ) async -> (data: Data, http: HTTPURLResponse, usedCloud: Bool)? {
+        let cloud = cloudBaseURLString
+
+        // 1. If already running on Cloud Fallback or pinned to Cloud, send straight to Cloud (0ms wait on sleeping Mac)
+        if (cloudFallbackMode == .preferCloud || activeTransport == .cloudFallback),
+           isCloudFallbackAllowed, !cloud.isEmpty,
+           let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
+            var req = makeRequest(url: cloudURL, method: method, timeout: timeout)
+            if let contentType {
+                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            }
+            req.httpBody = body
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                return (data, http, true)
+            }
+            return nil
+        }
+
+        // 2. Build ordered Mac candidates (fast LAN -> Mac HTTPS tunnel)
+        var macBases: [String] = []
+        let primary = baseURLString
+        if !primary.isEmpty && primary != cloud {
+            macBases.append(primary)
+        }
+        let remote = remoteBaseURLString
+        if !remote.isEmpty && remote != cloud && !macBases.contains(remote) {
+            macBases.append(remote)
+        }
+        let lan = lanBaseURLString
+        if isWiFiAvailable && !lan.isEmpty && !macBases.contains(lan) {
+            macBases.append(lan)
+        }
+
+        let canFallbackToCloud = allowCloudFallback && isCloudFallbackAllowed && !cloud.isEmpty
+
+        for macBase in macBases {
+            guard let url = URL(string: "\(macBase)\(pathAndQuery)") else { continue }
+            let isLAN = (macBase == lan && macBase != remote)
+            // Use snappy connect timeout when a Cloud fallback or secondary Mac URL is available
+            let perAttemptTimeout: TimeInterval = isLAN
+                ? min(timeout, 2.5)
+                : (canFallbackToCloud ? min(timeout, 5.5) : timeout)
+            var req = makeRequest(url: url, method: method, timeout: perAttemptTimeout)
+            if let contentType {
+                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            }
+            req.httpBody = body
+            let activeSess = (isLAN && (macBases.count > 1 || canFallbackToCloud)) ? lanSession : session
+
+            do {
+                let (data, resp) = try await activeSess.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { continue }
+                if Self.isGatewayOrMacSleepingStatus(http.statusCode) {
+                    // Cloudflare tunnel edge returned 502/503/530 -> Mac origin is asleep/offline; try next or Cloud
+                    continue
+                }
+                return (data, http, false)
+            } catch {
+                continue
+            }
+        }
+
+        // 3. MacBook is asleep or offline -> transparently fail over to 24/7 Cloud Fallback Runtime!
+        if canFallbackToCloud, let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
+            var req = makeRequest(url: cloudURL, method: method, timeout: timeout)
+            if let contentType {
+                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            }
+            req.httpBody = body
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                if (200..<300).contains(http.statusCode) {
+                    promoteToCloudFallbackAfterDirectAction()
+                }
+                return (data, http, true)
+            }
+        }
+
+        return nil
     }
 
     // MARK: - QR & Deep-Link Pairing
@@ -1026,7 +1289,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 let host = comps.host?.lowercased() ?? ""
                 if host == "pair" {
                     let items = comps.queryItems ?? []
-                    let hasEndpoint = items.contains { ($0.name == "url" || $0.name == "lan") && !($0.value ?? "").isEmpty }
+                    let hasEndpoint = items.contains {
+                        ($0.name == "url" || $0.name == "lan" || $0.name == "cloud" || $0.name == "cloudUrl")
+                            && !($0.value ?? "").isEmpty
+                    }
                     return hasEndpoint
                 }
                 return false
@@ -1035,7 +1301,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             if scheme == "https" || scheme == "http" {
                 let items = comps.queryItems ?? []
                 let hasToken = items.contains { $0.name == "token" && !($0.value ?? "").isEmpty }
-                if hasToken { return true }
+                let hasCloudRole = items.contains { ($0.name == "role" || $0.name == "mode") && ($0.value ?? "").lowercased().contains("cloud") }
+                if hasToken || hasCloudRole { return true }
 
                 let host = (comps.host ?? "").lowercased()
                 if host.hasSuffix(".trycloudflare.com")
@@ -1073,30 +1340,50 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         if let comps = URLComponents(string: trimmed) {
-            // 1. Custom scheme: antigravity-remote://pair?url=...&lan=...&token=...&name=...
+            // 1. Custom scheme: antigravity-remote://pair?url=...&lan=...&token=...&cloud=...&name=...
             if comps.scheme?.lowercased() == "antigravity-remote" {
                 let items = comps.queryItems ?? []
                 let dict = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+                let isCloudOnlyPair = (dict["role"] ?? dict["mode"] ?? "").lowercased().contains("cloud")
 
                 var appliedAny = false
-                if let urlStr = dict["url"], !urlStr.isEmpty {
-                    self.remoteURL = normalizedBaseURL(from: urlStr)
-                    self.activeTransport = .internet
-                    appliedAny = true
+                if isCloudOnlyPair {
+                    if let urlStr = dict["url"], !urlStr.isEmpty {
+                        self.cloudFallbackURL = normalizedBaseURL(from: urlStr, defaultHTTPS: true)
+                        appliedAny = true
+                    }
+                    if let tokenStr = dict["token"], !tokenStr.isEmpty {
+                        if self.authToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self.authToken = tokenStr
+                        } else if tokenStr != self.authToken {
+                            self.cloudAuthToken = tokenStr
+                        }
+                    }
+                } else {
+                    if let urlStr = dict["url"], !urlStr.isEmpty {
+                        self.remoteURL = normalizedBaseURL(from: urlStr)
+                        self.activeTransport = .internet
+                        appliedAny = true
+                    }
+                    if let lanStr = dict["lan"], !lanStr.isEmpty {
+                        self.hostAddress = lanStr
+                        if !appliedAny { self.activeTransport = .lan }
+                        appliedAny = true
+                    }
+                    if let tokenStr = dict["token"], !tokenStr.isEmpty {
+                        self.authToken = tokenStr
+                    }
+                    if let nameStr = dict["name"], !nameStr.isEmpty {
+                        self.hostName = nameStr
+                    }
                 }
-                if let lanStr = dict["lan"], !lanStr.isEmpty {
-                    self.hostAddress = lanStr
-                    if !appliedAny { self.activeTransport = .lan }
+                let rawCloudParam = (dict["cloud"]?.isEmpty == false) ? dict["cloud"] : dict["cloudUrl"]
+                if let cloudStr = rawCloudParam, !cloudStr.isEmpty {
+                    self.cloudFallbackURL = normalizedBaseURL(from: cloudStr, defaultHTTPS: true)
                     appliedAny = true
-                }
-                if let tokenStr = dict["token"], !tokenStr.isEmpty {
-                    self.authToken = tokenStr
                 }
                 if let gistStr = dict["gist"], !gistStr.isEmpty {
                     self.rendezvousGistId = gistStr
-                }
-                if let nameStr = dict["name"], !nameStr.isEmpty {
-                    self.hostName = nameStr
                 }
 
                 if appliedAny {
@@ -1520,7 +1807,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             authToken: authToken,
             hostName: hostName,
             preferInternet: activeTransport == .internet,
-            rendezvousGistId: rendezvousGistId
+            rendezvousGistId: rendezvousGistId,
+            cloudFallbackURL: cloudFallbackURL,
+            cloudAuthToken: cloudAuthToken,
+            cloudFallbackMode: cloudFallbackMode
         )
         SharedBridgeStore.saveCredentials(creds)
     }
@@ -1580,9 +1870,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         let tier = accountStatus?.account?.tierName ?? accountStatus?.account?.planName ?? existing?.accountTier
+        let cloudActive = isUsingCloudFallback
         let snap = SharedWidgetSnapshot(
             hostName: hostName,
             isConnected: isConnected,
+            isCloudFallback: cloudActive,
+            unavailableMacToolsSummary: cloudActive ? activeUnavailableMacToolsSummary : nil,
             activeCount: activeCount,
             waitingCount: waitingCount,
             localPortsCount: localPortsCount,
@@ -1657,8 +1950,24 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         var changed = false
+        if let cloudFromBeacon = beacon.cloud {
+            let cleanCloud = normalizedBaseURL(from: cloudFromBeacon, defaultHTTPS: true)
+            if !cleanCloud.isEmpty && cleanCloud != cloudBaseURLString {
+                self.cloudFallbackURL = cleanCloud
+                changed = true
+            }
+        }
+        if beacon.isCloudBeacon {
+            let freshCloud = normalizedBaseURL(from: beacon.url, defaultHTTPS: true)
+            if !freshCloud.isEmpty && freshCloud != cloudBaseURLString {
+                self.cloudFallbackURL = freshCloud
+                changed = true
+            }
+            return changed
+        }
+
         let freshRemote = normalizedBaseURL(from: beacon.url)
-        if !freshRemote.isEmpty && freshRemote != remoteBaseURLString {
+        if !freshRemote.isEmpty && freshRemote != remoteBaseURLString && freshRemote != cloudBaseURLString {
             self.remoteURL = freshRemote
             changed = true
         }
@@ -1668,7 +1977,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             changed = true
         }
         let freshHost = beacon.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !freshHost.isEmpty && self.hostName != freshHost {
+        if !freshHost.isEmpty && !isUsingCloudFallback && self.hostName != freshHost {
             self.hostName = freshHost
         }
         return changed
@@ -1676,13 +1985,34 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     func forceReconnectNow() async {
         lastError = "Reconnecting to Mac..."
+        forceMacProbeOnNextRefresh = true
         _ = await discoverAndApplyRendezvousEndpoint(force: true)
         restartSSEStream()
         await refreshStatus()
     }
 
+    /// Probes the primary MacBook on demand while running on 24/7 Cloud Fallback and switches back immediately if awake.
+    @discardableResult
+    func checkMacAndSwitchBackIfOnline() async -> Bool {
+        isCheckingMacWake = true
+        defer { isCheckingMacWake = false }
+        if cloudFallbackMode == .preferCloud {
+            cloudFallbackMode = .auto
+        }
+        forceMacProbeOnNextRefresh = true
+        _ = await discoverAndApplyRendezvousEndpoint(force: true)
+        await refreshStatus()
+        return isConnected && !isUsingCloudFallback
+    }
+
+    private var shouldListenForMacWakeBeacon: Bool {
+        guard pollTask != nil else { return false }
+        if !isConnected { return true }
+        return isUsingCloudFallback && cloudFallbackMode == .auto
+    }
+
     private func startOfflineRendezvousStreamIfNeeded() {
-        guard pollTask != nil, !isConnected, ntfyRendezvousStreamTask == nil else { return }
+        guard shouldListenForMacWakeBeacon, ntfyRendezvousStreamTask == nil else { return }
         let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard tok.count >= 16 else { return }
         let topic = SharedRendezvousCrypto.deriveNtfyTopic(authToken: tok)
@@ -1690,7 +2020,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
         ntfyRendezvousStreamTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, !self.isConnected, self.pollTask != nil else { break }
+                guard let self, self.shouldListenForMacWakeBeacon else { break }
                 var req = URLRequest(url: streamURL)
                 req.httpMethod = "GET"
                 req.timeoutInterval = 90
@@ -1701,7 +2031,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                         continue
                     }
                     for try await line in bytes.lines {
-                        if Task.isCancelled || self.isConnected { break }
+                        if Task.isCancelled || !self.shouldListenForMacWakeBeacon { break }
                         guard let lineData = line.data(using: .utf8),
                               let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                               (obj["event"] as? String) == "message",
@@ -1709,25 +2039,44 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                               let beacon = SharedRendezvousCrypto.decryptBeacon(from: msg, authToken: tok) else {
                             continue
                         }
+                        if let cloudFromBeacon = beacon.cloud {
+                            let cleanCloud = self.normalizedBaseURL(from: cloudFromBeacon, defaultHTTPS: true)
+                            if !cleanCloud.isEmpty && self.cloudBaseURLString != cleanCloud {
+                                self.cloudFallbackURL = cleanCloud
+                            }
+                        }
+                        if beacon.isCloudBeacon {
+                            let freshCloud = self.normalizedBaseURL(from: beacon.url, defaultHTTPS: true)
+                            if !freshCloud.isEmpty && self.cloudBaseURLString != freshCloud {
+                                self.cloudFallbackURL = freshCloud
+                            }
+                            if !self.isConnected {
+                                await self.refreshStatus()
+                            }
+                            continue
+                        }
                         let freshRemote = self.normalizedBaseURL(from: beacon.url)
-                        if !freshRemote.isEmpty && self.remoteURL != freshRemote {
+                        if !freshRemote.isEmpty && freshRemote != self.cloudBaseURLString && self.remoteURL != freshRemote {
                             self.remoteURL = freshRemote
                         }
                         let freshLAN = beacon.lan.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !freshLAN.isEmpty && freshLAN != "127.0.0.1:17389" && self.hostAddress != freshLAN {
                             self.hostAddress = freshLAN
                         }
-                        if !beacon.host.isEmpty && self.hostName != beacon.host {
+                        if !beacon.host.isEmpty && !self.isUsingCloudFallback && self.hostName != beacon.host {
                             self.hostName = beacon.host
                         }
-                        self.restartSSEStream()
+                        self.forceMacProbeOnNextRefresh = true
                         await self.refreshStatus()
-                        if self.isConnected { break }
+                        if self.isConnected && !self.isUsingCloudFallback {
+                            self.restartSSEStream()
+                            break
+                        }
                     }
                 } catch {
                     // Transient disconnect on wake stream; back off quietly
                 }
-                if Task.isCancelled || self.isConnected { break }
+                if Task.isCancelled || !self.shouldListenForMacWakeBeacon { break }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
             await MainActor.run { [weak self] in
@@ -1752,7 +2101,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                     continue
                 }
-                let streamTransport: BridgeTransport = (!self.remoteBaseURLString.isEmpty && base == self.remoteBaseURLString) ? .internet : .lan
+                let streamTransport: BridgeTransport
+                if !self.cloudBaseURLString.isEmpty && base == self.cloudBaseURLString {
+                    streamTransport = .cloudFallback
+                } else if !self.remoteBaseURLString.isEmpty && base == self.remoteBaseURLString {
+                    streamTransport = .internet
+                } else {
+                    streamTransport = .lan
+                }
 
                 var req = self.makeRequest(url: url, method: "GET", timeout: 45)
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -1903,6 +2259,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     private func readSyncCandidateBaseURLs() -> [String] {
+        let cloud = cloudBaseURLString
+        if (cloudFallbackMode == .preferCloud || activeTransport == .cloudFallback),
+           isCloudFallbackAllowed, !cloud.isEmpty {
+            return [cloud]
+        }
         var urls: [String] = []
         let primary = baseURLString
         if !primary.isEmpty { urls.append(primary) }
@@ -1910,6 +2271,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !remote.isEmpty && !urls.contains(remote) { urls.append(remote) }
         let lan = lanBaseURLString
         if isWiFiAvailable && !lan.isEmpty && !urls.contains(lan) { urls.append(lan) }
+        if isCloudFallbackAllowed && !cloud.isEmpty && !urls.contains(cloud) {
+            urls.append(cloud)
+        }
         return urls
     }
 
@@ -2812,10 +3176,34 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     private func applySSEStatus(_ decoded: WatchStatusResponse, transport: BridgeTransport) {
-        stopOfflineRendezvousStream()
+        let resolvedIsCloud = (transport == .cloudFallback) || decoded.reportsCloudRuntime
+        let effectiveTransport: BridgeTransport = resolvedIsCloud ? .cloudFallback : transport
+        let runtimeChanged = (self.activeRuntimeIsCloud != resolvedIsCloud)
+        resetRuntimeScopedSyncCaches(newRuntimeIsCloud: resolvedIsCloud)
+
+        if resolvedIsCloud {
+            if let tools = decoded.unavailableMacTools, !tools.isEmpty {
+                if self.serverUnavailableMacTools != tools {
+                    self.serverUnavailableMacTools = tools
+                }
+            }
+            if cloudFallbackMode == .auto {
+                startOfflineRendezvousStreamIfNeeded()
+            }
+        } else {
+            stopOfflineRendezvousStream()
+            if let advertisedCloud = decoded.cloudFallbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !advertisedCloud.isEmpty {
+                let cleanCloud = normalizedBaseURL(from: advertisedCloud, defaultHTTPS: true)
+                if !cleanCloud.isEmpty && self.cloudBaseURLString != cleanCloud {
+                    self.cloudFallbackURL = cleanCloud
+                }
+            }
+        }
+
         if !self.isConnected { self.isConnected = true }
-        if self.activeTransport != transport { self.activeTransport = transport }
-        self.lastWorkingTransport = transport
+        if self.activeTransport != effectiveTransport { self.activeTransport = effectiveTransport }
+        self.lastWorkingTransport = effectiveTransport
         if self.lastError != nil { self.lastError = nil }
 
         guard shouldAcceptServerSnapshot(seq: decoded.seq, rawTimestamp: decoded.timestamp) else {
@@ -2834,7 +3222,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let nextTotal = recentChatsReachedEnd ? nextRecent.count : max(reportedTotal, nextRecent.count)
         let nextHasMore = !recentChatsReachedEnd && (nextRecent.count < nextTotal)
 
-        var changed = false
+        var changed = runtimeChanged
         if self.hostName != decoded.hostName { self.hostName = decoded.hostName; changed = true }
         if self.activeChats != sanitized.activeChats { self.activeChats = sanitized.activeChats; changed = true }
         if self.recentChats != nextRecent { self.recentChats = nextRecent; changed = true }
@@ -2862,11 +3250,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             self.activeDevTunnelsCount = dtCount
             changed = true
         }
-        if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if !resolvedIsCloud,
+           let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            rawTunnel.hasPrefix("https://") {
             var cleanTunnel = rawTunnel
             while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
-            if !cleanTunnel.isEmpty && self.remoteURL != cleanTunnel {
+            if !cleanTunnel.isEmpty && cleanTunnel != cloudBaseURLString && self.remoteURL != cleanTunnel {
                 self.remoteURL = cleanTunnel
             }
         }
@@ -2915,7 +3304,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     }
                 }
                 self.discoveredMacs = found
-                if !self.isConnected, let first = results.first {
+                let shouldPreemptBackToMac = (!self.isConnected || self.isUsingCloudFallback)
+                    && self.cloudFallbackMode != .preferCloud
+                if shouldPreemptBackToMac, let first = results.first {
                     self.resolveAndSwitchIfReachable(result: first)
                 }
             }
@@ -2939,13 +3330,18 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     let hostStr = "\(ipv4)"
                     let addr = "\(hostStr):\(port.rawValue)"
                     Task { @MainActor in
-                        guard let self, !self.isConnected else { return }
+                        guard let self,
+                              (!self.isConnected || self.isUsingCloudFallback),
+                              self.cloudFallbackMode != .preferCloud else { return }
                         if let testURL = URL(string: "http://\(addr)/api/ping"),
                            let (_, resp) = try? await self.lanSession.data(for: self.makeRequest(url: testURL)),
                            (resp as? HTTPURLResponse)?.statusCode == 200 {
                             self.hostAddress = addr
-                            self.activeTransport = .lan
+                            self.forceMacProbeOnNextRefresh = true
                             await self.refreshStatus()
+                            if self.isConnected && !self.isUsingCloudFallback {
+                                self.restartSSEStream()
+                            }
                         }
                     }
                 }
@@ -2957,7 +3353,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         conn.start(queue: DispatchQueue.global(qos: .utility))
     }
 
-    // MARK: - Smart Dual-Mode Status Refresh (Happy-Eyeballs Parallel Race)
+    // MARK: - Smart Dual-Mode Status Refresh (Happy-Eyeballs Parallel Race + Automatic Cloud Fallback)
 
     private struct StatusFetchAttempt: Sendable {
         let transport: BridgeTransport
@@ -2968,23 +3364,32 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private func fetchStatusCandidate(
         transport: BridgeTransport,
         base: String,
-        useFastLAN: Bool
+        useFastLAN: Bool,
+        useQuickProbe: Bool = false
     ) async -> StatusFetchAttempt {
         guard let url = URL(string: "\(base)/api/status") else {
             return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Invalid address")
         }
         let req = makeRequest(url: url)
-        let activeSession = useFastLAN ? lanSession : session
+        let activeSession: URLSession
+        if useFastLAN {
+            activeSession = lanSession
+        } else if useQuickProbe {
+            activeSession = macProbeSession
+        } else {
+            activeSession = session
+        }
+        let targetName = (transport == .cloudFallback) ? "Cloud runtime" : "Mac"
         do {
             let (data, response) = try await activeSession.data(for: req)
             guard let http = response as? HTTPURLResponse else {
-                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "No response from Mac")
+                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "No response from \(targetName)")
             }
             if http.statusCode == 401 {
                 return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Access key mismatch — check Settings")
             }
-            if http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 530 {
-                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Mac is offline or sleeping")
+            if Self.isGatewayOrMacSleepingStatus(http.statusCode) {
+                return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "\(targetName) is offline or sleeping")
             }
             guard http.statusCode == 200 else {
                 return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Server error (\(http.statusCode))")
@@ -2997,17 +3402,17 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             case .notConnectedToInternet, .dataNotAllowed:
                 msg = "No internet connection"
             case .cannotFindHost, .dnsLookupFailed:
-                msg = "Mac is offline or reconnecting"
+                msg = "\(targetName) is offline or reconnecting"
             case .timedOut:
                 msg = "Connection timed out"
             case .secureConnectionFailed, .serverCertificateUntrusted:
                 msg = "HTTPS connection error — retrying"
             default:
-                msg = "Cannot reach Mac"
+                msg = "Cannot reach \(targetName)"
             }
             return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: msg)
         } catch {
-            return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Cannot reach Mac")
+            return StatusFetchAttempt(transport: transport, decoded: nil, errorMessage: "Cannot reach \(targetName)")
         }
     }
 
@@ -3029,32 +3434,115 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     private func performRefreshStatus() async {
         let gen = self.connectionGeneration
+        let cloud = cloudBaseURLString
+        let cloudAllowed = isCloudFallbackAllowed
 
-        // Bootstrap live tunnel URL via Encrypted Cloud Rendezvous if we have none saved yet
+        // Explicit Force-Cloud mode: talk directly to 24/7 Cloud runtime
+        if cloudFallbackMode == .preferCloud && !cloud.isEmpty {
+            let cloudAttempt = await fetchStatusCandidate(
+                transport: .cloudFallback,
+                base: cloud,
+                useFastLAN: false
+            )
+            guard gen == self.connectionGeneration else { return }
+            applyRefreshWinnerOrDisconnect(
+                winningAttempt: cloudAttempt.decoded != nil ? cloudAttempt : nil,
+                lastFailureMessage: cloudAttempt.errorMessage ?? "Cannot reach Cloud runtime"
+            )
+            return
+        }
+
+        // Bootstrap live Mac tunnel URL via Encrypted Cloud Rendezvous if we have none saved yet
         if remoteBaseURLString.isEmpty {
             _ = await discoverAndApplyRendezvousEndpoint(force: false)
         }
 
-        // Order candidates: on cellular skip LAN completely; on Wi-Fi prefer whichever worked last
-        var candidates: [(transport: BridgeTransport, base: String, useFastLAN: Bool)] = []
         let lan = lanBaseURLString
         let remote = remoteBaseURLString
+        var winningAttempt: StatusFetchAttempt?
+        var lastFailureMessage = "Cannot reach Mac"
+
+        // Fast Mac-wake preemption check while already running on Cloud Fallback:
+        // Probe Mac LAN every cycle on Wi-Fi (1.5s cap) and Mac Internet Tunnel every 15s (3.2s cap)
+        // so normal Cloud status polls never stall waiting 10s on a sleeping MacBook!
+        if activeTransport == .cloudFallback && cloudFallbackMode == .auto && !forceMacProbeOnNextRefresh {
+            if isWiFiAvailable && !lan.isEmpty {
+                let lanProbe = await fetchStatusCandidate(transport: .lan, base: lan, useFastLAN: true)
+                if lanProbe.decoded != nil {
+                    winningAttempt = lanProbe
+                }
+            }
+            let now = Date()
+            if winningAttempt == nil && now.timeIntervalSince(lastMacInternetProbeWhileOnCloudAt) >= 15.0 {
+                lastMacInternetProbeWhileOnCloudAt = now
+                if !remote.isEmpty && remote != cloud {
+                    let remoteProbe = await fetchStatusCandidate(
+                        transport: .internet,
+                        base: remote,
+                        useFastLAN: false,
+                        useQuickProbe: true
+                    )
+                    if remoteProbe.decoded != nil {
+                        winningAttempt = remoteProbe
+                    }
+                }
+                if winningAttempt == nil {
+                    let discoveredNew = await discoverAndApplyRendezvousEndpoint(force: false)
+                    let freshRemote = remoteBaseURLString
+                    if discoveredNew && !freshRemote.isEmpty && freshRemote != remote && freshRemote != cloud {
+                        let rotatedProbe = await fetchStatusCandidate(
+                            transport: .internet,
+                            base: freshRemote,
+                            useFastLAN: false,
+                            useQuickProbe: true
+                        )
+                        if rotatedProbe.decoded != nil {
+                            winningAttempt = rotatedProbe
+                        }
+                    }
+                }
+            }
+            if winningAttempt == nil && !cloud.isEmpty {
+                let cloudAttempt = await fetchStatusCandidate(
+                    transport: .cloudFallback,
+                    base: cloud,
+                    useFastLAN: false
+                )
+                if cloudAttempt.decoded != nil {
+                    winningAttempt = cloudAttempt
+                } else if let e = cloudAttempt.errorMessage {
+                    lastFailureMessage = e
+                }
+            }
+            guard gen == self.connectionGeneration else { return }
+            applyRefreshWinnerOrDisconnect(
+                winningAttempt: winningAttempt,
+                lastFailureMessage: lastFailureMessage
+            )
+            return
+        }
+
+        forceMacProbeOnNextRefresh = false
+        lastMacInternetProbeWhileOnCloudAt = Date()
+
+        // Order Mac candidates: on cellular skip LAN completely; on Wi-Fi prefer whichever Mac transport worked last
+        var candidates: [(transport: BridgeTransport, base: String, useFastLAN: Bool)] = []
         let preferInternetOnWiFi = (activeTransport == .internet)
             || (activeTransport == .offline && lastWorkingTransport == .internet)
 
         if !isWiFiAvailable {
-            if !remote.isEmpty {
+            if !remote.isEmpty && remote != cloud {
                 candidates.append((.internet, remote, false))
             }
         } else if preferInternetOnWiFi {
-            if !remote.isEmpty { candidates.append((.internet, remote, false)) }
+            if !remote.isEmpty && remote != cloud { candidates.append((.internet, remote, false)) }
             if !lan.isEmpty && lan != remote { candidates.append((.lan, lan, true)) }
         } else {
-            if !lan.isEmpty { candidates.append((.lan, lan, !remote.isEmpty)) }
-            if !remote.isEmpty && remote != lan { candidates.append((.internet, remote, false)) }
+            if !lan.isEmpty { candidates.append((.lan, lan, !remote.isEmpty || cloudAllowed)) }
+            if !remote.isEmpty && remote != lan && remote != cloud { candidates.append((.internet, remote, false)) }
         }
 
-        guard !candidates.isEmpty else {
+        if candidates.isEmpty && !cloudAllowed {
             guard gen == self.connectionGeneration else { return }
             if isConnected { isConnected = false }
             if activeTransport != .offline { activeTransport = .offline }
@@ -3064,11 +3552,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             return
         }
 
-        var winningAttempt: StatusFetchAttempt?
-        var lastFailureMessage = "Cannot reach Mac"
-
-        // Happy-Eyeballs: when 2 candidates exist (e.g. Wi-Fi LAN + Internet tunnel),
-        // give primary a 150ms head start, then race the secondary in parallel!
+        // Happy-Eyeballs across Mac candidates: give primary 150ms head start, then race secondary in parallel
         if candidates.count == 2 {
             let primary = candidates[0]
             let secondary = candidates[1]
@@ -3079,7 +3563,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     await self.fetchStatusCandidate(
                         transport: primary.transport,
                         base: primary.base,
-                        useFastLAN: primary.useFastLAN
+                        useFastLAN: primary.useFastLAN,
+                        useQuickProbe: cloudAllowed && !primary.useFastLAN
                     )
                 }
                 group.addTask {
@@ -3090,7 +3575,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     return await self.fetchStatusCandidate(
                         transport: secondary.transport,
                         base: secondary.base,
-                        useFastLAN: secondary.useFastLAN
+                        useFastLAN: secondary.useFastLAN,
+                        useQuickProbe: cloudAllowed && !secondary.useFastLAN
                     )
                 }
 
@@ -3108,12 +3594,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
             winningAttempt = raceResult.winner
             lastFailureMessage = raceResult.fallbackError
-        } else {
-            let primary = candidates[0]
+        } else if let primary = candidates.first {
             let attempt = await fetchStatusCandidate(
                 transport: primary.transport,
                 base: primary.base,
-                useFastLAN: primary.useFastLAN
+                useFastLAN: primary.useFastLAN,
+                useQuickProbe: cloudAllowed && !primary.useFastLAN
             )
             if attempt.decoded != nil {
                 winningAttempt = attempt
@@ -3124,10 +3610,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
         guard gen == self.connectionGeneration else { return }
 
-        // If all known endpoints failed (e.g. Quick Tunnel rotated its random trycloudflare.com URL),
-        // automatically query the Encrypted Cloud Rendezvous beacon and immediately retry!
+        // If all known Mac endpoints failed (e.g. Quick Tunnel rotated its random trycloudflare.com URL),
+        // automatically query the Encrypted Cloud Rendezvous beacon and immediately retry Mac!
         if winningAttempt == nil {
-            if lastFailureMessage.contains("key mismatch") && authToken != SharedBridgeStore.defaultBootstrapAuthToken {
+            if lastFailureMessage.contains("key mismatch")
+                && !SharedBridgeStore.defaultBootstrapAuthToken.isEmpty
+                && authToken != SharedBridgeStore.defaultBootstrapAuthToken {
                 self.authToken = SharedBridgeStore.defaultBootstrapAuthToken
             }
             let triedBases = Set(candidates.map(\.base))
@@ -3136,12 +3624,13 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
             let freshRemote = remoteBaseURLString
             let freshLAN = lanBaseURLString
-            if discoveredNew || (!freshRemote.isEmpty && !triedBases.contains(freshRemote)) {
-                if !freshRemote.isEmpty && !triedBases.contains(freshRemote) {
+            if discoveredNew || (!freshRemote.isEmpty && freshRemote != cloud && !triedBases.contains(freshRemote)) {
+                if !freshRemote.isEmpty && freshRemote != cloud && !triedBases.contains(freshRemote) {
                     let retryAttempt = await fetchStatusCandidate(
                         transport: .internet,
                         base: freshRemote,
-                        useFastLAN: false
+                        useFastLAN: false,
+                        useQuickProbe: cloudAllowed
                     )
                     if retryAttempt.decoded != nil {
                         winningAttempt = retryAttempt
@@ -3166,6 +3655,31 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
         guard gen == self.connectionGeneration else { return }
 
+        // Transparent 24/7 Cloud Runtime Fallback when MacBook is asleep or powered off!
+        if winningAttempt == nil && isCloudFallbackAllowed && !cloudBaseURLString.isEmpty {
+            let cloudAttempt = await fetchStatusCandidate(
+                transport: .cloudFallback,
+                base: cloudBaseURLString,
+                useFastLAN: false
+            )
+            if cloudAttempt.decoded != nil {
+                winningAttempt = cloudAttempt
+            } else if let e = cloudAttempt.errorMessage {
+                lastFailureMessage = "Mac asleep · \(e)"
+            }
+        }
+
+        guard gen == self.connectionGeneration else { return }
+        applyRefreshWinnerOrDisconnect(
+            winningAttempt: winningAttempt,
+            lastFailureMessage: lastFailureMessage
+        )
+    }
+
+    private func applyRefreshWinnerOrDisconnect(
+        winningAttempt: StatusFetchAttempt?,
+        lastFailureMessage: String
+    ) {
         guard let winner = winningAttempt, let decoded = winner.decoded else {
             let wasConnected = self.isConnected
             if self.isConnected { self.isConnected = false }
@@ -3178,22 +3692,49 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             return
         }
 
-        stopOfflineRendezvousStream()
+        let resolvedIsCloud = (winner.transport == .cloudFallback) || decoded.reportsCloudRuntime
+        let effectiveTransport: BridgeTransport = resolvedIsCloud ? .cloudFallback : winner.transport
+        let runtimeChanged = (self.activeRuntimeIsCloud != resolvedIsCloud)
+        resetRuntimeScopedSyncCaches(newRuntimeIsCloud: resolvedIsCloud)
+
+        if resolvedIsCloud {
+            if let tools = decoded.unavailableMacTools, !tools.isEmpty {
+                if self.serverUnavailableMacTools != tools {
+                    self.serverUnavailableMacTools = tools
+                }
+            }
+            if cloudFallbackMode == .auto {
+                startOfflineRendezvousStreamIfNeeded()
+            } else {
+                stopOfflineRendezvousStream()
+            }
+        } else {
+            stopOfflineRendezvousStream()
+            if let advertisedCloud = decoded.cloudFallbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !advertisedCloud.isEmpty {
+                let cleanCloud = normalizedBaseURL(from: advertisedCloud, defaultHTTPS: true)
+                if !cleanCloud.isEmpty && self.cloudBaseURLString != cleanCloud {
+                    self.cloudFallbackURL = cleanCloud
+                }
+            }
+        }
+
         let previousTransport = self.activeTransport
         if !self.isConnected { self.isConnected = true }
-        if self.activeTransport != winner.transport { self.activeTransport = winner.transport }
-        self.lastWorkingTransport = winner.transport
+        if self.activeTransport != effectiveTransport { self.activeTransport = effectiveTransport }
+        self.lastWorkingTransport = effectiveTransport
         if self.lastError != nil { self.lastError = nil }
         if self.hostName != decoded.hostName { self.hostName = decoded.hostName }
-        if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if !resolvedIsCloud,
+           let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            rawTunnel.hasPrefix("https://") {
             var cleanTunnel = rawTunnel
             while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
-            if !cleanTunnel.isEmpty && self.remoteURL != cleanTunnel {
+            if !cleanTunnel.isEmpty && cleanTunnel != cloudBaseURLString && self.remoteURL != cleanTunnel {
                 self.remoteURL = cleanTunnel
             }
         }
-        if previousTransport != winner.transport {
+        if previousTransport != effectiveTransport || runtimeChanged {
             self.restartSSEStream()
         }
 
@@ -3213,7 +3754,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let nextTotal = recentChatsReachedEnd ? nextRecent.count : max(reportedTotal, nextRecent.count)
         let nextHasMore = !recentChatsReachedEnd && (nextRecent.count < nextTotal)
 
-        var snapshotChanged = false
+        var snapshotChanged = runtimeChanged
         if self.activeChats != sanitized.activeChats { self.activeChats = sanitized.activeChats; snapshotChanged = true }
         if self.recentChats != nextRecent { self.recentChats = nextRecent; snapshotChanged = true }
         if decoded.todayChats != nil && self.todayChats != sanitized.todayChats {
@@ -3343,7 +3884,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     self.isConnected = true
                     self.lastError = nil
                 }
-                let winningTransport: BridgeTransport = isLAN ? .lan : .internet
+                let isCloudBase = !cloudBaseURLString.isEmpty && base == cloudBaseURLString
+                let winningTransport: BridgeTransport = isCloudBase ? .cloudFallback : (isLAN ? .lan : .internet)
                 if self.activeTransport != winningTransport {
                     self.activeTransport = winningTransport
                     self.lastWorkingTransport = winningTransport
@@ -5157,9 +5699,6 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     ) async -> (ok: Bool, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, "Empty message") }
-        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/send") else {
-            return (false, "Invalid URL")
-        }
 
         var payload: [String: Any] = [
             "text": trimmed,
@@ -5172,27 +5711,33 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if let forceSend {
             payload["forceSend"] = forceSend
         }
+        let bodyData = try? JSONSerialization.data(withJSONObject: payload)
 
-        var req = makeRequest(url: url, method: "POST")
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            let generator = UINotificationFeedbackGenerator()
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                generator.notificationOccurred(.success)
-                invalidateChatETag(for: chatId)
-                Task { await self.refreshStatus() }
-                return (true, nil)
-            } else {
-                generator.notificationOccurred(.error)
-                return (false, decoded?.error ?? "Failed to send")
-            }
-        } catch {
+        guard let res = await performActionWithCloudFailover(
+            pathAndQuery: "/api/chat/\(chatId)/send",
+            method: "POST",
+            contentType: "application/json; charset=utf-8",
+            body: bodyData,
+            timeout: 15.0,
+            allowCloudFallback: true
+        ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, "Cannot reach Mac")
+            return (false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        let generator = UINotificationFeedbackGenerator()
+        if res.http.statusCode == 200, decoded?.ok == true {
+            generator.notificationOccurred(.success)
+            invalidateChatETag(for: chatId)
+            Task { await self.refreshStatus() }
+            return (true, nil)
+        } else if res.usedCloud && res.http.statusCode == 404 {
+            generator.notificationOccurred(.error)
+            return (false, "MacBook is asleep and this thread exists only on Mac. Start a new Cloud chat or wake Mac.")
+        } else {
+            generator.notificationOccurred(.error)
+            return (false, decoded?.error ?? "Failed to send")
         }
     }
 
@@ -5313,6 +5858,18 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     func openOnMac(chatId: String, projectId: String) async {
+        if isUsingCloudFallback {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            let notice = "MacBook is offline — running in 24/7 Cloud"
+            pairingNotice = notice
+            Task {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if self.pairingNotice == notice {
+                    self.pairingNotice = nil
+                }
+            }
+            return
+        }
         guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/open") else { return }
         var req = makeRequest(url: url, method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -5418,7 +5975,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         command: String? = nil,
         transcribeOnly: Bool = false
     ) async -> (ok: Bool, text: String?, transcribedOnly: Bool, error: String?) {
-        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/voice")
+        var comps = URLComponents()
+        comps.path = "/api/chat/\(chatId)/voice"
         var queryItems: [URLQueryItem] = [
             URLQueryItem(name: "projectId", value: projectId),
             URLQueryItem(name: "lang", value: lang)
@@ -5429,62 +5987,67 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if transcribeOnly {
             queryItems.append(URLQueryItem(name: "transcribeOnly", value: "1"))
         }
-        comps?.queryItems = queryItems
-        guard let url = comps?.url else { return (false, nil, false, "Invalid URL") }
+        comps.queryItems = queryItems
+        guard let pathAndQuery = comps.string else { return (false, nil, false, "Invalid URL") }
 
-        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
-        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        req.httpBody = audioData
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            let generator = UINotificationFeedbackGenerator()
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                if decoded?.transcribedOnly != true {
-                    generator.notificationOccurred(.success)
-                    invalidateChatETag(for: chatId)
-                    Task { await self.refreshStatus() }
-                }
-                return (true, decoded?.text, decoded?.transcribedOnly == true, nil)
-            } else {
-                generator.notificationOccurred(.error)
-                return (false, decoded?.text, false, decoded?.error ?? "Transcription error")
-            }
-        } catch {
+        guard let res = await performActionWithCloudFailover(
+            pathAndQuery: pathAndQuery,
+            method: "POST",
+            contentType: "audio/mp4",
+            body: audioData,
+            timeout: 30.0,
+            allowCloudFallback: true
+        ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, nil, false, "Cannot reach Mac")
+            return (false, nil, false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        let generator = UINotificationFeedbackGenerator()
+        if res.http.statusCode == 200, decoded?.ok == true {
+            if decoded?.transcribedOnly != true {
+                generator.notificationOccurred(.success)
+                invalidateChatETag(for: chatId)
+                Task { await self.refreshStatus() }
+            }
+            return (true, decoded?.text, decoded?.transcribedOnly == true, nil)
+        } else {
+            generator.notificationOccurred(.error)
+            return (false, decoded?.text, false, decoded?.error ?? "Transcription error")
         }
     }
 
     func createChatWithVoice(projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, chatId: String?, text: String?, error: String?) {
-        var comps = URLComponents(string: "\(baseURLString)/api/chat/new/voice")
-        comps?.queryItems = [
+        var comps = URLComponents()
+        comps.path = "/api/chat/new/voice"
+        comps.queryItems = [
             URLQueryItem(name: "projectId", value: projectId),
             URLQueryItem(name: "lang", value: lang)
         ]
-        guard let url = comps?.url else { return (false, nil, nil, "Invalid URL") }
+        guard let pathAndQuery = comps.string else { return (false, nil, nil, "Invalid URL") }
 
-        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
-        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        req.httpBody = audioData
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            let generator = UINotificationFeedbackGenerator()
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                generator.notificationOccurred(.success)
-                await refreshStatus()
-                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
-                return (true, cid, decoded?.text, nil)
-            } else {
-                generator.notificationOccurred(.error)
-                return (false, nil, decoded?.text, decoded?.error ?? "Transcription error")
-            }
-        } catch {
+        guard let res = await performActionWithCloudFailover(
+            pathAndQuery: pathAndQuery,
+            method: "POST",
+            contentType: "audio/mp4",
+            body: audioData,
+            timeout: 30.0,
+            allowCloudFallback: true
+        ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, nil, nil, "Cannot reach Mac")
+            return (false, nil, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        let generator = UINotificationFeedbackGenerator()
+        if res.http.statusCode == 200, decoded?.ok == true {
+            generator.notificationOccurred(.success)
+            await refreshStatus()
+            let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+            return (true, cid, decoded?.text, nil)
+        } else {
+            generator.notificationOccurred(.error)
+            return (false, nil, decoded?.text, decoded?.error ?? "Transcription error")
         }
     }
 
@@ -5595,9 +6158,6 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     func createChat(projectId: String, text: String, model: String? = nil) async -> (ok: Bool, chatId: String?, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, nil, "Empty message") }
-        guard let url = URL(string: "\(baseURLString)/api/chat/new") else {
-            return (false, nil, "Invalid URL")
-        }
 
         var payload: [String: Any] = [
             "text": trimmed,
@@ -5607,27 +6167,30 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !chosenModel.isEmpty {
             payload["model"] = chosenModel
         }
+        let bodyData = try? JSONSerialization.data(withJSONObject: payload)
 
-        var req = makeRequest(url: url, method: "POST", timeout: 15.0)
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            let generator = UINotificationFeedbackGenerator()
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                generator.notificationOccurred(.success)
-                Task { await self.refreshStatus() }
-                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
-                return (true, cid, nil)
-            } else {
-                generator.notificationOccurred(.error)
-                return (false, nil, decoded?.error ?? "Failed to create chat")
-            }
-        } catch {
+        guard let res = await performActionWithCloudFailover(
+            pathAndQuery: "/api/chat/new",
+            method: "POST",
+            contentType: "application/json; charset=utf-8",
+            body: bodyData,
+            timeout: 18.0,
+            allowCloudFallback: true
+        ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, nil, "Cannot reach Mac")
+            return (false, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        let generator = UINotificationFeedbackGenerator()
+        if res.http.statusCode == 200, decoded?.ok == true {
+            generator.notificationOccurred(.success)
+            Task { await self.refreshStatus() }
+            let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+            return (true, cid, nil)
+        } else {
+            generator.notificationOccurred(.error)
+            return (false, nil, decoded?.error ?? "Failed to create chat")
         }
     }
 
@@ -5642,7 +6205,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         forceSend: Bool = false
     ) async -> (ok: Bool, error: String?) {
         guard !fileData.isEmpty else { return (false, "Empty file") }
-        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/upload")
+        var comps = URLComponents()
+        comps.path = "/api/chat/\(chatId)/upload"
         var qItems = [
             URLQueryItem(name: "filename", value: filename),
             URLQueryItem(name: "projectId", value: projectId),
@@ -5656,31 +6220,33 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !chosenModel.isEmpty {
             qItems.append(URLQueryItem(name: "model", value: chosenModel))
         }
-        comps?.queryItems = qItems
-        guard let url = comps?.url else {
+        comps.queryItems = qItems
+        guard let pathAndQuery = comps.string else {
             return (false, "Invalid URL")
         }
 
-        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        req.httpBody = fileData
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            let generator = UINotificationFeedbackGenerator()
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                generator.notificationOccurred(.success)
-                invalidateChatETag(for: chatId)
-                Task { await self.refreshStatus() }
-                return (true, nil)
-            } else {
-                generator.notificationOccurred(.error)
-                return (false, decoded?.error ?? "Failed to upload file")
-            }
-        } catch {
+        guard let res = await performActionWithCloudFailover(
+            pathAndQuery: pathAndQuery,
+            method: "POST",
+            contentType: "application/octet-stream",
+            body: fileData,
+            timeout: 30.0,
+            allowCloudFallback: true
+        ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, "Cannot reach Mac")
+            return (false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        let generator = UINotificationFeedbackGenerator()
+        if res.http.statusCode == 200, decoded?.ok == true {
+            generator.notificationOccurred(.success)
+            invalidateChatETag(for: chatId)
+            Task { await self.refreshStatus() }
+            return (true, nil)
+        } else {
+            generator.notificationOccurred(.error)
+            return (false, decoded?.error ?? "Failed to upload file")
         }
     }
 
@@ -5694,7 +6260,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         model: String? = nil
     ) async -> (ok: Bool, chatId: String?, error: String?) {
         guard !fileData.isEmpty else { return (false, nil, "Empty file") }
-        var comps = URLComponents(string: "\(baseURLString)/api/chat/new/upload")
+        var comps = URLComponents()
+        comps.path = "/api/chat/new/upload"
         var qItems = [
             URLQueryItem(name: "filename", value: filename),
             URLQueryItem(name: "projectId", value: projectId),
@@ -5706,33 +6273,35 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if !chosenModel.isEmpty {
             qItems.append(URLQueryItem(name: "model", value: chosenModel))
         }
-        comps?.queryItems = qItems
-        guard let url = comps?.url else {
+        comps.queryItems = qItems
+        guard let pathAndQuery = comps.string else {
             return (false, nil, "Invalid URL")
         }
 
-        var req = makeRequest(url: url, method: "POST", timeout: 30.0)
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        req.httpBody = fileData
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            let generator = UINotificationFeedbackGenerator()
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                if autoSend {
-                    generator.notificationOccurred(.success)
-                    await refreshStatus()
-                }
-                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
-                return (true, cid, nil)
-            } else {
-                generator.notificationOccurred(.error)
-                return (false, nil, decoded?.error ?? "Failed to upload file")
-            }
-        } catch {
+        guard let res = await performActionWithCloudFailover(
+            pathAndQuery: pathAndQuery,
+            method: "POST",
+            contentType: "application/octet-stream",
+            body: fileData,
+            timeout: 30.0,
+            allowCloudFallback: true
+        ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, nil, "Cannot reach Mac")
+            return (false, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        let generator = UINotificationFeedbackGenerator()
+        if res.http.statusCode == 200, decoded?.ok == true {
+            if autoSend {
+                generator.notificationOccurred(.success)
+                await refreshStatus()
+            }
+            let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+            return (true, cid, nil)
+        } else {
+            generator.notificationOccurred(.error)
+            return (false, nil, decoded?.error ?? "Failed to upload file")
         }
     }
 
@@ -6008,7 +6577,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         let ctx: [String: Any] = [
             "hostAddress": hostAddress,
             "remoteURL": remoteURL,
-            "authToken": authToken
+            "authToken": authToken,
+            "cloudFallbackURL": cloudFallbackURL,
+            "cloudAuthToken": cloudAuthToken,
+            "cloudFallbackMode": cloudFallbackMode.rawValue
         ]
         try? wc.updateApplicationContext(ctx)
     }
