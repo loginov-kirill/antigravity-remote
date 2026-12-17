@@ -76,9 +76,16 @@ Run **Google Antigravity** (`agy` CLI on your existing **Google AI Ultra** subsc
 `sync_mac_to_hetzner.sh` automatically migrates and rebuilds native Linux environments for:
 - **Rewritten `~/.gemini/config/mcp_config.json` & `~/.gemini/antigravity-cli/mcp_config.json`**: Rewrites macOS `$HOME` -> `/home/agy` and macOS `node`/`uvx` paths -> Linux paths, filters out macOS-only USB `iphone` WDA MCP, and injects Linux env paths for `google_flow` (`:9222`), `telegram` (`tdlib-rpc-daemon.service`), `cognee` (`cognee-nightly-sync.timer` at `03:30`), `lifelog`, `day_copilot`, `social-media`, `zalo`, `whatsapp`, `travel_booking`, `stores_monetization`, `eng-live-mcp`, and `customs_declarant`.
 - **Global `platform-ban-guard` Hook (`~/.gemini/config/hooks.json`, `Law #10`)**: Registers `platform_ban_guard_hook.mjs` globally on `PreToolUse` without modifying tracked git files in `Projects/social-media`.
-- **24/7 Sidecar Cron Dispatcher (`agy-sidecar-scheduler.service`)**:
-  - Defaults `ENABLE_SOCIAL_SIDECARS=0` (single-active-host cutover fence so cloud crons never stack waves while MacBook social schedules are active; pure OAuth sidecars like `daily-gmail-triage` run immediately).
-  - Checks `/__proxy_health__`, all 7 circuit-breaker guard files (treating corrupt JSON as `automationBlocked: true` and linking `threads <-> instagram` + all FB/Marketplace guards), and enforces a global single-flight social mutex with `19m 13s .. 28m 47s` organic non-round jitter and `0` retries.
+- **24/7 Sidecar Cron Dispatcher (`agy-sidecar-scheduler.service`) & Unified Cutover (`unified_cron_cutover.py`)**:
+  - Defaults `ENABLE_SOCIAL_SIDECARS=0` AND `AGY_REQUIRE_LEADER_FENCE=1` (atomic `cron_leader_fence.json` single-leader lease fence so Cloud crons never overlap MacBook schedules during server provisioning).
+  - Enforces a **2-Layer Fail-Closed Datacenter-IP & ASN Firewall** (`chrome_proxy_forwarder.py` + `DatacenterIpFirewall`): verifies non-datacenter exit IP + ASN + ISP/Org over TLS/HTTPS (blocking Contabo, Hetzner, Netcup, AWS, DO, Cloudflare WARP, M247/Datacamp commercial VPNs, same-ASN proxies, and missing ASN metadata) across 40+ social/messaging/marketplace domains including `VK` (`vk.com`/`vk.ru`), `X`, `Instagram`, `Threads`, `Facebook`, `LinkedIn`, `Reddit`, `TikTok`, `YouTube`, `Zalo`, `WhatsApp`, and `Cho Tot`.
+  - Checks `/__proxy_health__`, all 7 circuit-breaker guard files (treating missing required or corrupt JSON as `automationBlocked: true` and linking `threads <-> instagram` + all FB/Marketplace guards), and enforces a cross-process `fcntl.flock` single-flight social mutex (`social_single_flight.lock` + `social_cooldown_state.json`) with `19m 13s .. 28m 47s` organic non-round jitter and `0` retries.
+  - CLI workflow (`unified_cron_cutover.py`):
+    * `python3 cloud-hetzner/unified_cron_cutover.py inventory`
+    * `python3 cloud-hetzner/unified_cron_cutover.py verify-no-overlap`
+    * `python3 cloud-hetzner/unified_cron_cutover.py stage-cloud-crontab --dry-run`
+    * `python3 cloud-hetzner/unified_cron_cutover.py cutover-to-cloud --pause-desktop --cloud-host agy@<SERVER_IPV4> --apply`
+    * `python3 cloud-hetzner/unified_cron_cutover.py rollback-to-mac --apply`
 
 ---
 
@@ -110,4 +117,5 @@ bash -n cloud-hetzner/sync_mac_to_hetzner.sh
 bash -n cloud-hetzner/agent_chrome_xvfb.sh
 bash -n cloud-hetzner/chrome_failclosed_launcher.sh
 python3 -m unittest discover -v -s cloud-hetzner/tests
+pytest -v cloud-hetzner/tests
 ```

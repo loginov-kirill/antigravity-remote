@@ -27,16 +27,68 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Tuple
 
 
 MACOS_ONLY_MCP_SERVERS: Set[str] = {"iphone"}
 MACOS_ONLY_SIDECARS: Set[str] = {"daily-health-sync"}
+_ORGANIC_MINUTES: Tuple[int, ...] = tuple(m for m in range(1, 60) if m % 5 != 0)
+
+
+def _jitter_round_sidecar_cron(sidecar_id: str, raw_sched: str, used_slots: Set[Tuple[str, int]]) -> str:
+    """Shift exact `:00`, `:15`, `:30`, `:45`, multiple-of-5, or `*/N` step cron minutes onto collision-free organic minutes."""
+    prefixes: List[str] = []
+    cron_tokens: List[str] = []
+    for tok in raw_sched.strip().split():
+        if tok.startswith(("CRON_TZ=", "TZ=")):
+            prefixes.append(tok)
+        else:
+            cron_tokens.append(tok)
+    if len(cron_tokens) != 5:
+        return raw_sched
+    min_f, hr_f, dom_f, mon_f, dow_f = cron_tokens
+    seed = int.from_bytes(hashlib.sha256(sidecar_id.encode("utf-8")).digest()[:4], "big")
+
+    def _pick(base_val: int) -> int:
+        ranked = sorted(_ORGANIC_MINUTES, key=lambda m: (abs(m - ((base_val + (seed % 7) + 3) % 60)), m))
+        for cand in ranked:
+            if (hr_f, cand) not in used_slots:
+                used_slots.add((hr_f, cand))
+                return cand
+        fallback = ranked[0]
+        used_slots.add((hr_f, fallback))
+        return fallback
+
+    if min_f.startswith("*/"):
+        try:
+            step = max(1, int(min_f.split("/", 1)[1]))
+        except ValueError:
+            step = 30
+        eff_step = max(12, step)
+        bases = list(range(3, 60, eff_step))[:5]
+        out_step_mins = sorted({_pick(b) for b in bases})
+        rebuilt_step = f"{','.join(str(x) for x in out_step_mins)} {hr_f} {dom_f} {mon_f} {dow_f}"
+        return (" ".join([*prefixes, rebuilt_step])).strip()
+
+    parts = [p.strip() for p in min_f.split(",") if p.strip()]
+    if not parts or not all(p.isdigit() for p in parts):
+        return raw_sched
+    out_mins: List[int] = []
+    for p in parts:
+        val = int(p)
+        if val % 5 == 0 or (hr_f, val) in used_slots:
+            out_mins.append(_pick(val))
+        else:
+            used_slots.add((hr_f, val))
+            out_mins.append(val)
+    rebuilt = f"{','.join(str(x) for x in sorted(set(out_mins)))} {hr_f} {dom_f} {mon_f} {dow_f}"
+    return (" ".join([*prefixes, rebuilt])).strip()
 
 
 def _rewrite_str(
@@ -125,6 +177,9 @@ def transform_mcp_config(
             "reddit",
             "hn_reddit",
             "youtube",
+            "vk",
+            "tiktok",
+            "chotot",
             "zalo",
             "whatsapp",
             "travel_booking",
@@ -289,11 +344,12 @@ def migrate_gemini_config_tree(
             )
             summary["migrated_projects"] += 1
 
-    # 4. Scheduled Sidecars (`sidecars/*/sidecar.json`)
+    # 4. Scheduled Sidecars (`sidecars/*/sidecar.json`) with organic non-round minute jitter (Global Rule 1)
     sc_src = src_config_dir / "sidecars"
     if sc_src.is_dir():
         sc_dst = dst_config_dir / "sidecars"
         sc_dst.mkdir(parents=True, exist_ok=True)
+        used_slots: Set[tuple[str, int]] = set()
         for sc_dir in sorted(sc_src.iterdir()):
             if not sc_dir.is_dir():
                 continue
@@ -305,6 +361,9 @@ def migrate_gemini_config_tree(
                 continue
             obj = json.loads(sj.read_text(encoding="utf-8"))
             rewritten_sc = _rewrite_value(obj, mac_home, linux_home)
+            sc_args = rewritten_sc.get("args")
+            if isinstance(sc_args, list) and len(sc_args) >= 2 and isinstance(sc_args[0], str):
+                sc_args[0] = _jitter_round_sidecar_cron(sc_dir.name, sc_args[0], used_slots)
             target_dir = sc_dst / sc_dir.name
             target_dir.mkdir(parents=True, exist_ok=True)
             (target_dir / "sidecar.json").write_text(
