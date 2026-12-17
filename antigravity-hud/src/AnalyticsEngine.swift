@@ -123,7 +123,8 @@ actor AnalyticsEngine {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return [
             "\(home)/.gemini/antigravity",
-            "\(home)/.gemini/antigravity-ide"
+            "\(home)/.gemini/antigravity-ide",
+            "\(home)/.gemini/antigravity-cli"
         ]
     }()
 
@@ -1426,16 +1427,23 @@ actor AnalyticsEngine {
 
             let id = Self.columnString(stmt, 0)
             guard !id.isEmpty else { continue }
+            let isCliDir = dataDir.hasSuffix("/antigravity-cli")
+            let stepCount = Int(sqlite3_column_int(stmt, 3))
+            if isCliDir && stepCount <= 0 {
+                // Skip 0-turn non-LLM CLI probes such as `agy -p /credits`
+                continue
+            }
             let rawTitle = Self.columnString(stmt, 1).trimmingCharacters(in: .whitespacesAndNewlines)
             let preview = Self.columnString(stmt, 2).trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = !rawTitle.isEmpty ? rawTitle : (!preview.isEmpty ? preview : "Chat")
-            let stepCount = Int(sqlite3_column_int(stmt, 3))
+            let defaultTitle = isCliDir ? "Background CLI Task" : "Chat"
+            let title = !rawTitle.isEmpty ? rawTitle : (!preview.isEmpty ? preview : defaultTitle)
             let workspaceUris = Self.columnString(stmt, 4)
             let projectId = Self.columnString(stmt, 5)
             let inputTimeStr = Self.columnString(stmt, 6)
             let modTimeStr = Self.columnString(stmt, 7)
 
-            let projectName = Self.parseProjectName(workspaceUris)
+            let parsedProj = Self.parseProjectName(workspaceUris)
+            let projectName = (isCliDir && (parsedProj == "Global" || parsedProj == "lifelog-agy-json")) ? "Background CLI" : parsedProj
             let lastUserInput = Self.parseFastSQLiteDate(inputTimeStr)
             let lastModified = Self.parseFastSQLiteDate(modTimeStr)
 
