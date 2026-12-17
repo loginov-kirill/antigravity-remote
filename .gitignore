@@ -33,3 +33,9 @@ LocalSecrets.json
 *.key
 *.p12
 *.mobileprovision
+
+# Python & Cloud Sync Local State
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.runtime_sync_state/
