@@ -11,6 +11,9 @@ final class BridgeClient: NSObject, ObservableObject {
     private static let defaultHostKey = "bridgeHostAddress"
     private static let remoteURLKey = "bridgeRemoteURL"
     private static let authTokenKey = "bridgeAuthToken"
+    private static let cloudFallbackURLKey = "bridgeCloudFallbackURLV1"
+    private static let cloudAuthTokenKey = "bridgeCloudAuthTokenV1"
+    private static let cloudFallbackModeKey = "bridgeCloudFallbackModeV1"
     private static let savedPhasesKey = "watchSavedChatPhasesV1"
     static let bgRefreshTaskId = "com.solotounicorn.AntigravityWatch.refresh"
     private static let fallbackDefaultHost = ""
@@ -33,7 +36,26 @@ final class BridgeClient: NSObject, ObservableObject {
         }
     }
 
+    @Published var cloudFallbackURL: String {
+        didSet {
+            UserDefaults.standard.set(cloudFallbackURL, forKey: Self.cloudFallbackURLKey)
+        }
+    }
+
+    @Published var cloudAuthToken: String {
+        didSet {
+            UserDefaults.standard.set(cloudAuthToken, forKey: Self.cloudAuthTokenKey)
+        }
+    }
+
+    @Published var cloudFallbackModeRaw: String {
+        didSet {
+            UserDefaults.standard.set(cloudFallbackModeRaw, forKey: Self.cloudFallbackModeKey)
+        }
+    }
+
     @Published var isUsingInternet = false
+    @Published var isUsingCloudFallback = false
     @Published var isConnected = false
     @Published var hostName = "Mac"
     @Published var activeChats: [WatchChatItem] = []
@@ -85,6 +107,9 @@ final class BridgeClient: NSObject, ObservableObject {
         let savedToken = (UserDefaults.standard.string(forKey: Self.authTokenKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultWatchToken = ""
         self.authToken = savedToken.isEmpty ? defaultWatchToken : savedToken
+        self.cloudFallbackURL = UserDefaults.standard.string(forKey: Self.cloudFallbackURLKey) ?? ""
+        self.cloudAuthToken = UserDefaults.standard.string(forKey: Self.cloudAuthTokenKey) ?? ""
+        self.cloudFallbackModeRaw = UserDefaults.standard.string(forKey: Self.cloudFallbackModeKey) ?? "auto"
         if let savedPhases = UserDefaults.standard.dictionary(forKey: Self.savedPhasesKey) as? [String: String],
            !savedPhases.isEmpty {
             self.previousPhases = savedPhases
@@ -96,7 +121,7 @@ final class BridgeClient: NSObject, ObservableObject {
         activateWatchConnectivity()
     }
 
-    private func normalizedBaseURL(from raw: String) -> String {
+    private func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
@@ -105,20 +130,34 @@ final class BridgeClient: NSObject, ObservableObject {
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return trimmed
         }
-        return "http://\(trimmed)"
+        return defaultHTTPS ? "https://\(trimmed)" : "http://\(trimmed)"
     }
 
     var lanBaseURLString: String { normalizedBaseURL(from: hostAddress) }
     var remoteBaseURLString: String { normalizedBaseURL(from: remoteURL) }
+    var cloudBaseURLString: String { normalizedBaseURL(from: cloudFallbackURL, defaultHTTPS: true) }
+
+    var isCloudFallbackAllowed: Bool {
+        cloudFallbackModeRaw != "macOnly" && !cloudBaseURLString.isEmpty
+    }
 
     var baseURLString: String {
+        if cloudFallbackModeRaw == "preferCloud", !cloudBaseURLString.isEmpty {
+            return cloudBaseURLString
+        }
+        if isUsingCloudFallback, isCloudFallbackAllowed {
+            return cloudBaseURLString
+        }
         if isUsingInternet, !remoteBaseURLString.isEmpty {
             return remoteBaseURLString
         }
         if !lanBaseURLString.isEmpty {
             return lanBaseURLString
         }
-        return remoteBaseURLString
+        if !remoteBaseURLString.isEmpty {
+            return remoteBaseURLString
+        }
+        return isCloudFallbackAllowed ? cloudBaseURLString : ""
     }
 
     private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
@@ -127,7 +166,11 @@ final class BridgeClient: NSObject, ObservableObject {
         if let timeout {
             req.timeoutInterval = timeout
         }
-        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cloud = cloudBaseURLString
+        let isCloudURL = !cloud.isEmpty && (url.absoluteString == cloud || url.absoluteString.hasPrefix("\(cloud)/") || url.absoluteString.hasPrefix("\(cloud)?"))
+        let overrideCloudTok = cloudAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let macTok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tok = isCloudURL ? (overrideCloudTok.isEmpty ? macTok : overrideCloudTok) : macTok
         if !tok.isEmpty {
             req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         }
@@ -222,20 +265,29 @@ final class BridgeClient: NSObject, ObservableObject {
     // MARK: - API Calls (Smart LAN + Internet Failover)
 
     func refreshStatus() async {
-        var candidates: [(isInternet: Bool, base: String, fastLAN: Bool)] = []
+        var candidates: [(isInternet: Bool, isCloud: Bool, base: String, fastLAN: Bool)] = []
         let lan = lanBaseURLString
         let remote = remoteBaseURLString
+        let cloud = cloudBaseURLString
 
-        if isUsingInternet {
-            if !remote.isEmpty { candidates.append((true, remote, false)) }
-            if !lan.isEmpty && lan != remote { candidates.append((false, lan, true)) }
+        if cloudFallbackModeRaw == "preferCloud", !cloud.isEmpty {
+            candidates.append((true, true, cloud, false))
         } else {
-            if !lan.isEmpty { candidates.append((false, lan, !remote.isEmpty)) }
-            if !remote.isEmpty && remote != lan { candidates.append((true, remote, false)) }
+            if isUsingInternet {
+                if !remote.isEmpty && remote != cloud { candidates.append((true, false, remote, false)) }
+                if !lan.isEmpty && lan != remote { candidates.append((false, false, lan, true)) }
+            } else {
+                if !lan.isEmpty { candidates.append((false, false, lan, !remote.isEmpty || isCloudFallbackAllowed)) }
+                if !remote.isEmpty && remote != lan && remote != cloud { candidates.append((true, false, remote, false)) }
+            }
+            if isCloudFallbackAllowed && !cloud.isEmpty {
+                candidates.append((true, true, cloud, false))
+            }
         }
 
         guard !candidates.isEmpty else {
             isConnected = false
+            isUsingCloudFallback = false
             lastError = "No Mac address set"
             return
         }
@@ -261,6 +313,7 @@ final class BridgeClient: NSObject, ObservableObject {
                 }
 
                 let decoded = try JSONDecoder().decode(WatchStatusResponse.self, from: data)
+                let resolvedCloud = candidate.isCloud || decoded.reportsCloudRuntime
                 let now = Date()
                 let liveActiveIds = Set(decoded.chats.filter(\.isLiveActive).map(\.id))
                 locallySeenCompletedAt = locallySeenCompletedAt.filter { id, ts in
@@ -307,15 +360,25 @@ final class BridgeClient: NSObject, ObservableObject {
                 }
 
                 self.isConnected = true
+                self.isUsingCloudFallback = resolvedCloud
                 self.isUsingInternet = candidate.isInternet
                 self.lastError = nil
                 self.hostName = decoded.hostName
-                if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   rawTunnel.hasPrefix("https://") {
-                    var cleanTunnel = rawTunnel
-                    while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
-                    if !cleanTunnel.isEmpty && self.remoteURL != cleanTunnel {
-                        self.remoteURL = cleanTunnel
+                if !resolvedCloud {
+                    if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       rawTunnel.hasPrefix("https://") {
+                        var cleanTunnel = rawTunnel
+                        while cleanTunnel.hasSuffix("/") { cleanTunnel.removeLast() }
+                        if !cleanTunnel.isEmpty && cleanTunnel != cloud && self.remoteURL != cleanTunnel {
+                            self.remoteURL = cleanTunnel
+                        }
+                    }
+                    if let advertisedCloud = decoded.cloudFallbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !advertisedCloud.isEmpty {
+                        let cleanCloud = normalizedBaseURL(from: advertisedCloud, defaultHTTPS: true)
+                        if !cleanCloud.isEmpty && self.cloudBaseURLString != cleanCloud {
+                            self.cloudFallbackURL = cleanCloud
+                        }
                     }
                 }
                 self.activeChats = sanitizedActive
@@ -445,15 +508,71 @@ final class BridgeClient: NSObject, ObservableObject {
         }
     }
 
+    private func performWatchWriteWithFailover(
+        pathAndQuery: String,
+        contentType: String,
+        body: Data?,
+        timeout: TimeInterval = 15.0
+    ) async -> (data: Data, http: HTTPURLResponse, usedCloud: Bool)? {
+        let cloud = cloudBaseURLString
+        if (cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback),
+           isCloudFallbackAllowed, !cloud.isEmpty,
+           let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
+            var req = makeRequest(url: cloudURL, method: "POST", timeout: timeout)
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                return (data, http, true)
+            }
+            return nil
+        }
+
+        var macBases: [String] = []
+        let primary = baseURLString
+        if !primary.isEmpty && primary != cloud { macBases.append(primary) }
+        let remote = remoteBaseURLString
+        if !remote.isEmpty && remote != cloud && !macBases.contains(remote) { macBases.append(remote) }
+        let lan = lanBaseURLString
+        if !lan.isEmpty && !macBases.contains(lan) { macBases.append(lan) }
+
+        for macBase in macBases {
+            guard let url = URL(string: "\(macBase)\(pathAndQuery)") else { continue }
+            let isLAN = (macBase == lan && macBase != remote)
+            var req = makeRequest(url: url, method: "POST", timeout: isLAN ? min(timeout, 3.0) : (isCloudFallbackAllowed ? min(timeout, 6.0) : timeout))
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            let activeSess = (isLAN && (macBases.count > 1 || isCloudFallbackAllowed)) ? lanSession : session
+            if let (data, resp) = try? await activeSess.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                if http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504 || http.statusCode == 530 {
+                    continue
+                }
+                return (data, http, false)
+            }
+        }
+
+        if isCloudFallbackAllowed, !cloud.isEmpty,
+           let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
+            var req = makeRequest(url: cloudURL, method: "POST", timeout: timeout)
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse {
+                if (200..<300).contains(http.statusCode) {
+                    self.isUsingCloudFallback = true
+                    self.isUsingInternet = true
+                    self.isConnected = true
+                }
+                return (data, http, true)
+            }
+        }
+        return nil
+    }
+
     func sendMessage(chatId: String, projectId: String, text: String, forceSend: Bool? = nil) async -> (ok: Bool, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, "Empty message") }
-        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/send") else {
-            return (false, "Invalid URL")
-        }
-
-        var req = makeRequest(url: url, method: "POST")
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
 
         var payload: [String: Any] = [
             "text": trimmed,
@@ -462,22 +581,26 @@ final class BridgeClient: NSObject, ObservableObject {
         if let forceSend {
             payload["forceSend"] = forceSend
         }
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        let bodyData = try? JSONSerialization.data(withJSONObject: payload)
 
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                WKInterfaceDevice.current().play(.success)
-                await refreshStatus()
-                return (true, nil)
-            } else {
-                WKInterfaceDevice.current().play(.failure)
-                return (false, decoded?.error ?? "Failed to send")
-            }
-        } catch {
+        guard let res = await performWatchWriteWithFailover(
+            pathAndQuery: "/api/chat/\(chatId)/send",
+            contentType: "application/json; charset=utf-8",
+            body: bodyData,
+            timeout: 15.0
+        ) else {
             WKInterfaceDevice.current().play(.failure)
-            return (false, "Cannot reach Mac")
+            return (false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        if res.http.statusCode == 200, decoded?.ok == true {
+            WKInterfaceDevice.current().play(.success)
+            await refreshStatus()
+            return (true, nil)
+        } else {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, decoded?.error ?? "Failed to send")
         }
     }
 
@@ -616,97 +739,97 @@ final class BridgeClient: NSObject, ObservableObject {
     }
 
     func sendVoice(chatId: String, projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, text: String?, error: String?) {
-        var comps = URLComponents(string: "\(baseURLString)/api/chat/\(chatId)/voice")
-        comps?.queryItems = [
+        var comps = URLComponents()
+        comps.path = "/api/chat/\(chatId)/voice"
+        comps.queryItems = [
             URLQueryItem(name: "projectId", value: projectId),
             URLQueryItem(name: "lang", value: lang)
         ]
-        guard let url = comps?.url else {
+        guard let pathAndQuery = comps.string else {
             return (false, nil, "Invalid URL")
         }
 
-        var req = makeRequest(url: url, method: "POST", timeout: 20.0)
-        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        req.httpBody = audioData
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                WKInterfaceDevice.current().play(.success)
-                await refreshStatus()
-                return (true, decoded?.text, nil)
-            } else {
-                WKInterfaceDevice.current().play(.failure)
-                return (false, decoded?.text, decoded?.error ?? "Transcription error")
-            }
-        } catch {
+        guard let res = await performWatchWriteWithFailover(
+            pathAndQuery: pathAndQuery,
+            contentType: "audio/mp4",
+            body: audioData,
+            timeout: 22.0
+        ) else {
             WKInterfaceDevice.current().play(.failure)
-            return (false, nil, "Cannot reach Mac")
+            return (false, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        if res.http.statusCode == 200, decoded?.ok == true {
+            WKInterfaceDevice.current().play(.success)
+            await refreshStatus()
+            return (true, decoded?.text, nil)
+        } else {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, decoded?.text, decoded?.error ?? "Transcription error")
         }
     }
 
     func createChat(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, nil, "Empty message") }
-        guard let url = URL(string: "\(baseURLString)/api/chat/new") else {
-            return (false, nil, "Invalid URL")
-        }
-
-        var req = makeRequest(url: url, method: "POST", timeout: 15.0)
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+        let bodyData = try? JSONSerialization.data(withJSONObject: [
             "text": trimmed,
             "projectId": projectId
         ])
 
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                WKInterfaceDevice.current().play(.success)
-                await refreshStatus()
-                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
-                return (true, cid, nil)
-            } else {
-                WKInterfaceDevice.current().play(.failure)
-                return (false, nil, decoded?.error ?? "Failed to create chat")
-            }
-        } catch {
+        guard let res = await performWatchWriteWithFailover(
+            pathAndQuery: "/api/chat/new",
+            contentType: "application/json; charset=utf-8",
+            body: bodyData,
+            timeout: 16.0
+        ) else {
             WKInterfaceDevice.current().play(.failure)
-            return (false, nil, "Cannot reach Mac")
+            return (false, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        if res.http.statusCode == 200, decoded?.ok == true {
+            WKInterfaceDevice.current().play(.success)
+            await refreshStatus()
+            let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+            return (true, cid, nil)
+        } else {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, decoded?.error ?? "Failed to create chat")
         }
     }
 
     func createChatWithVoice(projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, chatId: String?, text: String?, error: String?) {
-        var comps = URLComponents(string: "\(baseURLString)/api/chat/new/voice")
-        comps?.queryItems = [
+        var comps = URLComponents()
+        comps.path = "/api/chat/new/voice"
+        comps.queryItems = [
             URLQueryItem(name: "projectId", value: projectId),
             URLQueryItem(name: "lang", value: lang)
         ]
-        guard let url = comps?.url else {
+        guard let pathAndQuery = comps.string else {
             return (false, nil, nil, "Invalid URL")
         }
 
-        var req = makeRequest(url: url, method: "POST", timeout: 25.0)
-        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        req.httpBody = audioData
-
-        do {
-            let (data, response) = try await session.data(for: req)
-            let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                WKInterfaceDevice.current().play(.success)
-                await refreshStatus()
-                let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
-                return (true, cid, decoded?.text, nil)
-            } else {
-                WKInterfaceDevice.current().play(.failure)
-                return (false, nil, decoded?.text, decoded?.error ?? "Failed to create chat")
-            }
-        } catch {
+        guard let res = await performWatchWriteWithFailover(
+            pathAndQuery: pathAndQuery,
+            contentType: "audio/mp4",
+            body: audioData,
+            timeout: 25.0
+        ) else {
             WKInterfaceDevice.current().play(.failure)
-            return (false, nil, nil, "Cannot reach Mac")
+            return (false, nil, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        if res.http.statusCode == 200, decoded?.ok == true {
+            WKInterfaceDevice.current().play(.success)
+            await refreshStatus()
+            let cid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+            return (true, cid, decoded?.text, nil)
+        } else {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, decoded?.text, decoded?.error ?? "Failed to create chat")
         }
     }
 
@@ -844,6 +967,15 @@ final class BridgeClient: NSObject, ObservableObject {
         }
         if let token = ctx["authToken"] as? String {
             self.authToken = token
+        }
+        if let cloudURL = ctx["cloudFallbackURL"] as? String {
+            self.cloudFallbackURL = cloudURL
+        }
+        if let cloudTok = ctx["cloudAuthToken"] as? String {
+            self.cloudAuthToken = cloudTok
+        }
+        if let mode = ctx["cloudFallbackMode"] as? String, !mode.isEmpty {
+            self.cloudFallbackModeRaw = mode
         }
         Task { await self.refreshStatus() }
     }

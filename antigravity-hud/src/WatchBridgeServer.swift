@@ -226,6 +226,11 @@ final class WatchBridgeServer {
             "localPortsCount": LocalPortsMonitor.shared.devPorts.count,
             "activeDevTunnelsCount": RemoteTunnelManager.shared.devTunnelMap.count,
             "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
+            "runtimeRole": "mac",
+            "runtimeMode": "mac-hud",
+            "isCloudRuntime": false,
+            "cloudFallbackURL": RemoteTunnelManager.shared.normalizedCloudFallbackURL() ?? "",
+            "unavailableMacTools": [String](),
             "chats": activeChats,
             "recentChats": recentIdle,
             "todayChats": todayIdle,
@@ -658,11 +663,20 @@ final class WatchBridgeServer {
 
         // GET /api/ping
         if req.method == "GET" && req.path == "/api/ping" {
-            let tunnelURL = await MainActor.run { RemoteTunnelManager.shared.state.publicURL ?? "" }
+            let (tunnelURL, cloudURL) = await MainActor.run {
+                (
+                    RemoteTunnelManager.shared.state.publicURL ?? "",
+                    RemoteTunnelManager.shared.normalizedCloudFallbackURL() ?? ""
+                )
+            }
             return .json([
                 "ok": true,
                 "hostName": Self.cachedHostName,
                 "tunnelURL": tunnelURL,
+                "mode": "mac-hud",
+                "runtimeRole": "mac",
+                "isCloudRuntime": false,
+                "cloudFallbackURL": cloudURL,
                 "timestamp": iso.string(from: Date())
             ])
         }
@@ -1888,6 +1902,10 @@ final class WatchBridgeServer {
       .sel-row.picked{background:rgba(56,189,248,.16);outline:1px solid rgba(56,189,248,.45)}
       .sel-box{width:17px;height:17px;border-radius:5px;border:1.5px solid var(--muted);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex:0 0 auto;margin-top:2px}
       .sel-row.picked .sel-box{background:var(--cyan);border-color:var(--cyan);color:#04121d}
+      .cloud-banner{display:none;background:rgba(56,189,248,.11);border:1px solid rgba(56,189,248,.36);border-radius:14px;padding:10px 12px;margin:4px 0 8px}
+      .cloud-banner.show{display:block}
+      .cloud-b-title{font-size:12.5px;font-weight:700;color:var(--cyan);margin-bottom:3px}
+      .cloud-b-sub{font-size:11.5px;color:var(--muted);line-height:1.35}
     </style>
     </head>
     <body>
@@ -1895,6 +1913,10 @@ final class WatchBridgeServer {
       <h1>Antigravity</h1>
       <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
     </header>
+    <div id="cloudBanner" class="cloud-banner">
+      <div class="cloud-b-title">☁️ Cloud Fallback Active (Mac Offline)</div>
+      <div id="cloudBannerSub" class="cloud-b-sub">Unavailable until Mac wakes: Social Chrome :9222, Xcode/iPhone USB, Mac CoreAudio &amp; Keychain</div>
+    </div>
     <div id="labelFilterBar" class="label-strip"></div>
     <div id="list"></div>
 
@@ -2186,8 +2208,17 @@ final class WatchBridgeServer {
         }
         const d = await r.json();
         lastData = d;
+        const isCloud = !!(d.isCloudRuntime || d.runtimeRole === 'cloud' || String(d.runtimeMode||'').includes('linux') || String(d.runtimeMode||'').includes('cloud'));
         document.getElementById('dot').className = 'dot';
-        document.getElementById('host').textContent = d.hostName || 'Mac';
+        document.getElementById('dot').style.background = isCloud ? 'var(--cyan)' : 'var(--green)';
+        document.getElementById('host').textContent = (isCloud ? 'Cloud · ' : '') + (d.hostName || 'Mac');
+        const cb = document.getElementById('cloudBanner');
+        if(cb){
+          cb.className = isCloud ? 'cloud-banner show' : 'cloud-banner';
+          if(isCloud && Array.isArray(d.unavailableMacTools) && d.unavailableMacTools.length){
+            document.getElementById('cloudBannerSub').textContent = 'Unavailable until Mac wakes: ' + d.unavailableMacTools.join(', ');
+          }
+        }
         renderList(d);
         if(currentChat){
           const updated = allKnownChats(d).find(c=>c.id===currentChat.id);
