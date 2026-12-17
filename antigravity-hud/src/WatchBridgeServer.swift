@@ -338,15 +338,66 @@ final class WatchBridgeServer {
         let wantsClose = parsed.headers["connection"]?.lowercased().contains("close") == true
         let keepAlive = !wantsClose
 
-        Task { @MainActor in
-            let response = await self.routeRequest(parsed)
+        // Fast off-MainActor CORS preflight so high-concurrency agent bursts never stall preflights
+        if parsed.method == "OPTIONS" {
             self.sendHTTPResponse(
-                response,
+                HTTPResponse(statusCode: 204, statusText: "No Content", body: Data(), contentType: "text/plain"),
                 for: parsed,
                 on: connection,
                 keepAlive: keepAlive,
                 remainingBuffer: remaining
             )
+            return
+        }
+
+        let isPublicShell = parsed.method == "GET" && (parsed.path == "/" || parsed.path == "/index.html")
+        if !isPublicShell && !Self.isAuthorized(parsed) {
+            self.sendHTTPResponse(
+                .json([
+                    "ok": false,
+                    "error": "Authorization required (scan the QR code on your Mac)"
+                ], statusCode: 401, statusText: "Unauthorized"),
+                for: parsed,
+                on: connection,
+                keepAlive: false,
+                remainingBuffer: Data()
+            )
+            return
+        }
+
+        // Lock-free <1ms health probe directly on WatchBridge queue (zero @MainActor contention)
+        if parsed.method == "GET" && (parsed.path == "/api/health" || parsed.path == "/health") {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            self.sendHTTPResponse(
+                .json([
+                    "ok": true,
+                    "service": "antigravity-hud",
+                    "port": Int(self.port),
+                    "pid": Int(ProcessInfo.processInfo.processIdentifier),
+                    "hostName": Self.cachedHostName,
+                    "sseClients": self.sseClients.count,
+                    "timestampMs": nowMs
+                ]),
+                for: parsed,
+                on: connection,
+                keepAlive: keepAlive,
+                remainingBuffer: remaining
+            )
+            return
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            let response = await self.routeRequest(parsed)
+            self.queue.async { [weak self] in
+                self?.sendHTTPResponse(
+                    response,
+                    for: parsed,
+                    on: connection,
+                    keepAlive: keepAlive,
+                    remainingBuffer: remaining
+                )
+            }
         }
     }
 

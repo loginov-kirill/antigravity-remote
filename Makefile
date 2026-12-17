@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync doctor test-doctor
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -53,3 +53,9 @@ clean:
 test-cloud-sync:
 	bash -n cloud-sync/sync_agents.sh
 	python3 -m unittest discover -v -s cloud-sync/tests
+
+doctor:
+	/usr/bin/python3 harness_doctor.py
+
+test-doctor:
+	/usr/bin/python3 -m unittest discover -s tests -p "test_*.py" -v
