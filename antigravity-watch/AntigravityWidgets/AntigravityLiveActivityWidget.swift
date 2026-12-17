@@ -12,6 +12,8 @@ struct AntigravityWidgetsBundle: WidgetBundle {
         AntigravityLockScreenWidget()
         if #available(iOS 18.0, *) {
             NewChatControlWidget()
+            WalkAndTalkControlWidget()
+            SmartActionControlWidget()
         }
     }
 }
@@ -108,6 +110,60 @@ struct NewChatControlWidget: ControlWidget {
         }
         .displayName("New Chat")
         .description("Open Antigravity to start a new chat.")
+    }
+}
+
+@available(iOS 18.0, *)
+struct OpenWalkAndTalkControlIntent: AppIntent {
+    static var title: LocalizedStringResource = "Walk & Talk"
+    static var description = IntentDescription("Opens the AirPods Walk-and-Talk multi-idea voice channel.")
+    static var openAppWhenRun: Bool = true
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        .result(opensIntent: OpenURLIntent(URL(string: "antigravity-remote://walk-and-talk")!))
+    }
+}
+
+@available(iOS 18.0, *)
+struct WalkAndTalkControlWidget: ControlWidget {
+    static let kind: String = "com.solotounicorn.AntigravityRemote.WalkAndTalkControl"
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind) {
+            ControlWidgetButton(action: OpenWalkAndTalkControlIntent()) {
+                Label("Walk & Talk", systemImage: "airpodspro")
+            }
+        }
+        .displayName("Walk & Talk")
+        .description("Start the hands-free AirPods multi-idea voice dispatcher.")
+    }
+}
+
+@available(iOS 18.0, *)
+struct OpenSmartActionControlIntent: AppIntent {
+    static var title: LocalizedStringResource = "Smart Action"
+    static var description = IntentDescription("Opens the waiting agent chat, active Walk & Talk cockpit, or instant new chat.")
+    static var openAppWhenRun: Bool = true
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        .result(opensIntent: OpenURLIntent(URL(string: "antigravity-remote://smart-action")!))
+    }
+}
+
+@available(iOS 18.0, *)
+struct SmartActionControlWidget: ControlWidget {
+    static let kind: String = "com.solotounicorn.AntigravityRemote.SmartActionControl"
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind) {
+            ControlWidgetButton(action: OpenSmartActionControlIntent()) {
+                Label("Smart Action", systemImage: "bolt.sparkles.fill")
+            }
+        }
+        .displayName("Smart Action")
+        .description("Context-aware router: jumps to waiting agent approval, Walk & Talk, or New Chat.")
     }
 }
 

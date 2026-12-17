@@ -1,0 +1,53 @@
+# ==============================================================================
+# Second-Layer Cloud Ops Stack (`docker-compose.ops.yml`)
+# - Admin UIs bind strictly to `127.0.0.1` (accessed over Tailscale / SSH tunnel).
+# - Zero third-party social scraping; SearXNG disables social engines (`Law #3/#9`).
+# ==============================================================================
+
+services:
+  beszel:
+    image: henrygd/beszel:latest
+    container_name: agy-beszel
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - beszel_data:/beszel_data
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: agy-uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: agy-vaultwarden
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8222:80"
+    environment:
+      SIGNUPS_ALLOWED: "${VAULTWARDEN_SIGNUPS_ALLOWED:-false}"
+      WEBSOCKET_ENABLED: "true"
+      INVITATIONS_ALLOWED: "true"
+    volumes:
+      - vaultwarden_data:/data
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: agy-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      SEARXNG_BASE_URL: "http://127.0.0.1:18080/"
+    volumes:
+      - /var/lib/antigravity-cloud/searxng:/etc/searxng
+
+volumes:
+  beszel_data:
+  uptime_kuma_data:
+  vaultwarden_data:

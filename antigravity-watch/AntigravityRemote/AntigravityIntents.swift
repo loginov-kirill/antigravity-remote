@@ -618,11 +618,33 @@ struct StartWalkAndTalkIntent: AppIntent {
     }
 }
 
+@available(iOS 17.0, *)
+struct SmartActionButtonIntent: AppIntent {
+    static var title: LocalizedStringResource = "Smart Action Button Router"
+    static var description = IntentDescription("Context-aware iPhone Action Button router: opens an agent waiting for your input, resumes an active Walk & Talk session, or opens the instant New Chat composer.")
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        iOSBridgeClient.shared.triggerSmartActionRouter()
+        return .result()
+    }
+}
+
 // MARK: - App Shortcuts Registration
 
 @available(iOS 17.0, *)
 struct AntigravityShortcutsProvider: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: SmartActionButtonIntent(),
+            phrases: [
+                "Smart action in \(.applicationName)",
+                "Action router in \(.applicationName)"
+            ],
+            shortTitle: "Smart Action",
+            systemImageName: "bolt.circle.fill"
+        )
         AppShortcut(
             intent: StartWalkAndTalkIntent(),
             phrases: [

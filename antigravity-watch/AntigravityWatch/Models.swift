@@ -55,6 +55,7 @@ struct WatchStatusResponse: Codable {
     let localPortsCount: Int?
     let activeDevTunnelsCount: Int?
     let tunnelURL: String?
+    let tailscaleURL: String?
     let runtimeRole: String?
     let runtimeMode: String?
     let isCloudRuntime: Bool?

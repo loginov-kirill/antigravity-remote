@@ -86,19 +86,21 @@ public struct RendezvousEndpointBeacon: Codable, Equatable, Sendable {
     public let v: Int
     public let url: String
     public let lan: String
+    public let mesh: String?
     public let host: String
     public let ts: Double
     public let cloud: String?
     public let role: String?
 
     enum CodingKeys: String, CodingKey {
-        case v, url, lan, host, ts, cloud, role
+        case v, url, lan, mesh, host, ts, cloud, role
     }
 
     public init(
         v: Int = 1,
         url: String,
         lan: String,
+        mesh: String? = nil,
         host: String,
         ts: Double,
         cloud: String? = nil,
@@ -107,6 +109,7 @@ public struct RendezvousEndpointBeacon: Codable, Equatable, Sendable {
         self.v = v
         self.url = url
         self.lan = lan
+        self.mesh = mesh
         self.host = host
         self.ts = ts
         self.cloud = cloud
@@ -118,6 +121,7 @@ public struct RendezvousEndpointBeacon: Codable, Equatable, Sendable {
         self.v = try c.decodeIfPresent(Int.self, forKey: .v) ?? 1
         self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         self.lan = try c.decodeIfPresent(String.self, forKey: .lan) ?? ""
+        self.mesh = try c.decodeIfPresent(String.self, forKey: .mesh)
         self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? "Mac"
         self.ts = try c.decodeIfPresent(Double.self, forKey: .ts) ?? 0
         self.cloud = try c.decodeIfPresent(String.self, forKey: .cloud)
@@ -131,6 +135,7 @@ public struct RendezvousEndpointBeacon: Codable, Equatable, Sendable {
 
 public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     public var hostAddress: String
+    public var tailscaleAddress: String
     public var remoteURL: String
     public var authToken: String
     public var hostName: String
@@ -141,12 +146,13 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     public var cloudFallbackMode: CloudFallbackMode
 
     enum CodingKeys: String, CodingKey {
-        case hostAddress, remoteURL, authToken, hostName, preferInternet, rendezvousGistId
+        case hostAddress, tailscaleAddress, remoteURL, authToken, hostName, preferInternet, rendezvousGistId
         case cloudFallbackURL, cloudAuthToken, cloudFallbackMode
     }
 
     public init(
         hostAddress: String = "",
+        tailscaleAddress: String = "",
         remoteURL: String = "",
         authToken: String = SharedBridgeStore.defaultBootstrapAuthToken,
         hostName: String = "Mac",
@@ -157,6 +163,7 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         cloudFallbackMode: CloudFallbackMode = .auto
     ) {
         self.hostAddress = hostAddress
+        self.tailscaleAddress = tailscaleAddress
         self.remoteURL = remoteURL
         self.authToken = authToken
         self.hostName = hostName
@@ -170,6 +177,7 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.hostAddress = try c.decodeIfPresent(String.self, forKey: .hostAddress) ?? ""
+        self.tailscaleAddress = try c.decodeIfPresent(String.self, forKey: .tailscaleAddress) ?? ""
         self.remoteURL = try c.decodeIfPresent(String.self, forKey: .remoteURL) ?? ""
         let rawToken = (try c.decodeIfPresent(String.self, forKey: .authToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         self.authToken = rawToken.isEmpty ? SharedBridgeStore.defaultBootstrapAuthToken : rawToken
@@ -181,6 +189,24 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         self.cloudFallbackURL = rawCloud.isEmpty ? SharedBridgeStore.defaultCloudFallbackURL : rawCloud
         self.cloudAuthToken = (try c.decodeIfPresent(String.self, forKey: .cloudAuthToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         self.cloudFallbackMode = try c.decodeIfPresent(CloudFallbackMode.self, forKey: .cloudFallbackMode) ?? .auto
+    }
+
+    public static func isTailscaleMeshEndpoint(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let hostPart: String
+        if let comps = URLComponents(string: lower.contains("://") ? lower : "http://\(lower)"),
+           let h = comps.host {
+            hostPart = h
+        } else {
+            hostPart = String(lower.split(separator: ":").first ?? "")
+        }
+        if hostPart.hasSuffix(".ts.net") { return true }
+        let octets = hostPart.split(separator: ".").compactMap { Int($0) }
+        if octets.count == 4, octets[0] == 100, octets[1] >= 64, octets[1] <= 127 {
+            return true
+        }
+        return false
     }
 
     public static func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
@@ -199,12 +225,14 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
                 || lower.hasPrefix("192.168.")
                 || lower.hasPrefix("10.")
                 || lower.contains(".local")
+                || isTailscaleMeshEndpoint(lower)
             return looksLocal ? "http://\(trimmed)" : "https://\(trimmed)"
         }
         return "http://\(trimmed)"
     }
 
     public var lanBaseURL: String { Self.normalizedBaseURL(from: hostAddress) }
+    public var tailscaleBaseURL: String { Self.normalizedBaseURL(from: tailscaleAddress) }
     public var remoteBaseURL: String { Self.normalizedBaseURL(from: remoteURL) }
     public var cloudBaseURL: String { Self.normalizedBaseURL(from: cloudFallbackURL, defaultHTTPS: true) }
 
@@ -218,21 +246,26 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     }
 
     public var candidateBaseURLs: [(base: String, isLAN: Bool)] {
+        let mesh = tailscaleBaseURL
         let lan = lanBaseURL
         let remote = remoteBaseURL
         var list: [(String, Bool)] = []
+        // Tailscale WireGuard mesh works across both AP-isolated Wi-Fi and 5G/LTE with <15ms latency
+        if !mesh.isEmpty {
+            list.append((mesh, true))
+        }
         if preferInternet {
-            if !remote.isEmpty { list.append((remote, false)) }
-            if !lan.isEmpty && lan != remote { list.append((lan, true)) }
+            if !remote.isEmpty && !list.contains(where: { $0.0 == remote }) { list.append((remote, false)) }
+            if !lan.isEmpty && !list.contains(where: { $0.0 == lan }) { list.append((lan, true)) }
         } else {
-            if !lan.isEmpty { list.append((lan, true)) }
-            if !remote.isEmpty && remote != lan { list.append((remote, false)) }
+            if !lan.isEmpty && !list.contains(where: { $0.0 == lan }) { list.append((lan, true)) }
+            if !remote.isEmpty && !list.contains(where: { $0.0 == remote }) { list.append((remote, false)) }
         }
         return list
     }
 
     public var isConfigured: Bool {
-        !lanBaseURL.isEmpty || !remoteBaseURL.isEmpty || (isCloudFallbackAllowed && !cloudBaseURL.isEmpty)
+        !tailscaleBaseURL.isEmpty || !lanBaseURL.isEmpty || !remoteBaseURL.isEmpty || (isCloudFallbackAllowed && !cloudBaseURL.isEmpty)
     }
 }
 
@@ -968,6 +1001,13 @@ public enum SharedBridgeAPI {
                 let cleanCloud = SharedBridgeCredentials.normalizedBaseURL(from: cloudFromBeacon, defaultHTTPS: true)
                 if !cleanCloud.isEmpty && creds.cloudBaseURL != cleanCloud {
                     creds.cloudFallbackURL = cleanCloud
+                    SharedBridgeStore.saveCredentials(creds)
+                }
+            }
+            if let meshFromBeacon = beacon.mesh {
+                let cleanMesh = SharedBridgeCredentials.normalizedBaseURL(from: meshFromBeacon)
+                if !cleanMesh.isEmpty && creds.tailscaleBaseURL != cleanMesh {
+                    creds.tailscaleAddress = cleanMesh
                     SharedBridgeStore.saveCredentials(creds)
                 }
             }

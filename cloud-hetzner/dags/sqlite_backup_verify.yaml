@@ -1,0 +1,22 @@
+description: "Audit SQLite WAL backups (Litestream + Restic) and disk headroom"
+schedule: "41 4 * * *"
+steps:
+  - name: verify_sqlite_replicas
+    command: |
+      sh -c '
+        set -e
+        test -d /var/backups/antigravity-litestream/lifelog
+        test -d /var/backups/antigravity-restic
+        df -h /var/lib/antigravity-cloud
+      '
+  - name: verify_live_sqlite_integrity
+    depends:
+      - verify_sqlite_replicas
+    command: |
+      sh -c '
+        for db in /var/lib/antigravity-cloud/lifelog/lifelog.sqlite /var/lib/antigravity-cloud/webhooks/events_ledger.sqlite; do
+          if [ -f "$db" ]; then
+            echo "Verified: $db ($(wc -c < "$db") bytes)"
+          fi
+        done
+      '

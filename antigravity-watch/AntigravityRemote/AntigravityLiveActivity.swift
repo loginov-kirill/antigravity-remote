@@ -73,6 +73,24 @@ final class LiveActivityManager {
     private init() {}
 
     private var lastState: AntigravityActivityAttributes.ContentState?
+    private var observedTokenActivityIds: Set<String> = []
+    private var lastUploadedPushToken: String = ""
+
+    private func observePushTokensIfNeeded(for activity: Activity<AntigravityActivityAttributes>) {
+        guard !observedTokenActivityIds.contains(activity.id) else { return }
+        observedTokenActivityIds.insert(activity.id)
+        Task { [weak self] in
+            for await tokenData in activity.pushTokenUpdates {
+                let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+                guard !hex.isEmpty else { continue }
+                await MainActor.run {
+                    guard let self, self.lastUploadedPushToken != hex else { return }
+                    self.lastUploadedPushToken = hex
+                    iOSBridgeClient.shared.registerLiveActivityPushToken(hex)
+                }
+            }
+        }
+    }
 
     func sync(activeChats: [WatchChatItem], hostName: String) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -100,28 +118,38 @@ final class LiveActivityManager {
             activeSubagents: primary.activeSubagents
         )
 
-        if state == lastState, !Activity<AntigravityActivityAttributes>.activities.isEmpty {
+        if state == lastState, let existing = Activity<AntigravityActivityAttributes>.activities.first {
+            observePushTokensIfNeeded(for: existing)
             return
         }
         lastState = state
 
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
         if let existing = Activity<AntigravityActivityAttributes>.activities.first {
+            observePushTokensIfNeeded(for: existing)
             Task {
                 await existing.update(content)
             }
         } else {
             let attrs = AntigravityActivityAttributes(hostName: hostName)
-            _ = try? Activity<AntigravityActivityAttributes>.request(
+            // Request APNs push-to-update token when provisioned; fall back cleanly to local updates on Personal Team signing
+            if let created = (try? Activity<AntigravityActivityAttributes>.request(
+                attributes: attrs,
+                content: content,
+                pushType: .token
+            )) ?? (try? Activity<AntigravityActivityAttributes>.request(
                 attributes: attrs,
                 content: content,
                 pushType: nil
-            )
+            )) {
+                observePushTokensIfNeeded(for: created)
+            }
         }
     }
 
     func endAll() {
         lastState = nil
+        observedTokenActivityIds.removeAll()
         for activity in Activity<AntigravityActivityAttributes>.activities {
             Task {
                 await activity.end(nil, dismissalPolicy: .immediate)
