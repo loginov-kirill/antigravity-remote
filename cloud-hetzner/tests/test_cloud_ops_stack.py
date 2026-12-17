@@ -13,6 +13,7 @@ if str(CLOUD_DIR) not in sys.path:
 
 import agy_webhook_hub as wh
 import agy_doc_ocr_worker as ocr
+from agy_bridge_web import MOBILE_WEB_DASHBOARD_HTML
 
 
 class CloudOpsStackTests(unittest.TestCase):
@@ -132,6 +133,80 @@ class CloudOpsStackTests(unittest.TestCase):
             self.assertNotIn("loginov.ai", content)
             for forbidden in ("x.com", "twitter.com", "linkedin.com", "instagram.com", "facebook.com", "threads.com"):
                 self.assertNotIn(forbidden, content)
+
+    def test_bridge_web_dashboard_and_hq_dock_design_system(self) -> None:
+        html = MOBILE_WEB_DASHBOARD_HTML
+        # Dark & Light SystemBlocks tokens + dual theme key sync
+        for expected in (
+            '[data-theme="dark"]',
+            '[data-theme="light"]',
+            "--sb-bg: #0d0e11",
+            "--sb-panel: #14161b",
+            "--sb-surface: #181b21",
+            "--sb-bg: #f7f7f5",
+            "--sb-surface: #ffffff",
+            "--sb-surface-elevated: #f5f6f8",
+            "--sb-primary-bg:",
+            "--sb-primary-fg:",
+            "hq_theme",
+            "sysarch_theme",
+            "JetBrains+Mono",
+            "Inter",
+            "BRG",
+            "Cloud Bridge",
+            "bridge.hq.solotounicorn.com",
+            "https://hq.solotounicorn.com",
+            'placeholder="Message Cloud Agent..."',
+            "/__hq_dock.js",
+        ):
+            self.assertIn(expected, html)
+
+        # Forbidden legacy neon glow / provider-coupled copy
+        self.assertNotIn("0 0 8px", html)
+        self.assertNotIn("linear-gradient", html)
+        self.assertNotIn("radial-gradient", html)
+        self.assertNotIn("Message Antigravity on Hetzner...", html)
+
+        # 100% required DOM IDs preserved
+        required_ids = (
+            "hostTitle",
+            "connDot",
+            "connLbl",
+            "tab-active",
+            "tab-projects",
+            "labelBar",
+            "content",
+            "detail",
+            "dProj",
+            "dTitle",
+            "stopBtn",
+            "msgList",
+            "promptBox",
+            "newModal",
+            "newProjSelect",
+            "newCmdSelect",
+            "newPromptBox",
+        )
+        for dom_id in required_ids:
+            self.assertIn(f'id="{dom_id}"', html)
+
+        # Theme-aware Shadow DOM HQ dock
+        dock_js = (CLOUD_DIR / "hq-hub" / "dock.js").read_text(encoding="utf-8")
+        for token in (
+            "#181b21",
+            "#111317",
+            "#f3f4f6",
+            "#ffffff",
+            "#f1f2f5",
+            "#111318",
+            "MutationObserver",
+            "attributeFilter",
+            "data-theme",
+            "hq_theme",
+            "sysarch_theme",
+            "addEventListener('storage'",
+        ):
+            self.assertIn(token, dock_js)
 
 
 if __name__ == "__main__":
