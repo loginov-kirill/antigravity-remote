@@ -765,7 +765,9 @@ struct iOSContentView: View {
             .filter { item in
                 guard !trimmedSearch.isEmpty else { return true }
                 if item.title.localizedCaseInsensitiveContains(trimmedSearch)
-                    || item.projectName.localizedCaseInsensitiveContains(trimmedSearch) {
+                    || item.projectName.localizedCaseInsensitiveContains(trimmedSearch)
+                    || (item.displaySummary?.localizedCaseInsensitiveContains(trimmedSearch) ?? false)
+                    || (item.displayActionNeeded?.localizedCaseInsensitiveContains(trimmedSearch) ?? false) {
                     return true
                 }
                 if let tag = item.resolvedColorTag,
@@ -794,12 +796,16 @@ struct iOSContentView: View {
         }
     }
 
+    private func chatMatchesQuery(_ item: WatchChatItem, _ query: String) -> Bool {
+        item.title.localizedCaseInsensitiveContains(query)
+            || item.projectName.localizedCaseInsensitiveContains(query)
+            || (item.displaySummary?.localizedCaseInsensitiveContains(query) ?? false)
+            || (item.displayActionNeeded?.localizedCaseInsensitiveContains(query) ?? false)
+    }
+
     private var filteredActiveChats: [WatchChatItem] {
         guard !searchText.isEmpty else { return client.activeChats }
-        return client.activeChats.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText)
-                || $0.projectName.localizedCaseInsensitiveContains(searchText)
-        }
+        return client.activeChats.filter { chatMatchesQuery($0, searchText) }
     }
 
     private var filteredLiveChats: [WatchChatItem] {
@@ -813,10 +819,7 @@ struct iOSContentView: View {
     private var filteredRecentChats: [WatchChatItem] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return client.recentChats }
-        let localMatches = client.recentChats.filter {
-            $0.title.localizedCaseInsensitiveContains(trimmed)
-                || $0.projectName.localizedCaseInsensitiveContains(trimmed)
-        }
+        let localMatches = client.recentChats.filter { chatMatchesQuery($0, trimmed) }
         guard !client.searchedRecentChats.isEmpty else {
             return localMatches
         }
@@ -827,10 +830,7 @@ struct iOSContentView: View {
 
     private var filteredPinnedChats: [WatchChatItem] {
         guard !searchText.isEmpty else { return client.pinnedChats }
-        return client.pinnedChats.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText)
-                || $0.projectName.localizedCaseInsensitiveContains(searchText)
-        }
+        return client.pinnedChats.filter { chatMatchesQuery($0, searchText) }
     }
 
     private var filteredProjects: [WatchProjectGroup] {
@@ -842,7 +842,7 @@ struct iOSContentView: View {
                 if proj.name.localizedCaseInsensitiveContains(searchText) {
                     return proj
                 }
-                let matching = proj.chats.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
+                let matching = proj.chats.filter { chatMatchesQuery($0, searchText) }
                 guard !matching.isEmpty else { return nil }
                 return proj.replacingChats(
                     matching,
@@ -2390,16 +2390,28 @@ struct iOSContentView: View {
         let hasDraft = (draftBadge != nil)
         let isDone = client.isChatDone(chat.id)
         let resolvedLeading = leadingIndent ?? (showProject ? 16 : 32)
-        let rowVisualIdentity = "\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(chat.activeSubagents)|\(chat.lastModifiedAt)|\(chat.pinned)|\(chat.colorTag ?? "")|\(isDone)|\(chat.errorText ?? "")|\(unsentCount)|\(draftBadge ?? "")"
+        let summary = chat.displaySummary
+        let actionNeeded = chat.displayActionNeeded
+        let distinctSummary: String? = {
+            guard let s = summary,
+                  s.caseInsensitiveCompare(chat.title.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame else {
+                return nil
+            }
+            return s
+        }()
+        let hasCompletedCallout = chat.isCompleted && (distinctSummary != nil || actionNeeded != nil)
+        let hasIdlePreview = chat.isIdle && !hasDraft && ((!isDone && actionNeeded != nil) || distinctSummary != nil)
+        let rowVisualIdentity = "\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(distinctSummary ?? "")|\(actionNeeded ?? "")|\(chat.activeSubagents)|\(chat.lastModifiedAt)|\(chat.pinned)|\(chat.colorTag ?? "")|\(isDone)|\(chat.errorText ?? "")|\(unsentCount)|\(draftBadge ?? "")"
 
-        return HStack(alignment: .center, spacing: 8) {
+        return HStack(alignment: hasCompletedCallout ? .top : .center, spacing: 8) {
             if chat.isLiveActive || chat.isCompleted {
                 Circle()
                     .fill(chat.hasError ? Color.red : phaseColor(chat.phase))
                     .frame(width: 6, height: 6)
+                    .padding(.top, hasCompletedCallout ? 6 : 0)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: hasCompletedCallout ? 4 : 2.5) {
                 HStack(spacing: 5) {
                     if let tag = chat.resolvedColorTag {
                         Circle()
@@ -2417,9 +2429,58 @@ struct iOSContentView: View {
                             .foregroundStyle(Color.green.opacity(0.85))
                     }
                     Text(chat.title)
-                        .font(.system(size: 14, weight: .regular))
+                        .font(.system(size: 14, weight: chat.isCompleted ? .semibold : .regular))
                         .foregroundStyle(AGYTheme.textPrimary)
                         .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    if unsentCount > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(unsentCount > 1 ? "Unsent (\(unsentCount))" : "Unsent")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.red.opacity(0.16))
+                        .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
+                        .clipShape(Capsule())
+                    } else if chat.hasError {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            Task { _ = await client.retryChat(chatId: chat.id, projectId: chat.projectId) }
+                        } label: {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text("Retry")
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.red.opacity(0.16))
+                            .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else if chat.isWaiting {
+                        Text("Waiting for reply")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.orange.opacity(0.18))
+                            .overlay(Capsule().stroke(Color.orange.opacity(0.4), lineWidth: 1))
+                            .clipShape(Capsule())
+                    } else {
+                        Text(formatRelativeTime(chat.lastModifiedAt))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AGYTheme.textMuted)
+                    }
                 }
 
                 if showProject || chat.isLiveActive || chat.isCompleted || hasDraft {
@@ -2449,61 +2510,72 @@ struct iOSContentView: View {
                             }
                         } else if chat.isCompleted {
                             Text("Done ✓")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color.green.opacity(0.88))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.green.opacity(0.92))
                                 .lineLimit(1)
+                            if actionNeeded != nil {
+                                Text("· Action needed")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.orange)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(minLength: 8)
-
-            if unsentCount > 0 {
-                HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(unsentCount > 1 ? "Unsent (\(unsentCount))" : "Unsent")
-                        .font(.system(size: 10, weight: .bold))
-                }
-                .foregroundStyle(.red)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.red.opacity(0.16))
-                .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
-                .clipShape(Capsule())
-            } else if chat.hasError {
-                Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    Task { _ = await client.retryChat(chatId: chat.id, projectId: chat.projectId) }
-                } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 9.5, weight: .bold))
-                        Text("Retry")
-                            .font(.system(size: 10.5, weight: .bold))
+                if hasCompletedCallout {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let sum = distinctSummary {
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                Text("TL;DR")
+                                    .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                    .foregroundStyle(Color(red: 0.24, green: 0.88, blue: 0.54))
+                                Text(sum)
+                                    .font(.system(size: 12.5, weight: .regular))
+                                    .foregroundStyle(AGYTheme.textPrimary.opacity(0.92))
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        if let act = actionNeeded {
+                            HStack(alignment: .firstTextBaseline, spacing: 4.5) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(Color.orange)
+                                Text(act)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.60))
+                                    .lineLimit(1)
+                            }
+                        }
                     }
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(Color.red.opacity(0.16))
-                    .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
-                    .clipShape(Capsule())
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 5.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.green.opacity(0.08))
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(actionNeeded != nil && distinctSummary == nil ? Color.orange : Color(red: 0.24, green: 0.86, blue: 0.54))
+                            .frame(width: 2.5)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                } else if hasIdlePreview {
+                    if !isDone, let act = actionNeeded {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(act)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color.orange.opacity(0.92))
+                    } else if let sum = distinctSummary {
+                        Text(sum)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
-                .buttonStyle(.plain)
-            } else if chat.isWaiting {
-                Text("Waiting for reply")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.18))
-                    .overlay(Capsule().stroke(Color.orange.opacity(0.4), lineWidth: 1))
-                    .clipShape(Capsule())
-            } else {
-                Text(formatRelativeTime(chat.lastModifiedAt))
-                    .font(.system(size: 12))
-                    .foregroundStyle(AGYTheme.textMuted)
             }
         }
         .padding(.leading, resolvedLeading)
@@ -3979,6 +4051,9 @@ struct iOSChatDetailView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, 24)
                             } else {
+                                let lastAssistantMsgId = messages.last(where: {
+                                    !$0.isUser && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                })?.id
                                 ForEach(messages) { msg in
                                     if msg.isUser {
                                         // Understated matte-dark user bubble (+ attached photos/files)
@@ -4061,6 +4136,56 @@ struct iOSChatDetailView: View {
                                                         isSelecting: false
                                                     )
                                                 }
+                                            }
+
+                                            let isFinalAssistant = (msg.id == lastAssistantMsgId)
+                                            if isFinalAssistant,
+                                               !liveChat.isWorking,
+                                               msg.text.count > 220,
+                                               !ChatOutcomeFormatter.containsExplicitTLDR(msg.text),
+                                               let autoTLDR = liveChat.displaySummary {
+                                                VStack(alignment: .leading, spacing: 5) {
+                                                    HStack(spacing: 5) {
+                                                        Image(systemName: "checkmark.seal.fill")
+                                                            .font(.system(size: 11.5, weight: .semibold))
+                                                        Text("TL;DR")
+                                                            .font(.system(size: 12, weight: .bold))
+                                                    }
+                                                    .foregroundStyle(Color(red: 0.24, green: 0.86, blue: 0.54))
+
+                                                    Text(autoTLDR)
+                                                        .font(.system(size: 13.5, weight: .medium))
+                                                        .foregroundStyle(AGYTheme.textPrimary)
+                                                        .lineSpacing(2)
+                                                        .fixedSize(horizontal: false, vertical: true)
+
+                                                    if let act = liveChat.displayActionNeeded {
+                                                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                                            Image(systemName: "bolt.fill")
+                                                                .font(.system(size: 10, weight: .bold))
+                                                                .foregroundStyle(Color.orange)
+                                                            Text(act)
+                                                                .font(.system(size: 12.5, weight: .medium))
+                                                                .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.60))
+                                                                .fixedSize(horizontal: false, vertical: true)
+                                                        }
+                                                        .padding(.top, 2)
+                                                    }
+                                                }
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 8.5)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .background(Color(red: 0.24, green: 0.86, blue: 0.54).opacity(0.09))
+                                                .overlay(alignment: .leading) {
+                                                    RoundedRectangle(cornerRadius: 2)
+                                                        .fill(Color(red: 0.24, green: 0.86, blue: 0.54))
+                                                        .frame(width: 3)
+                                                }
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .stroke(Color(red: 0.24, green: 0.86, blue: 0.54).opacity(0.24), lineWidth: 1)
+                                                )
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                             }
 
                                             if !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -6304,7 +6429,8 @@ struct iOSChatDetailView: View {
             } else if shouldShowThinkingCard {
                 proxy.scrollTo("live-thinking", anchor: .bottom)
             } else if let last = messages.last {
-                proxy.scrollTo(last.id, anchor: .bottom)
+                let anchor: UnitPoint = (!last.isUser && !liveChat.isWorking && last.text.count > 700) ? .top : .bottom
+                proxy.scrollTo(last.id, anchor: anchor)
             }
         }
     }
@@ -8142,8 +8268,13 @@ private struct AGYMarkdownView: View, Equatable {
 
     @ViewBuilder
     private func markdownCalloutView(kind: String, text: String) -> some View {
+        let upperKind = kind.uppercased()
         let meta: (title: String, icon: String, color: Color) = {
-            switch kind.uppercased() {
+            switch upperKind {
+            case "TLDR":
+                return ("TL;DR", "checkmark.seal.fill", Color(red: 0.24, green: 0.86, blue: 0.54))
+            case "ACTION":
+                return ("Action Needed", "bolt.fill", Color.orange)
             case "NOTE":
                 return ("Note", "info.circle.fill", Color(red: 0.36, green: 0.68, blue: 0.98))
             case "TIP":
@@ -8177,8 +8308,8 @@ private struct AGYMarkdownView: View, Equatable {
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     inlineMarkdownText(
                         text,
-                        baseSize: 13.5,
-                        weight: .regular,
+                        baseSize: upperKind == "TLDR" ? 14 : 13.5,
+                        weight: upperKind == "TLDR" ? .medium : .regular,
                         color: AGYTheme.textPrimary
                     )
                     .lineSpacing(2.5)
@@ -8565,16 +8696,24 @@ private struct AGYMarkdownView: View, Equatable {
                 var kind = "QUOTE"
                 if let first = quoteLines.first {
                     let ft = first.trimmingCharacters(in: .whitespaces)
-                    for tag in ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"] {
-                        let marker = "[!\(tag)]"
-                        if ft.uppercased() == marker {
-                            kind = tag
-                            quoteLines.removeFirst()
-                            break
-                        } else if ft.uppercased().hasPrefix(marker + " ") {
-                            kind = tag
-                            quoteLines[0] = String(ft.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
-                            break
+                    if quoteLines.count == 1, let tldrBody = ChatOutcomeFormatter.parseTLDRLine(ft) {
+                        kind = "TLDR"
+                        quoteLines[0] = tldrBody
+                    } else if quoteLines.count == 1, let actBody = ChatOutcomeFormatter.parseActionLine(ft) {
+                        kind = "ACTION"
+                        quoteLines[0] = actBody
+                    } else {
+                        for tag in ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"] {
+                            let marker = "[!\(tag)]"
+                            if ft.uppercased() == marker {
+                                kind = tag
+                                quoteLines.removeFirst()
+                                break
+                            } else if ft.uppercased().hasPrefix(marker + " ") {
+                                kind = tag
+                                quoteLines[0] = String(ft.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
+                                break
+                            }
                         }
                     }
                 }
@@ -8622,6 +8761,20 @@ private struct AGYMarkdownView: View, Equatable {
                     blocks.append(.table(id: nextId, rows: rows))
                     nextId += 1
                 }
+                continue
+            }
+
+            // Scannable TL;DR and Action Needed callouts (supports paragraphs, headings, and bullets)
+            if let tldrBody = ChatOutcomeFormatter.parseTLDRLine(trimmed) {
+                blocks.append(.callout(id: nextId, kind: "TLDR", text: tldrBody))
+                nextId += 1
+                idx += 1
+                continue
+            }
+            if let actionBody = ChatOutcomeFormatter.parseActionLine(trimmed) {
+                blocks.append(.callout(id: nextId, kind: "ACTION", text: actionBody))
+                nextId += 1
+                idx += 1
                 continue
             }
 
@@ -8674,7 +8827,9 @@ private struct AGYMarkdownView: View, Equatable {
                     || isNumberedListStarter(next) != nil
                     || (next.hasPrefix("|") && next.hasSuffix("|"))
                     || next == "---"
-                    || next == "***" {
+                    || next == "***"
+                    || ChatOutcomeFormatter.parseTLDRLine(next) != nil
+                    || ChatOutcomeFormatter.parseActionLine(next) != nil {
                     break
                 }
                 paraLines.append(next)
