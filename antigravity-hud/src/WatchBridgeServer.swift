@@ -2214,12 +2214,41 @@ final class WatchBridgeServer {
       }
     }
 
+    function humanizeTldrText(raw){
+      let s = String(raw || '').replace(/\\\\\\$/g, '$').replace(/\\\\\\+/g, '+').replace(/\\\\_/g, '_').trim();
+      if(!s) return '';
+      s = s.replace(/(?:\\/Users\\/[^\\s,;)"'`]+|~\\/[^\\s,;)"'`]+)/g, m => m.split('#')[0].split('/').pop() || m);
+      s = s.replace(/^(?:в|во|in)\\s+(?:файлах?\\s+|files?\\s+)?`?[\\w.-]+\\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)(?:#L\\d+(?:-L?\\d+)?)?`?(?:\\s*(?:,|и|and)\\s*`?[\\w.-]+\\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)(?:#L\\d+(?:-L?\\d+)?)?`?)*\\s+/i, '');
+      s = s.replace(/\\(([^()]{1,140})\\)/g, (full, inner) => {
+        const parts = inner.split(/,\\s+/);
+        const kept = parts.filter(p => {
+          const t = p.trim().replace(/^[`"']+|[`"']+$/g, '');
+          if(!t) return false;
+          if(/^[\\w./~-]+\\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace)(?:#L\\d+(?:-L?\\d+)?)?$/i.test(t)) return false;
+          if(/^(?:SKILL|GEMINI|AGENTS|LESSONS_LEARNED)\\.md$/i.test(t)) return false;
+          if(/^(?:коммит|commit)?\\s*[0-9a-f]{7,40}$/i.test(t)) return false;
+          if(/^\\d+\\s*\\/\\s*\\d+\\s*(?:тест\\w*|tests?|checks?)/i.test(t)) return false;
+          if(/^(?:все\\s+)?(?:тесты|tests?|сборка|билд|build)\\s+(?:ок|ok|зеленые|зелёные|чист\\w*|прошл\\w*|passed|succeeded|clean|green)$/i.test(t)) return false;
+          if(/^(?:ветк\\w*|branch|worktree)?\\s*(?:feat|fix|chore|refactor|hotfix)\\/[\\w./-]+$/i.test(t)) return false;
+          return true;
+        });
+        if(kept.length === parts.length) return full;
+        return kept.length ? '(' + kept.join(', ') + ')' : '';
+      });
+      s = s.replace(/\\s+(?:в\\s+ветке|на\\s+ветке|в\\s+worktree|в|in\\s+branch|on\\s+branch|on|in)\\s+`?(?:feat|fix|chore|refactor|hotfix)\\/[\\w./-]+`?/gi, '');
+      s = s.replace(/[,;]\\s*\\d+\\s*\\/\\s*\\d+\\s*(?:тест\\w*|tests?)(?:\\s+(?:ок|ok|зеленые|зелёные|прошл\\w*|passed|green))?/gi, '');
+      s = s.replace(/[,;]\\s*(?:сборка|билд|build)\\s+(?:ок|ok|чист\\w*|прошл\\w*|passed|succeeded)/gi, '');
+      s = s.replace(/[,;]\\s*(?:коммит|commit)\\s+`?[0-9a-f]{7,40}`?/gi, '');
+      s = s.replace(/\\s{2,}/g, ' ').replace(/\\s+([.,;:!?])/g, '$1').trim();
+      return s ? (s.charAt(0).toUpperCase() + s.slice(1)) : '';
+    }
+
     function cleanSummary(c){
       const raw = String((c && c.summaryText) || '').trim();
-      if(raw && raw !== 'Idle' && raw !== 'Response ready' && raw !== 'Archived') return raw;
+      if(raw && raw !== 'Idle' && raw !== 'Response ready' && raw !== 'Archived') return humanizeTldrText(raw) || raw;
       if(c && (c.phase === 'completed' || c.phase === 'idle')){
         const fb = String(c.currentAction || '').trim();
-        if(fb && fb !== 'Idle' && fb !== 'Response ready' && fb !== 'Archived') return fb;
+        if(fb && fb !== 'Idle' && fb !== 'Response ready' && fb !== 'Archived') return humanizeTldrText(fb) || fb;
       }
       return '';
     }
@@ -2504,7 +2533,8 @@ final class WatchBridgeServer {
         return lines.map((ln, lIdx) => {
           const tldrM = ln.match(/^\\s*(?:>\\s*|#+\\s*|[-*•]\\s*)?(?:\\*\\*|__)?(?:tl;dr|tldr|итог|суть|коротко|bottom line|summary)(?:\\*\\*|__)?\\s*[:—–]\\s*(?:\\*\\*|__)?(.+)$/i);
           if(tldrM){
-            return `<div class="msg-tldr"><span class="tldr-lbl">TL;DR</span>${esc(tldrM[1].trim())}</div>`;
+            const cleanTldr = humanizeTldrText(tldrM[1].trim()) || tldrM[1].trim();
+            return `<div class="msg-tldr"><span class="tldr-lbl">TL;DR</span>${esc(cleanTldr)}</div>`;
           }
           const actM = ln.match(/^\\s*(?:>\\s*|#+\\s*|[-*•]\\s*)?(?:\\*\\*|__)?(?:от тебя|что нужно от тебя|нужно от тебя|action needed|need from you|needed from you|your action|action)(?:\\*\\*|__)?\\s*[:—–]\\s*(?:\\*\\*|__)?(.+)$/i);
           if(actM){

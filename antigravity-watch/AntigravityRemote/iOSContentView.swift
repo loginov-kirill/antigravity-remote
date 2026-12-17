@@ -8116,12 +8116,19 @@ private struct AGYMarkdownView: View, Equatable {
         }
 
         while i < chars.count {
+            if chars[i] == "\\" && i + 1 < chars.count && ["$", "+", "_", "*", "[", "]"].contains(chars[i + 1]) {
+                buffer.append(chars[i + 1])
+                i += 2
+                continue
+            }
+
             if chars[i] == "`" {
                 var j = i + 1
                 while j < chars.count && chars[j] != "`" { j += 1 }
                 if j < chars.count {
                     flushBuffer()
-                    let codeText = String(chars[(i + 1)..<j])
+                    let rawCode = String(chars[(i + 1)..<j])
+                    let codeText = rawCode.replacingOccurrences(of: "\\$", with: "$")
                     var codeAttrs: [NSAttributedString.Key: Any] = [
                         .font: UIFont.monospacedSystemFont(ofSize: baseSize - 1, weight: .medium),
                         .foregroundColor: UIColor(red: 0.87, green: 0.77, blue: 0.56, alpha: 1.0),
@@ -8366,13 +8373,20 @@ private struct AGYMarkdownView: View, Equatable {
         }
 
         while i < chars.count {
+            if chars[i] == "\\" && i + 1 < chars.count && ["$", "+", "_", "*", "[", "]"].contains(chars[i + 1]) {
+                buffer.append(chars[i + 1])
+                i += 2
+                continue
+            }
+
             // Inline code: `...`
             if chars[i] == "`" {
                 var j = i + 1
                 while j < chars.count && chars[j] != "`" { j += 1 }
                 if j < chars.count {
                     flushBuffer()
-                    let codeText = String(chars[(i + 1)..<j])
+                    let rawCode = String(chars[(i + 1)..<j])
+                    let codeText = rawCode.replacingOccurrences(of: "\\$", with: "$")
                     var seg = AttributedString(" \(codeText) ")
                     seg.font = .system(size: baseSize - 1, weight: .medium, design: .monospaced)
                     seg.foregroundColor = Color(red: 0.87, green: 0.77, blue: 0.56)
