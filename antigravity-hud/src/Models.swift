@@ -98,6 +98,8 @@ struct ChatActivity: Identifiable, Equatable {
     var pendingQuestionText: String? = nil
     var pendingQuestionOptions: [String] = []
     var errorText: String? = nil
+    var summaryText: String? = nil
+    var actionNeededText: String? = nil
     var isPinned: Bool = false
     var colorTag: String? = nil
     var isDone: Bool = false

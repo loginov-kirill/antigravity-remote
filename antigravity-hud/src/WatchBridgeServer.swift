@@ -1634,6 +1634,8 @@ final class WatchBridgeServer {
             "lastModifiedAt": iso.string(from: chat.lastModifiedAt),
             "pendingQuestionText": chat.pendingQuestionText ?? "",
             "errorText": chat.errorText ?? "",
+            "summaryText": chat.summaryText ?? "",
+            "actionNeededText": chat.actionNeededText ?? "",
             "isPinned": chat.isPinned || pinnedIds.contains(chat.id),
             "colorTag": resolvedColor,
             "isDone": resolvedDone
@@ -1888,6 +1890,11 @@ final class WatchBridgeServer {
       .sel-row.picked{background:rgba(56,189,248,.16);outline:1px solid rgba(56,189,248,.45)}
       .sel-box{width:17px;height:17px;border-radius:5px;border:1.5px solid var(--muted);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex:0 0 auto;margin-top:2px}
       .sel-row.picked .sel-box{background:var(--cyan);border-color:var(--cyan);color:#04121d}
+      .tldr-box{margin-top:6px;padding:6px 9px;border-left:2.5px solid var(--green);background:rgba(74,222,128,.09);border-radius:6px 10px 10px 6px;font-size:12.5px;line-height:1.35;color:var(--text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+      .tldr-lbl{font-size:10px;font-weight:800;letter-spacing:.4px;color:var(--green);margin-right:6px;text-transform:uppercase}
+      .act-need{margin-top:4px;padding:4px 8px;border-left:2.5px solid var(--orange);background:rgba(251,146,60,.12);border-radius:5px 9px 9px 5px;font-size:12px;line-height:1.3;color:#fed7aa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .msg-tldr{padding:8px 11px;margin:2px 0 6px;border-left:3px solid var(--green);background:rgba(74,222,128,.11);border-radius:6px 10px 10px 6px;font-size:14px;font-weight:500}
+      .msg-action{padding:7px 11px;margin:5px 0 2px;border-left:3px solid var(--orange);background:rgba(251,146,60,.13);border-radius:6px 10px 10px 6px;font-size:13.5px}
     </style>
     </head>
     <body>
@@ -2207,23 +2214,55 @@ final class WatchBridgeServer {
       }
     }
 
+    function cleanSummary(c){
+      const raw = String((c && c.summaryText) || '').trim();
+      if(raw && raw !== 'Idle' && raw !== 'Response ready' && raw !== 'Archived') return raw;
+      if(c && (c.phase === 'completed' || c.phase === 'idle')){
+        const fb = String(c.currentAction || '').trim();
+        if(fb && fb !== 'Idle' && fb !== 'Response ready' && fb !== 'Archived') return fb;
+      }
+      return '';
+    }
+
     function cardHTML(c, hidePin, inToday){
       const sub = c.activeSubagents > 0 ? `<span class="badge">+${c.activeSubagents}</span>` : '';
       const pin = (!hidePin && c.isPinned) ? `<span class="badge" style="background:rgba(251,146,60,.18);color:var(--orange)">Pinned</span>` : '';
       const dr = draftFor(c.id);
       const hasDraft = !!((dr.text && dr.text.trim()) || (dr.items && dr.items.length));
       const draftBadge = hasDraft ? `<span class="draft-tag">Draft${dr.items && dr.items.length ? ' · '+dr.items.length : ''}</span>` : '';
+      const donePill = c.isDone ? `<span class="badge" style="background:rgba(74,222,128,.16);color:var(--green)">✓</span>` : '';
       const doneBtn = inToday ? `<button type="button" class="done-btn" onclick='setChatDoneById(${JSON.stringify(c.id)}, true, event)'>✓ Done</button>` : '';
       const cHex = colorHex(c.colorTag);
       const cardStyle = cHex ? ` style="border-left:3px solid ${cHex};background:linear-gradient(90deg, ${cHex}18 0%, var(--card) 26%)"` : '';
       const cDot = cHex ? `<span class="c-dot" style="background:${cHex}"></span>` : '';
+      const tldr = cleanSummary(c);
+      const actNeed = String(c.actionNeededText || '').trim();
+      let subBlock = '';
+      if(c.phase === 'completed'){
+        if(tldr){
+          subBlock = `<div class="tldr-box"><span class="tldr-lbl">TL;DR</span>${esc(tldr)}</div>`;
+        } else {
+          subBlock = `<div class="act" style="color:var(--green)">Done ✓</div>`;
+        }
+        if(actNeed){
+          subBlock += `<div class="act-need"><strong style="color:var(--orange)">Action:</strong> ${esc(actNeed)}</div>`;
+        }
+      } else if(c.phase === 'idle'){
+        if(!c.isDone && actNeed){
+          subBlock = `<div class="act" style="color:var(--orange)">⚡ ${esc(actNeed)}</div>`;
+        } else if(tldr && tldr.toLowerCase() !== String(c.title || '').trim().toLowerCase()){
+          subBlock = `<div class="act">${esc(tldr)}</div>`;
+        }
+      } else {
+        subBlock = `<div class="act">${esc(c.currentAction)}</div>`;
+      }
       return `<div class="card"${cardStyle} onclick='openDetail(${JSON.stringify(c.id)})'>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${sub} ${pin} ${draftBadge}</div>
+          <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${donePill} ${sub} ${pin} ${draftBadge}</div>
           ${doneBtn}
         </div>
         <div class="title">${esc(c.title)}</div>
-        <div class="act">${esc(c.currentAction)}</div>
+        ${subBlock}
       </div>`;
     }
 
@@ -2463,6 +2502,17 @@ final class WatchBridgeServer {
       const formatAssistantBody = (text, mIdx) => {
         const lines = String(text || '').split('\\n');
         return lines.map((ln, lIdx) => {
+          const tldrM = ln.match(/^\\s*(?:>\\s*|#+\\s*|[-*•]\\s*)?(?:\\*\\*|__)?(?:tl;dr|tldr|итог|суть|коротко|bottom line|summary)(?:\\*\\*|__)?\\s*[:—–]\\s*(?:\\*\\*|__)?(.+)$/i);
+          if(tldrM){
+            return `<div class="msg-tldr"><span class="tldr-lbl">TL;DR</span>${esc(tldrM[1].trim())}</div>`;
+          }
+          const actM = ln.match(/^\\s*(?:>\\s*|#+\\s*|[-*•]\\s*)?(?:\\*\\*|__)?(?:от тебя|что нужно от тебя|нужно от тебя|action needed|need from you|needed from you|your action|action)(?:\\*\\*|__)?\\s*[:—–]\\s*(?:\\*\\*|__)?(.+)$/i);
+          if(actM){
+            const actBody = actM[1].trim();
+            if(!/^(?:none|nothing|nothing needed|no action needed|ничего|ничего не нужно|нет)\\.?$/i.test(actBody)){
+              return `<div class="msg-action"><strong style="color:var(--orange)">Action Needed:</strong> ${esc(actBody)}</div>`;
+            }
+          }
           const m = ln.match(/^\\s*(?:[-*•]|\\d+[.)])\\s+(.+)$/);
           if(!m) return esc(ln);
           const clean = m[1].replace(/^\\[[ xX]\\]\\s+/, '').trim();

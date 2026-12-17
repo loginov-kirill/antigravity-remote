@@ -616,6 +616,25 @@ private final class CDPPageSession: @unchecked Sendable {
           border: 1px solid rgba(56, 189, 248, 0.36);
           white-space: nowrap;
         }
+        .leading-relaxed.select-text p[data-agy-tldr="1"] {
+          border-left: 3px solid #22C55E;
+          background: rgba(34, 197, 94, 0.09);
+          border-radius: 5px 10px 10px 5px;
+          padding: 7px 11px;
+          margin: 2px 0 8px 0;
+        }
+        .leading-relaxed.select-text p[data-agy-action="1"],
+        .leading-relaxed.select-text li[data-agy-action="1"]:not([data-agy-selecting="1"]) {
+          border-left: 3px solid #F97316;
+          background: rgba(249, 115, 22, 0.10);
+          border-radius: 5px 9px 9px 5px;
+          padding-top: 4px !important;
+          padding-bottom: 4px !important;
+          padding-right: 10px !important;
+        }
+        .leading-relaxed.select-text p[data-agy-action="1"] {
+          padding-left: 10px !important;
+        }
         """)
 
         if config.listCheckboxes {
@@ -1577,7 +1596,7 @@ private final class CDPPageSession: @unchecked Sendable {
         let js = ###"""
         (() => {
           try {
-            const LIST_CHK_VER = 1;
+            const LIST_CHK_VER = 2;
             if (window.__AGY_HUD_LIST_CHK_VER__ === LIST_CHK_VER) {
               if (typeof window.__agyHudRefreshListCheckboxes === 'function') {
                 window.__agyHudRefreshListCheckboxes();
@@ -1945,7 +1964,45 @@ private final class CDPPageSession: @unchecked Sendable {
               return btn;
             }
 
+            function decorateOutcomeBlocks(rootEl) {
+              if (!rootEl) return;
+              const tldrRe = /^(?:tl;dr|tldr|итог|суть|коротко|bottom line|summary)\s*[:—–]\s*\S/i;
+              const actionRe = /^(?:от тебя|что нужно от тебя|нужно от тебя|action needed|need from you|needed from you|your action|action)\s*[:—–]\s*(.+)$/i;
+              const emptyActRe = /^(?:none|nothing|nothing needed|no action needed|ничего|ничего не нужно|ничего не требуется|нет)\.?$/i;
+
+              const paras = rootEl.querySelectorAll('.leading-relaxed.select-text p');
+              for (const p of paras) {
+                if (isInsideThinkingOrIgnored(p, rootEl)) continue;
+                const txt = (p.textContent || '').replace(/\s+/g, ' ').trim();
+                if (tldrRe.test(txt)) {
+                  if (p.getAttribute('data-agy-tldr') !== '1') p.setAttribute('data-agy-tldr', '1');
+                  if (p.hasAttribute('data-agy-action')) p.removeAttribute('data-agy-action');
+                } else {
+                  if (p.hasAttribute('data-agy-tldr')) p.removeAttribute('data-agy-tldr');
+                  const am = txt.match(actionRe);
+                  if (am && !emptyActRe.test(am[1].trim())) {
+                    if (p.getAttribute('data-agy-action') !== '1') p.setAttribute('data-agy-action', '1');
+                  } else if (p.hasAttribute('data-agy-action')) {
+                    p.removeAttribute('data-agy-action');
+                  }
+                }
+              }
+
+              const lis = rootEl.querySelectorAll('.leading-relaxed.select-text li');
+              for (const li of lis) {
+                if (isInsideThinkingOrIgnored(li, rootEl)) continue;
+                const ownTxt = extractOwnPlainText(li);
+                const am = ownTxt.match(actionRe);
+                if (am && !emptyActRe.test(am[1].trim())) {
+                  if (li.getAttribute('data-agy-action') !== '1') li.setAttribute('data-agy-action', '1');
+                } else if (li.hasAttribute('data-agy-action')) {
+                  li.removeAttribute('data-agy-action');
+                }
+              }
+            }
+
             function renderMessageDecorations(containerEl, cascadeId, msgId, items, isArtifact) {
+              decorateOutcomeBlocks(containerEl);
               const st = getCascadeState(cascadeId);
               const orderMap = getOrderMapForCascade(st);
               const isSelecting = st.selectingMsgIds.has(msgId);
@@ -2648,6 +2705,11 @@ private final class CDPPageSession: @unchecked Sendable {
                 li.removeAttribute('data-agy-has-selection');
                 li.removeAttribute('data-agy-selected');
                 li.removeAttribute('data-agy-order');
+                li.removeAttribute('data-agy-action');
+              });
+              document.querySelectorAll('[data-agy-tldr], [data-agy-action]').forEach(el => {
+                el.removeAttribute('data-agy-tldr');
+                el.removeAttribute('data-agy-action');
               });
             };
 

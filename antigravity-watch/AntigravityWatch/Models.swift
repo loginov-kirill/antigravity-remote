@@ -155,6 +155,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
     let lastModifiedAt: String
     let pendingQuestionText: String?
     let errorText: String?
+    let summaryText: String?
+    let actionNeededText: String?
     let isPinned: Bool?
     let colorTag: String?
     let isDone: Bool?
@@ -162,7 +164,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, projectName, projectId, stepCount, activeSubagents
         case currentAction, actionIcon, phase, startedAt, lastModifiedAt
-        case pendingQuestionText, errorText, isPinned, colorTag, isDone
+        case pendingQuestionText, errorText, summaryText, actionNeededText
+        case isPinned, colorTag, isDone
     }
 
     init(
@@ -179,6 +182,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         lastModifiedAt: String,
         pendingQuestionText: String?,
         errorText: String? = nil,
+        summaryText: String? = nil,
+        actionNeededText: String? = nil,
         isPinned: Bool? = nil,
         colorTag: String? = nil,
         isDone: Bool? = nil
@@ -196,6 +201,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.lastModifiedAt = lastModifiedAt
         self.pendingQuestionText = pendingQuestionText
         self.errorText = errorText
+        self.summaryText = summaryText
+        self.actionNeededText = actionNeededText
         self.isPinned = isPinned
         self.colorTag = colorTag
         self.isDone = isDone
@@ -216,6 +223,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.lastModifiedAt = try c.decodeIfPresent(String.self, forKey: .lastModifiedAt) ?? ""
         self.pendingQuestionText = try c.decodeIfPresent(String.self, forKey: .pendingQuestionText)
         self.errorText = try c.decodeIfPresent(String.self, forKey: .errorText)
+        self.summaryText = try c.decodeIfPresent(String.self, forKey: .summaryText)
+        self.actionNeededText = try c.decodeIfPresent(String.self, forKey: .actionNeededText)
         self.isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned)
         self.colorTag = try c.decodeIfPresent(String.self, forKey: .colorTag)
         self.isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone)
@@ -227,6 +236,34 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
     var hasError: Bool {
         guard let errorText else { return false }
         return !errorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var displaySummary: String? {
+        if let raw = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           raw != "Idle",
+           raw != "Response ready",
+           raw != "Archived" {
+            return raw
+        }
+        if (phase == "completed" || phase == "idle"),
+           !hasError {
+            let fallback = currentAction.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallback.isEmpty,
+               fallback != "Idle",
+               fallback != "Response ready",
+               fallback != "Archived",
+               fallback != "Done ✓" {
+                return fallback
+            }
+        }
+        return nil
+    }
+    var displayActionNeeded: String? {
+        guard let raw = actionNeededText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
     var isWaiting: Bool { phase == "waitingForUser" }
     var isRunning: Bool { phase == "running" }
@@ -251,6 +288,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             lastModifiedAt: lastModifiedAt,
             pendingQuestionText: pendingQuestionText,
             errorText: errorText,
+            summaryText: summaryText,
+            actionNeededText: actionNeededText,
             isPinned: pinned,
             colorTag: colorTag,
             isDone: isDone
@@ -272,6 +311,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             lastModifiedAt: lastModifiedAt,
             pendingQuestionText: pendingQuestionText,
             errorText: errorText,
+            summaryText: summaryText,
+            actionNeededText: actionNeededText,
             isPinned: isPinned,
             colorTag: ChatColorTag.from(nextColor)?.rawValue,
             isDone: isDone
@@ -293,6 +334,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             lastModifiedAt: lastModifiedAt,
             pendingQuestionText: pendingQuestionText,
             errorText: errorText,
+            summaryText: summaryText,
+            actionNeededText: actionNeededText,
             isPinned: isPinned,
             colorTag: colorTag,
             isDone: nextDone
@@ -314,6 +357,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             lastModifiedAt: lastModifiedAt,
             pendingQuestionText: nil,
             errorText: nil,
+            summaryText: nil,
+            actionNeededText: nil,
             isPinned: isPinned,
             colorTag: colorTag,
             isDone: isDone
@@ -331,6 +376,92 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         case "completed":      return "Done ✓"
         default:               return "Recent"
         }
+    }
+}
+
+enum ChatOutcomeFormatter {
+    private static let tldrPrefixes: [String] = [
+        "tl;dr", "tldr", "итог", "суть", "коротко", "bottom line", "summary"
+    ]
+
+    private static let actionPrefixes: [String] = [
+        "от тебя", "что нужно от тебя", "нужно от тебя",
+        "action needed", "need from you", "needed from you", "your action", "action"
+    ]
+
+    private static let emptyActionPhrases: Set<String> = [
+        "none", "nothing", "nothing needed", "no action", "no action needed", "n/a", "-",
+        "ничего", "ничего не нужно", "ничего не требуется", "нет"
+    ]
+
+    static func parsePrefixedCallout(_ rawLine: String, prefixes: [String], filterEmptyAction: Bool) -> String? {
+        var s = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+
+        while true {
+            let before = s
+            if s.hasPrefix(">") {
+                s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("#") {
+                s = String(s.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
+            } else if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
+                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            if s == before { break }
+        }
+
+        var hadBoldOpen = false
+        if s.hasPrefix("**") || s.hasPrefix("__") {
+            hadBoldOpen = true
+            s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        }
+
+        let lower = s.lowercased()
+        for prefix in prefixes {
+            guard lower.hasPrefix(prefix) else { continue }
+            var rest = String(s.dropFirst(prefix.count))
+            if hadBoldOpen && (rest.hasPrefix("**") || rest.hasPrefix("__")) {
+                rest = String(rest.dropFirst(2))
+            }
+            rest = rest.trimmingCharacters(in: .whitespaces)
+            guard rest.hasPrefix(":") || rest.hasPrefix("—") || rest.hasPrefix("–") else {
+                continue
+            }
+            rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if hadBoldOpen && (rest.hasPrefix("**") || rest.hasPrefix("__")) {
+                rest = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            guard !rest.isEmpty else { return nil }
+            if filterEmptyAction {
+                let norm = rest.trimmingCharacters(in: CharacterSet(charactersIn: ".! ")).lowercased()
+                if emptyActionPhrases.contains(norm)
+                    || norm.hasPrefix("ничего не нуж")
+                    || norm.hasPrefix("ничего не треб")
+                    || norm.hasPrefix("nothing need")
+                    || norm.hasPrefix("no action need") {
+                    return nil
+                }
+            }
+            return rest
+        }
+        return nil
+    }
+
+    static func parseTLDRLine(_ rawLine: String) -> String? {
+        parsePrefixedCallout(rawLine, prefixes: tldrPrefixes, filterEmptyAction: false)
+    }
+
+    static func parseActionLine(_ rawLine: String) -> String? {
+        parsePrefixedCallout(rawLine, prefixes: actionPrefixes, filterEmptyAction: true)
+    }
+
+    static func containsExplicitTLDR(_ markdown: String) -> Bool {
+        for line in markdown.components(separatedBy: "\n").prefix(12) {
+            if parseTLDRLine(line) != nil {
+                return true
+            }
+        }
+        return false
     }
 }
 

@@ -571,13 +571,25 @@ struct ChatRowView: View {
                 .lineLimit(compact ? 1 : 2)
 
             if !compact {
-                Text(chat.phaseLabel)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if !chat.done, let act = chat.displayActionNeeded, (chat.isCompleted || chat.isIdle) {
+                    Text("⚡ \(act)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                } else if let sum = chat.displaySummary, (chat.isCompleted || chat.isIdle) {
+                    Text(sum)
+                        .font(.system(size: 10))
+                        .foregroundStyle(chat.isCompleted ? Color.green.opacity(0.92) : .secondary)
+                        .lineLimit(chat.isCompleted ? 2 : 1)
+                } else {
+                    Text(chat.phaseLabel)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.vertical, 1)
-        .id("\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(chat.colorTag ?? "")")
+        .id("\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(chat.summaryText ?? "")|\(chat.actionNeededText ?? "")|\(chat.colorTag ?? "")")
     }
 }
