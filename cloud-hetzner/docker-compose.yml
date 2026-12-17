@@ -1,0 +1,155 @@
+# ==============================================================================
+# Provider-Agnostic Docker Compose Stack (Netcup RS 4000/8000, Contabo, Hetzner)
+# - Only Caddy exposes public ports 80/443 (TLS 1.3 + Edge Bearer Auth).
+# - Headed Google Chrome Stable (:9222) + Xvfb (:99) + x11vnc (:5901) + Proxy
+#   Firewall (:19223) share network namespace with `agy-linux-bridge` so all
+#   MCPs reach `http://127.0.0.1:9222` while VNC binds strictly to `127.0.0.1:5901`.
+# ==============================================================================
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    env_file:
+      - ./cloud.env
+    environment:
+      BRIDGE_UPSTREAM: agy-linux-bridge:17389
+      LIFELOG_UPSTREAM: lifelog-cloud-daemon:17420
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - agy-linux-bridge
+    networks:
+      - agy_internal
+
+  agy-linux-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5901:5901"
+    env_file:
+      - ./cloud.env
+    environment:
+      BRIDGE_BIND: 0.0.0.0
+      BRIDGE_PORT: "17389"
+      TRUST_LOOPBACK_WITHOUT_TOKEN: "0"
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini
+      - agy_chrome_profile:/home/agy/.config/google-flow-chrome
+      - agy_keyrings:/home/agy/.local/share/keyrings
+      - agy_projects:/home/agy/Projects
+      - agy_cloud_state:/var/lib/antigravity-cloud
+      - agy_google_creds:/home/agy/.google_workspace_mcp:ro
+    networks:
+      - agy_internal
+
+  agent-chrome-xvfb:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    network_mode: "service:agy-linux-bridge"
+    shm_size: "2gb"
+    env_file:
+      - ./cloud.env
+    command: ["/bin/bash", "/opt/agy-cloud-bridge/agent_chrome_xvfb.sh"]
+    volumes:
+      - agy_chrome_profile:/home/agy/.config/google-flow-chrome
+      - agy_keyrings:/home/agy/.local/share/keyrings
+    depends_on:
+      - agy-linux-bridge
+
+  agy-sidecar-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    network_mode: "service:agy-linux-bridge"
+    env_file:
+      - ./cloud.env
+    environment:
+      ANTIGRAVITY_BRIDGE_URL: http://127.0.0.1:17389
+      CHROME_PROXY_HEALTH_URL: http://127.0.0.1:19223/__proxy_health__
+    command: ["python3", "/opt/agy-cloud-bridge/agy_sidecar_scheduler.py"]
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini:ro
+      - agy_projects:/home/agy/Projects:ro
+    depends_on:
+      - agy-linux-bridge
+      - agent-chrome-xvfb
+
+  lifelog-cloud-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./cloud.env
+    environment:
+      LIFELOG_BIND: 0.0.0.0
+      LIFELOG_PORT: "17420"
+      LIFELOG_APP_SUPPORT_DIR: /var/lib/antigravity-cloud/lifelog
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        mkdir -p /var/lib/antigravity-cloud/lifelog
+        if [ ! -f /var/lib/antigravity-cloud/lifelog/daemon_state.json ]; then
+          printf '{"paused":false,"mac_capture":{"enabled":false}}\n' > /var/lib/antigravity-cloud/lifelog/daemon_state.json
+        fi
+        exec python3 /home/agy/Projects/lifelog/mac-daemon/lifelog_daemon.py
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini
+      - agy_projects:/home/agy/Projects
+      - agy_cloud_state:/var/lib/antigravity-cloud
+      - agy_google_creds:/home/agy/.google_workspace_mcp:ro
+    networks:
+      - agy_internal
+
+  day-copilot-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    working_dir: /home/agy/Projects/day-copilot
+    env_file:
+      - ./cloud.env
+    environment:
+      DAY_COPILOT_DATA_DIR: /var/lib/antigravity-cloud/day-copilot
+      LIFELOG_DB_PATH: /var/lib/antigravity-cloud/lifelog/lifelog.sqlite
+      LIFELOG_AUTH_TOKEN_PATH: /var/lib/antigravity-cloud/lifelog/auth_token.txt
+      ANTIGRAVITY_BRIDGE_URL: http://agy-linux-bridge:17389
+      LIFELOG_API_URL: http://lifelog-cloud-daemon:17420
+    command: ["python3", "-m", "day_copilot", "daemon", "--interval", "45"]
+    volumes:
+      - agy_gemini_home:/home/agy/.gemini
+      - agy_projects:/home/agy/Projects
+      - agy_cloud_state:/var/lib/antigravity-cloud
+      - agy_google_creds:/home/agy/.google_workspace_mcp:ro
+    depends_on:
+      - agy-linux-bridge
+      - lifelog-cloud-daemon
+    networks:
+      - agy_internal
+
+networks:
+  agy_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  agy_gemini_home:
+  agy_chrome_profile:
+  agy_keyrings:
+  agy_projects:
+  agy_cloud_state:
+  agy_google_creds:

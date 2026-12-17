@@ -1,0 +1,4204 @@
+#!/usr/bin/env python3
+"""
+Headless Linux `agy` CLI + Google AI Ultra Bridge Server (`agy_linux_bridge.py`).
+
+Runs 24/7 on a headless Linux server (e.g. Hetzner Cloud Ubuntu 24.04 LTS) on top of
+the official Antigravity CLI (`agy login --no-browser` with Google AI Ultra subscription)
+and exposes the exact REST + SSE wire protocol expected by:
+  - `AntigravityRemote` (native iOS 17+ app, `iOSBridgeClient.swift`)
+  - `AntigravityWatch` (native watchOS 10+ app, `BridgeClient.swift`)
+  - `AntigravityWidgets` & `AntigravityShare` (`SharedBridgeAPI` & `SharedRendezvousResolver`)
+  - `Day Copilot` & `Lifelog` cloud orchestrator daemons (`http://127.0.0.1:17389`)
+  - Embedded Mobile Web Dashboard (`GET /`)
+
+Zero third-party Python dependencies required (100% Python 3.10+ stdlib `asyncio` + `sqlite3`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import email.utils
+import gzip
+import json
+import mimetypes
+import os
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from agy_bridge_crypto import (  # noqa: E402
+    build_pairing_uri,
+    compute_fnv1a_etag,
+    constant_time_equals,
+    derive_ntfy_rendezvous_topic,
+    encrypt_rendezvous_beacon_envelope,
+    generate_secure_token,
+)
+from agy_bridge_web import MOBILE_WEB_DASHBOARD_HTML  # noqa: E402
+
+
+VALID_COLOR_TAGS = {"red", "orange", "yellow", "green", "blue", "purple", "pink"}
+
+DEFAULT_BUILTIN_COMMANDS: List[Dict[str, Any]] = [
+    {
+        "id": "cmd:goal",
+        "name": "goal",
+        "description": "Run until the specified goal is completely finished.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "timer",
+    },
+    {
+        "id": "cmd:compact",
+        "name": "compact",
+        "description": "Compact the conversation now (summarize history to free up context).",
+        "category": "command",
+        "source": "builtin",
+        "icon": "arrow.down.right.and.arrow.up.left",
+    },
+    {
+        "id": "cmd:schedule",
+        "name": "schedule",
+        "description": "Run an instruction on a recurring schedule or as a one-time timer.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "clock",
+    },
+    {
+        "id": "cmd:browser",
+        "name": "browser",
+        "description": "Invoke a browser agent for web tasks.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "globe",
+    },
+    {
+        "id": "cmd:plan",
+        "name": "plan",
+        "description": "Plan carefully before executing a task.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "list.bullet.rectangle",
+    },
+    {
+        "id": "cmd:grill-me",
+        "name": "grill-me",
+        "description": "Interview me to align on a plan.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "bubble.left.and.text.bubble.right",
+    },
+    {
+        "id": "cmd:teamwork-preview",
+        "name": "teamwork-preview",
+        "description": "Invoke a team of agents to autonomously tackle a project.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "person.3",
+    },
+    {
+        "id": "cmd:learn",
+        "name": "learn",
+        "description": "Reflect on recent successes or corrections to capture reusable rules.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "lightbulb",
+    },
+    {
+        "id": "cmd:boost",
+        "name": "boost",
+        "description": "Deep thinking, strategic planning, and rigorous verification.",
+        "category": "command",
+        "source": "builtin",
+        "icon": "bolt.fill",
+    },
+]
+
+FALLBACK_MODELS: List[Dict[str, Any]] = [
+    {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)", "effort": "High", "badge": "Ultra"},
+    {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)", "effort": "Medium", "badge": "Ultra"},
+    {"id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)", "effort": "Low", "badge": "Ultra"},
+    {"id": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)", "effort": "XHigh", "badge": "Ultra"},
+    {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)", "effort": "High", "badge": "Ultra"},
+    {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)", "effort": "Medium", "badge": "Ultra"},
+    {"id": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)", "effort": "Low", "badge": "Ultra"},
+    {"id": "gemini-4-hydrogen-xhigh", "name": "Gemini 4 Hydrogen (XHigh)", "effort": "XHigh", "badge": "Ultra"},
+    {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)", "effort": "High", "badge": "Ultra"},
+    {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)", "effort": "Medium", "badge": "Ultra"},
+    {"id": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)", "effort": "Low", "badge": "Ultra"},
+    {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)", "effort": None, "badge": "Swarm"},
+    {"id": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)", "effort": None, "badge": "Swarm"},
+    {"id": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)", "effort": "High", "badge": "3P"},
+    {"id": "claude-opus-5-5-medium", "name": "Claude Opus 5.5 (Medium)", "effort": "Medium", "badge": "3P"},
+    {"id": "claude-sonnet-5-5-high", "name": "Claude Sonnet 5.5 (High)", "effort": "High", "badge": "3P"},
+    {"id": "claude-sonnet-5-5-medium", "name": "Claude Sonnet 5.5 (Medium)", "effort": "Medium", "badge": "3P"},
+]
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+METADATA_BLOCK_RE = re.compile(
+    r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>",
+    re.DOTALL,
+)
+
+
+def utc_now_iso(ts: Optional[float] = None) -> str:
+    dt_obj = dt.datetime.fromtimestamp(ts if ts is not None else time.time(), tz=dt.timezone.utc)
+    return dt_obj.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def parse_iso_timestamp(raw: str) -> float:
+    s = (raw or "").strip()
+    if not s:
+        return 0.0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    # Handle SQLite `YYYY-MM-DD HH:MM:SS.ffffff+00:00` or `YYYY-MM-DD HH:MM:SS`
+    try:
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    except ValueError:
+        pass
+    # Trim >6 fractional digits (Go nanosecond timestamps like `.123456789+00:00`)
+    m = re.match(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\.(\d+)(.*)$", s)
+    if m:
+        head, frac, tz_tail = m.group(1), m.group(2)[:6], m.group(3)
+        try:
+            parsed = dt.datetime.fromisoformat(f"{head}.{frac}{tz_tail}")
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            return parsed.timestamp()
+        except ValueError:
+            pass
+    return 0.0
+
+
+def clean_user_prompt_text(raw: str) -> str:
+    text = raw or ""
+    m = USER_REQUEST_RE.search(text)
+    if m:
+        return m.group(1).strip()
+    stripped = METADATA_BLOCK_RE.sub("", text).strip()
+    return stripped or text.strip()
+
+
+def summarize_title_from_prompt(prompt: str) -> str:
+    cleaned = clean_user_prompt_text(prompt)
+    cleaned = re.sub(r"^/[a-zA-Z0-9_-]+\s+", "", cleaned).strip()
+    first_line = cleaned.splitlines()[0].strip() if cleaned else "New Conversation"
+    if len(first_line) > 76:
+        return first_line[:73].rstrip() + "..."
+    return first_line or "New Conversation"
+
+
+def tool_action_presentation(tool_name: str, params: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    params = params or {}
+    t = (tool_name or "").strip().lower()
+    if t in ("run_command", "notebook_execution", "send_command_input"):
+        summary = str(params.get("toolSummary") or params.get("CommandLine") or "Running command").strip()
+        if len(summary) > 64:
+            summary = summary[:61] + "..."
+        return (summary, "terminal")
+    if t in ("write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "sed_file"):
+        path = Path(str(params.get("Path") or params.get("TargetFile") or "")).name
+        return (f"Editing {path}" if path else "Editing files...", "pencil")
+    if t in ("read_file", "view_file", "list_dir", "find_by_name", "grep_search"):
+        path = Path(str(params.get("Path") or params.get("Query") or "")).name
+        return (f"Reading {path}" if path else "Inspecting workspace...", "doc.text.magnifyingglass")
+    if t in ("search_web", "read_url_content", "open_browser_url", "browser_subagent"):
+        return ("Browsing & researching...", "globe")
+    if t in ("invoke_subagent", "define_subagent", "manage_subagents"):
+        role = str(params.get("Role") or "subagent").strip()
+        return (f"Delegating to {role}...", "person.2.fill")
+    if t in ("ask_question", "ask_permission", "ask_custom_permission"):
+        return ("Waiting for your reply", "questionmark.circle.fill")
+    if t == "call_mcp_tool":
+        srv = params.get("ServerName") or "mcp"
+        tn = params.get("ToolName") or "tool"
+        return (f"Calling {srv}/{tn}...", "puzzlepiece.extension")
+    if t == "schedule":
+        return ("Waiting on scheduled timer...", "clock")
+    return (f"Running {tool_name}..." if tool_name else "Working...", "gearshape.2")
+
+
+def extract_markdown_images(text: str) -> List[Tuple[str, str]]:
+    """Balanced-bracket scanner for `![alt](target)` matching Lesson #15."""
+    out: List[Tuple[str, str]] = []
+    s = text or ""
+    n = len(s)
+    i = 0
+    while i < n - 4:
+        if s[i] == "!" and s[i + 1] == "[":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if s[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if s[j] == "[":
+                    depth += 1
+                elif s[j] == "]":
+                    depth -= 1
+                j += 1
+            if depth == 0 and j < n and s[j] == "(":
+                alt = s[i + 2 : j - 1]
+                p_depth = 1
+                k = j + 1
+                while k < n and p_depth > 0:
+                    if s[k] == "\\" and k + 1 < n:
+                        k += 2
+                        continue
+                    if s[k] == "(":
+                        p_depth += 1
+                    elif s[k] == ")":
+                        p_depth -= 1
+                    k += 1
+                if p_depth == 0:
+                    target = s[j + 1 : k - 1].strip()
+                    if target:
+                        out.append((alt.strip() or Path(target).name, target))
+                    i = k
+                    continue
+        i += 1
+    return out
+
+
+def extract_markdown_links(text: str) -> List[Tuple[str, str]]:
+    """Extract `[label](target)` links (excluding `![alt](src)` images)."""
+    out: List[Tuple[str, str]] = []
+    s = text or ""
+    n = len(s)
+    i = 0
+    while i < n - 3:
+        if s[i] == "[" and (i == 0 or s[i - 1] != "!"):
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if s[j] == "[":
+                    depth += 1
+                elif s[j] == "]":
+                    depth -= 1
+                j += 1
+            if depth == 0 and j < n and s[j] == "(":
+                label = s[i + 1 : j - 1]
+                p_depth = 1
+                k = j + 1
+                while k < n and p_depth > 0:
+                    if s[k] == "(":
+                        p_depth += 1
+                    elif s[k] == ")":
+                        p_depth -= 1
+                    k += 1
+                if p_depth == 0:
+                    target = s[j + 1 : k - 1].strip()
+                    if target:
+                        out.append((label, target))
+                    i = k
+                    continue
+        i += 1
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class BridgeConfig:
+    bind_host: str = "127.0.0.1"
+    port: int = 17389
+    host_name: str = field(default_factory=lambda: os.environ.get("BRIDGE_HOST_NAME") or socket.gethostname() or "Hetzner Cloud")
+    auth_token: str = ""
+    trust_loopback_without_token: bool = True
+    public_url: str = ""
+    rendezvous_gist_id: str = ""
+    publish_rendezvous: bool = False
+    agy_bin: str = ""
+    agy_cli_dir: Path = field(default_factory=lambda: Path.home() / ".gemini" / "antigravity-cli")
+    agy_desktop_dir: Path = field(default_factory=lambda: Path.home() / ".gemini" / "antigravity")
+    gemini_config_dir: Path = field(default_factory=lambda: Path.home() / ".gemini" / "config")
+    projects_root: Path = field(default_factory=lambda: Path.home() / "Projects")
+    data_dir: Path = field(default_factory=lambda: Path.home() / ".local" / "share" / "antigravity-cloud-bridge")
+    default_model: str = "gemini-4-carbon-high"
+    skip_permissions: bool = True
+    idle_process_ttl_sec: float = 1200.0
+    init_timeout_sec: float = 20.0
+
+    @classmethod
+    def from_env_and_args(cls, args: Optional[argparse.Namespace] = None) -> "BridgeConfig":
+        data_dir = Path(
+            (getattr(args, "data_dir", None) if args else None)
+            or os.environ.get("BRIDGE_DATA_DIR")
+            or str(Path.home() / ".local" / "share" / "antigravity-cloud-bridge")
+        ).expanduser()
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+        identity_path = data_dir / "bridge_identity.json"
+        saved_identity: Dict[str, str] = {}
+        if identity_path.is_file():
+            try:
+                saved_identity = json.loads(identity_path.read_text(encoding="utf-8"))
+            except Exception:
+                saved_identity = {}
+
+        token = (
+            (getattr(args, "auth_token", None) if args else None)
+            or os.environ.get("BRIDGE_AUTH_TOKEN", "").strip()
+            or saved_identity.get("authToken", "").strip()
+        )
+        if not token:
+            token = generate_secure_token(24)
+
+        gist_id = (
+            os.environ.get("RENDEZVOUS_GIST_ID", "").strip()
+            or saved_identity.get("gistId", "").strip()
+        )
+
+        # Persist 0600 identity backup so tokens survive restarts identically to RemoteTunnelManager
+        try:
+            identity_path.write_text(
+                json.dumps({"authToken": token, "gistId": gist_id}, indent=2),
+                encoding="utf-8",
+            )
+            os.chmod(identity_path, 0o600)
+        except OSError:
+            pass
+
+        agy_candidates = [
+            (getattr(args, "agy_bin", None) if args else None) or "",
+            os.environ.get("AGY_BIN", ""),
+            str(Path.home() / ".local" / "bin" / "agy"),
+            shutil.which("agy") or "",
+            "/usr/local/bin/agy",
+        ]
+        resolved_agy = next((c for c in agy_candidates if c and Path(c).is_file()), "agy")
+
+        public_url = (
+            (getattr(args, "public_url", None) if args else None)
+            or os.environ.get("PUBLIC_BRIDGE_URL", "").strip()
+        ).rstrip("/")
+
+        publish_rv_raw = os.environ.get("PUBLISH_RENDEZVOUS_BEACON", "auto").strip().lower()
+        publish_rv = (publish_rv_raw in ("1", "true", "yes")) or (publish_rv_raw == "auto" and bool(public_url))
+
+        return cls(
+            bind_host=(getattr(args, "bind", None) if args else None) or os.environ.get("BRIDGE_BIND", "127.0.0.1"),
+            port=int((getattr(args, "port", None) if args else None) or os.environ.get("BRIDGE_PORT", "17389")),
+            host_name=(
+                (getattr(args, "host_name", None) if args else None)
+                or os.environ.get("BRIDGE_HOST_NAME", "").strip()
+                or socket.gethostname()
+                or "Hetzner Cloud"
+            ),
+            auth_token=token,
+            trust_loopback_without_token=os.environ.get("TRUST_LOOPBACK_WITHOUT_TOKEN", "1").strip() not in ("0", "false", "no"),
+            public_url=public_url,
+            rendezvous_gist_id=gist_id,
+            publish_rendezvous=publish_rv,
+            agy_bin=resolved_agy,
+            agy_cli_dir=Path(os.environ.get("AGY_CLI_DIR", str(Path.home() / ".gemini" / "antigravity-cli"))).expanduser(),
+            agy_desktop_dir=Path(os.environ.get("AGY_DESKTOP_DIR", str(Path.home() / ".gemini" / "antigravity"))).expanduser(),
+            gemini_config_dir=Path(os.environ.get("GEMINI_CONFIG_DIR", str(Path.home() / ".gemini" / "config"))).expanduser(),
+            projects_root=Path(os.environ.get("PROJECTS_ROOT", str(Path.home() / "Projects"))).expanduser(),
+            data_dir=data_dir,
+            default_model=os.environ.get("AGY_DEFAULT_MODEL", "gemini-4-carbon-high").strip() or "gemini-4-carbon-high",
+            skip_permissions=os.environ.get("AGY_SKIP_PERMISSIONS", "1").strip() not in ("0", "false", "no"),
+            idle_process_ttl_sec=float(os.environ.get("AGY_IDLE_PROCESS_TTL_SEC", "1200")),
+            init_timeout_sec=float(os.environ.get("AGY_INIT_TIMEOUT_SEC", "20")),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Persistent Bridge State Store (WAL SQLite)
+# ---------------------------------------------------------------------------
+
+class BridgeStateStore:
+    """Durable WAL SQLite store for LWW colors, Done flags, pins, archives, read states, and local chat index."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=5.0)
+        self._conn.row_factory = sqlite3.Row
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._conn:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS kv_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_colors (
+                    chat_id TEXT PRIMARY KEY,
+                    color TEXT NOT NULL,
+                    updated_at_ms REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_done (
+                    chat_id TEXT PRIMARY KEY,
+                    done INTEGER NOT NULL,
+                    updated_at_ms REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_flags (
+                    chat_id TEXT PRIMARY KEY,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    deleted INTEGER NOT NULL DEFAULT 0,
+                    seen_completed_ts REAL NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS local_conversations (
+                    chat_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    project_name TEXT NOT NULL,
+                    workspace_path TEXT NOT NULL,
+                    model_slug TEXT NOT NULL,
+                    step_count INTEGER NOT NULL DEFAULT 1,
+                    started_at_ts REAL NOT NULL,
+                    last_modified_ts REAL NOT NULL,
+                    last_prompt TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        row = self._conn.execute("SELECT value FROM kv_settings WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO kv_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def get_colors(self) -> Tuple[Dict[str, str], Dict[str, float]]:
+        colors: Dict[str, str] = {}
+        ts_map: Dict[str, float] = {}
+        for r in self._conn.execute("SELECT chat_id, color, updated_at_ms FROM chat_colors"):
+            ts_map[r["chat_id"]] = float(r["updated_at_ms"])
+            if r["color"]:
+                colors[r["chat_id"]] = str(r["color"])
+        return colors, ts_map
+
+    def set_chat_color(self, chat_id: str, color: Optional[str], updated_at_ms: Optional[float] = None) -> str:
+        norm = (color or "").strip().lower()
+        if norm and norm not in VALID_COLOR_TAGS:
+            norm = ""
+        ts = float(updated_at_ms) if updated_at_ms is not None else (time.time() * 1000.0)
+        existing = self._conn.execute(
+            "SELECT color, updated_at_ms FROM chat_colors WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        if existing and updated_at_ms is not None and float(existing["updated_at_ms"]) > ts:
+            return str(existing["color"])
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO chat_colors(chat_id, color, updated_at_ms)
+                VALUES(?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET color=excluded.color, updated_at_ms=excluded.updated_at_ms
+                """,
+                (chat_id, norm, ts),
+            )
+        return norm
+
+    def get_done_states(self) -> Tuple[Dict[str, bool], Dict[str, float]]:
+        done_map: Dict[str, bool] = {}
+        ts_map: Dict[str, float] = {}
+        for r in self._conn.execute("SELECT chat_id, done, updated_at_ms FROM chat_done"):
+            cid = str(r["chat_id"])
+            ts_map[cid] = float(r["updated_at_ms"])
+            if int(r["done"]) != 0:
+                done_map[cid] = True
+        return done_map, ts_map
+
+    def set_chat_done(self, chat_id: str, done: bool, updated_at_ms: Optional[float] = None) -> bool:
+        ts = float(updated_at_ms) if updated_at_ms is not None else (time.time() * 1000.0)
+        existing = self._conn.execute(
+            "SELECT done, updated_at_ms FROM chat_done WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        if existing and updated_at_ms is not None and float(existing["updated_at_ms"]) > ts:
+            return bool(int(existing["done"]))
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO chat_done(chat_id, done, updated_at_ms)
+                VALUES(?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET done=excluded.done, updated_at_ms=excluded.updated_at_ms
+                """,
+                (chat_id, 1 if done else 0, ts),
+            )
+        return bool(done)
+
+    def _ensure_flag_row(self, chat_id: str) -> sqlite3.Row:
+        row = self._conn.execute("SELECT * FROM chat_flags WHERE chat_id = ?", (chat_id,)).fetchone()
+        if row:
+            return row
+        with self._conn:
+            self._conn.execute("INSERT OR IGNORE INTO chat_flags(chat_id) VALUES(?)", (chat_id,))
+        return self._conn.execute("SELECT * FROM chat_flags WHERE chat_id = ?", (chat_id,)).fetchone()
+
+    def set_pinned(self, chat_id: str, pinned: Optional[bool]) -> bool:
+        cur = self._ensure_flag_row(chat_id)
+        next_val = (not bool(cur["pinned"])) if pinned is None else bool(pinned)
+        with self._conn:
+            self._conn.execute("UPDATE chat_flags SET pinned = ? WHERE chat_id = ?", (1 if next_val else 0, chat_id))
+        return next_val
+
+    def set_archived(self, chat_id: str, archived: bool) -> None:
+        self._ensure_flag_row(chat_id)
+        with self._conn:
+            self._conn.execute("UPDATE chat_flags SET archived = ? WHERE chat_id = ?", (1 if archived else 0, chat_id))
+
+    def set_deleted(self, chat_id: str, deleted: bool = True) -> None:
+        self._ensure_flag_row(chat_id)
+        with self._conn:
+            self._conn.execute("UPDATE chat_flags SET deleted = ? WHERE chat_id = ?", (1 if deleted else 0, chat_id))
+
+    def mark_seen_completed(self, chat_id: str, ts: Optional[float] = None) -> None:
+        self._ensure_flag_row(chat_id)
+        val = float(ts if ts is not None else time.time())
+        with self._conn:
+            self._conn.execute(
+                "UPDATE chat_flags SET seen_completed_ts = MAX(seen_completed_ts, ?) WHERE chat_id = ?",
+                (val, chat_id),
+            )
+
+    def clear_seen_completed(self, chat_id: str) -> None:
+        self._ensure_flag_row(chat_id)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE chat_flags SET seen_completed_ts = 0 WHERE chat_id = ?",
+                (chat_id,),
+            )
+
+    def get_all_flags(self) -> Tuple[Set[str], Set[str], Set[str], Dict[str, float]]:
+        pinned: Set[str] = set()
+        archived: Set[str] = set()
+        deleted: Set[str] = set()
+        seen_ts: Dict[str, float] = {}
+        for r in self._conn.execute("SELECT chat_id, pinned, archived, deleted, seen_completed_ts FROM chat_flags"):
+            cid = str(r["chat_id"])
+            if int(r["pinned"]):
+                pinned.add(cid)
+            if int(r["archived"]):
+                archived.add(cid)
+            if int(r["deleted"]):
+                deleted.add(cid)
+            if float(r["seen_completed_ts"]) > 0:
+                seen_ts[cid] = float(r["seen_completed_ts"])
+        return pinned, archived, deleted, seen_ts
+
+    def upsert_local_conversation(
+        self,
+        chat_id: str,
+        title: str,
+        project_id: str,
+        project_name: str,
+        workspace_path: str,
+        model_slug: str,
+        step_count: int,
+        started_at_ts: float,
+        last_modified_ts: float,
+        last_prompt: str = "",
+    ) -> None:
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO local_conversations(
+                    chat_id, title, project_id, project_name, workspace_path,
+                    model_slug, step_count, started_at_ts, last_modified_ts, last_prompt
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE local_conversations.title END,
+                    project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE local_conversations.project_id END,
+                    project_name = CASE WHEN excluded.project_name != '' THEN excluded.project_name ELSE local_conversations.project_name END,
+                    workspace_path = CASE WHEN excluded.workspace_path != '' THEN excluded.workspace_path ELSE local_conversations.workspace_path END,
+                    model_slug = CASE WHEN excluded.model_slug != '' THEN excluded.model_slug ELSE local_conversations.model_slug END,
+                    step_count = MAX(local_conversations.step_count, excluded.step_count),
+                    last_modified_ts = MAX(local_conversations.last_modified_ts, excluded.last_modified_ts),
+                    last_prompt = CASE WHEN excluded.last_prompt != '' THEN excluded.last_prompt ELSE local_conversations.last_prompt END
+                """,
+                (
+                    chat_id,
+                    title,
+                    project_id,
+                    project_name,
+                    workspace_path,
+                    model_slug,
+                    max(1, step_count),
+                    started_at_ts,
+                    last_modified_ts,
+                    last_prompt,
+                ),
+            )
+
+    def list_local_conversations(self) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for r in self._conn.execute("SELECT * FROM local_conversations"):
+            out[str(r["chat_id"])] = dict(r)
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Project & Workspace Discovery Catalog
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ProjectEntry:
+    project_id: str
+    name: str
+    workspace_path: Path
+    is_automation: bool = False
+    mtime: float = 0.0
+
+
+class AgyWorkspaceCatalog:
+    """Discovers projects from `~/.gemini/config/projects/*.json` + git repos in `PROJECTS_ROOT`."""
+
+    def __init__(self, cfg: BridgeConfig) -> None:
+        self.cfg = cfg
+
+    def _remap_uri_to_local_path(self, raw_uri: str) -> Optional[Path]:
+        uri = (raw_uri or "").strip()
+        if not uri:
+            return None
+        if uri.startswith("file://"):
+            parsed = urllib.parse.urlparse(uri)
+            raw_path = urllib.parse.unquote(parsed.path)
+        else:
+            raw_path = uri
+        p = Path(raw_path)
+        if p.exists():
+            return p
+        # Remap migrated Mac `/Users/<user>/Projects/<repo>` -> Linux `<PROJECTS_ROOT>/<repo>`
+        parts = p.parts
+        if "Projects" in parts:
+            idx = parts.index("Projects")
+            rel = Path(*parts[idx + 1 :]) if idx + 1 < len(parts) else Path()
+            cand = self.cfg.projects_root / rel
+            if cand.exists():
+                return cand
+        cand_by_name = self.cfg.projects_root / p.name
+        if p.name and cand_by_name.exists():
+            return cand_by_name
+        return p
+
+    def load_projects(self) -> Tuple[Dict[str, ProjectEntry], Dict[str, ProjectEntry]]:
+        """Return `(projects_by_id, projects_by_workspace_str)`."""
+        sidecar_pids: Set[str] = set()
+        sidecar_names: Set[str] = set()
+        cfg_json_path = self.cfg.gemini_config_dir / "config.json"
+        if cfg_json_path.is_file():
+            try:
+                cfg_obj = json.loads(cfg_json_path.read_text(encoding="utf-8"))
+                for sc_name, sc_val in (cfg_obj.get("sidecars") or {}).items():
+                    sidecar_names.add(str(sc_name))
+                    if isinstance(sc_val, dict) and sc_val.get("projectId"):
+                        sidecar_pids.add(str(sc_val["projectId"]))
+            except Exception:
+                pass
+        sidecars_dir = self.cfg.gemini_config_dir / "sidecars"
+        if sidecars_dir.is_dir():
+            for child in sidecars_dir.iterdir():
+                if child.is_dir():
+                    sidecar_names.add(child.name)
+
+        by_id: Dict[str, ProjectEntry] = {}
+        by_ws: Dict[str, ProjectEntry] = {}
+        by_name_lower: Dict[str, ProjectEntry] = {}
+
+        projects_dir = self.cfg.gemini_config_dir / "projects"
+        if projects_dir.is_dir():
+            for jf in sorted(projects_dir.glob("*.json")):
+                try:
+                    obj = json.loads(jf.read_text(encoding="utf-8"))
+                    if obj.get("archived") is True:
+                        continue
+                    pid = str(obj.get("id") or jf.stem).strip()
+                    name = str(obj.get("name") or pid).strip()
+                    if not pid or not name:
+                        continue
+                    # Exclude empty `/` UI plugin placeholder sidecars per Lesson #14
+                    settings = obj.get("settings") or {}
+                    has_ws_only_key = "isWorkspaceOnly" in obj
+                    has_turbo = settings.get("artifactReviewMode") == "ARTIFACT_REVIEW_MODE_TURBO"
+                    is_auto = (
+                        pid in sidecar_pids
+                        or name in sidecar_names
+                        or "/" in name
+                        or (not has_ws_only_key and has_turbo)
+                    )
+                    ws_path: Optional[Path] = None
+                    for res in ((obj.get("projectResources") or {}).get("resources") or []):
+                        if not isinstance(res, dict):
+                            continue
+                        uri = (
+                            ((res.get("gitFolder") or {}).get("folderUri"))
+                            or res.get("folderUri")
+                            or ""
+                        )
+                        mapped = self._remap_uri_to_local_path(str(uri))
+                        if mapped is not None:
+                            ws_path = mapped
+                            if mapped.exists():
+                                break
+                    if ws_path is None:
+                        ws_path = self.cfg.projects_root / name
+                    entry = ProjectEntry(
+                        project_id=pid,
+                        name=name,
+                        workspace_path=ws_path,
+                        is_automation=is_auto,
+                        mtime=jf.stat().st_mtime,
+                    )
+                    by_id[pid] = entry
+                    by_name_lower[name.lower()] = entry
+                    if not is_auto:
+                        by_ws[str(ws_path.resolve()) if ws_path.exists() else str(ws_path)] = entry
+                except Exception:
+                    continue
+
+        # Also auto-discover git directories inside `PROJECTS_ROOT`
+        if self.cfg.projects_root.is_dir():
+            for child in sorted(self.cfg.projects_root.iterdir()):
+                if not child.is_dir() or child.name.startswith("."):
+                    continue
+                resolved_str = str(child.resolve())
+                if resolved_str in by_ws or child.name.lower() in by_name_lower:
+                    existing = by_ws.get(resolved_str) or by_name_lower.get(child.name.lower())
+                    if existing and not existing.workspace_path.exists():
+                        existing.workspace_path = child
+                    by_ws[resolved_str] = existing  # type: ignore
+                    continue
+                if (child / ".git").exists():
+                    pid = child.name
+                    entry = ProjectEntry(
+                        project_id=pid,
+                        name=child.name,
+                        workspace_path=child,
+                        is_automation=False,
+                        mtime=child.stat().st_mtime,
+                    )
+                    by_id[pid] = entry
+                    by_ws[resolved_str] = entry
+                    by_name_lower[child.name.lower()] = entry
+
+        return by_id, by_ws
+
+    def resolve_project(self, project_id_or_name: str) -> ProjectEntry:
+        by_id, _ = self.load_projects()
+        key = (project_id_or_name or "").strip()
+        if key and key in by_id:
+            return by_id[key]
+        key_lower = key.lower()
+        for entry in by_id.values():
+            if entry.name.lower() == key_lower:
+                return entry
+        if key:
+            cand = self.cfg.projects_root / key
+            if cand.is_dir():
+                return ProjectEntry(project_id=key, name=cand.name, workspace_path=cand)
+        default_ws = self.cfg.projects_root if self.cfg.projects_root.is_dir() else Path.home()
+        return ProjectEntry(project_id=key or "global", name=key or "Global", workspace_path=default_ws)
+
+    def discover_slash_commands(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        commands = [dict(c) for c in DEFAULT_BUILTIN_COMMANDS]
+        seen = {c["name"] for c in commands}
+        skill_roots = [
+            self.cfg.gemini_config_dir / "skills",
+            self.cfg.agy_cli_dir / "builtin" / "skills",
+            self.cfg.agy_desktop_dir / "builtin" / "skills",
+        ]
+        if project_id:
+            proj = self.resolve_project(project_id)
+            if proj.workspace_path.is_dir():
+                skill_roots.insert(0, proj.workspace_path / ".agents" / "skills")
+                skill_roots.insert(1, proj.workspace_path / ".gemini" / "skills")
+
+        for root in skill_roots:
+            if not root.is_dir():
+                continue
+            for skill_md in sorted(root.glob("*/SKILL.md")):
+                name = skill_md.parent.name
+                if name in seen:
+                    continue
+                desc = f"Activate the {name} skill."
+                try:
+                    head = skill_md.read_text(encoding="utf-8", errors="replace")[:1200]
+                    m = re.search(r"^description:\s*(.+)$", head, re.MULTILINE)
+                    if m:
+                        desc = m.group(1).strip().strip('"').strip("'")
+                except Exception:
+                    pass
+                seen.add(name)
+                commands.append(
+                    {
+                        "id": f"skill:{name}",
+                        "name": name,
+                        "description": desc[:160],
+                        "category": "skill",
+                        "source": root.name,
+                        "icon": "sparkles",
+                    }
+                )
+        return commands
+
+
+# ---------------------------------------------------------------------------
+# Read-Only SQLite + Transcript Inspector & Analytics Engine
+# ---------------------------------------------------------------------------
+
+class AgyTranscriptInspector:
+    """Reads `conversation_summaries.db` (strictly `mode=ro`) and `brain/<id>/.../transcript.jsonl`."""
+
+    def __init__(self, cfg: BridgeConfig, catalog: AgyWorkspaceCatalog) -> None:
+        self.cfg = cfg
+        self.catalog = catalog
+        self._analytics_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+
+    def _candidate_db_paths(self) -> List[Path]:
+        out: List[Path] = []
+        for base in (self.cfg.agy_cli_dir, self.cfg.agy_desktop_dir):
+            db = base / "conversation_summaries.db"
+            if db.is_file():
+                out.append(db)
+        return out
+
+    def _candidate_brain_dirs(self, chat_id: str, app_data_dir: str = "") -> List[Path]:
+        dirs: List[Path] = []
+        if app_data_dir:
+            dirs.append(Path(app_data_dir) / "brain" / chat_id)
+        dirs.append(self.cfg.agy_cli_dir / "brain" / chat_id)
+        dirs.append(self.cfg.agy_desktop_dir / "brain" / chat_id)
+        seen: Set[str] = set()
+        unique: List[Path] = []
+        for d in dirs:
+            s = str(d)
+            if s not in seen:
+                seen.add(s)
+                unique.append(d)
+        return unique
+
+    def find_brain_dir(self, chat_id: str, app_data_dir: str = "") -> Optional[Path]:
+        for d in self._candidate_brain_dirs(chat_id, app_data_dir):
+            if d.is_dir():
+                return d
+        return None
+
+    def find_transcript_path(self, chat_id: str, app_data_dir: str = "") -> Optional[Path]:
+        for d in self._candidate_brain_dirs(chat_id, app_data_dir):
+            for name in ("transcript_full.jsonl", "transcript.jsonl"):
+                cand = d / ".system_generated" / "logs" / name
+                if cand.is_file():
+                    return cand
+        return None
+
+    def load_db_conversations(self) -> Dict[str, Dict[str, Any]]:
+        """Read root (`nesting_depth == 0`) rows from `conversation_summaries.db` with busy retries."""
+        merged: Dict[str, Dict[str, Any]] = {}
+        for db_path in reversed(self._candidate_db_paths()):  # CLI overrides older Desktop snapshot on duplicate ID
+            uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
+            for attempt in range(3):
+                conn: Optional[sqlite3.Connection] = None
+                try:
+                    conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute(
+                        """
+                        SELECT conversation_id, title, preview, step_count, last_modified_time,
+                               workspace_uris, status, project_id, parent_conversation_id,
+                               nesting_depth, not_fully_idle, killed, last_user_input_time, app_data_dir
+                        FROM conversation_summaries
+                        WHERE nesting_depth = 0 AND killed = 0
+                        ORDER BY last_modified_time DESC
+                        """
+                    ).fetchall()
+                    for r in rows:
+                        cid = str(r["conversation_id"])
+                        mod_ts = parse_iso_timestamp(str(r["last_modified_time"]))
+                        prev = merged.get(cid)
+                        if prev and prev["last_modified_ts"] > mod_ts:
+                            continue
+                        merged[cid] = {
+                            "chat_id": cid,
+                            "title": str(r["title"] or "").strip(),
+                            "preview": str(r["preview"] or "").strip(),
+                            "step_count": int(r["step_count"] or 0),
+                            "last_modified_ts": mod_ts or time.time(),
+                            "workspace_uris": str(r["workspace_uris"] or ""),
+                            "status": str(r["status"] or ""),
+                            "project_id": str(r["project_id"] or ""),
+                            "not_fully_idle": bool(r["not_fully_idle"]),
+                            "last_user_input_ts": parse_iso_timestamp(str(r["last_user_input_time"])),
+                            "app_data_dir": str(r["app_data_dir"] or str(db_path.parent)),
+                        }
+                    break
+                except sqlite3.OperationalError:
+                    time.sleep(0.08 * (attempt + 1))
+                except Exception:
+                    break
+                finally:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+        return merged
+
+    def _build_media_item(self, chat_id: str, raw_target: str, label: str = "") -> Optional[Dict[str, str]]:
+        target = (raw_target or "").strip()
+        if not target:
+            return None
+        if target.startswith("http://") or target.startswith("https://"):
+            mime, _ = mimetypes.guess_type(target)
+            return {
+                "name": label or Path(urllib.parse.urlparse(target).path).name or "image",
+                "mimeType": mime or "image/png",
+                "url": target,
+            }
+        clean_path = target
+        if clean_path.startswith("file://"):
+            clean_path = urllib.parse.unquote(urllib.parse.urlparse(clean_path).path)
+        clean_path = clean_path.split("#", 1)[0]
+        mime, _ = mimetypes.guess_type(clean_path)
+        mime = mime or "application/octet-stream"
+        encoded = urllib.parse.quote(clean_path, safe="")
+        return {
+            "name": label or Path(clean_path).name or "attachment",
+            "mimeType": mime,
+            "url": f"/api/chat/{chat_id}/media?path={encoded}",
+        }
+
+    def read_transcript_stream(
+        self,
+        chat_id: str,
+        app_data_dir: str = "",
+        limit: int = 14,
+    ) -> Dict[str, Any]:
+        """Parse `transcript.jsonl` safely (`errors='replace'`), extracting messages, media, questions & terminal errors."""
+        t_path = self.find_transcript_path(chat_id, app_data_dir)
+        messages: List[Dict[str, Any]] = []
+        pending_questions: List[Dict[str, Any]] = []
+        last_non_checkpoint: Optional[Dict[str, Any]] = None
+        brain_dir = self.find_brain_dir(chat_id, app_data_dir)
+
+        if t_path and t_path.is_file():
+            try:
+                raw_lines = t_path.read_bytes().splitlines()
+            except OSError:
+                raw_lines = []
+
+            for raw_line in raw_lines:
+                if not raw_line.strip():
+                    continue
+                try:
+                    obj = json.loads(raw_line.decode("utf-8", errors="replace"))
+                except Exception:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+
+                step_type = str(obj.get("type") or "")
+                if step_type != "CHECKPOINT":
+                    last_non_checkpoint = obj
+
+                created_at = str(obj.get("created_at") or "")
+                if step_type == "USER_INPUT":
+                    pending_questions = []
+                    txt = clean_user_prompt_text(str(obj.get("content") or ""))
+                    media_list: List[Dict[str, str]] = []
+                    for m in obj.get("media") or []:
+                        if isinstance(m, dict) and m.get("uri"):
+                            item = self._build_media_item(chat_id, str(m["uri"]), Path(str(m["uri"])).name)
+                            if item:
+                                media_list.append(item)
+                    if txt or media_list:
+                        entry: Dict[str, Any] = {
+                            "role": "user",
+                            "text": txt,
+                            "timestamp": created_at or utc_now_iso(),
+                        }
+                        if media_list:
+                            entry["media"] = media_list
+                        messages.append(entry)
+
+                elif step_type == "PLANNER_RESPONSE":
+                    content = str(obj.get("content") or "").strip()
+                    media_list = []
+                    for m in obj.get("media") or []:
+                        if isinstance(m, dict) and m.get("uri"):
+                            item = self._build_media_item(chat_id, str(m["uri"]), Path(str(m["uri"])).name)
+                            if item:
+                                media_list.append(item)
+                    for alt, img_src in extract_markdown_images(content)[:12]:
+                        item = self._build_media_item(chat_id, img_src, alt)
+                        if item and all(x["url"] != item["url"] for x in media_list):
+                            media_list.append(item)
+                    # Lesson #15: auto-extract up to 12 embedded images from linked `.md` brain artifacts
+                    if brain_dir and len(media_list) < 12:
+                        for _, target in extract_markdown_links(content):
+                            clean_t = target
+                            if clean_t.startswith("file://"):
+                                clean_t = urllib.parse.unquote(urllib.parse.urlparse(clean_t).path)
+                            clean_t = clean_t.split("#", 1)[0]
+                            if clean_t.endswith(".md"):
+                                art_p = Path(clean_t)
+                                if not art_p.is_file():
+                                    art_p = brain_dir / art_p.name
+                                if art_p.is_file():
+                                    try:
+                                        art_txt = art_p.read_text(encoding="utf-8", errors="replace")
+                                        for alt, img_src in extract_markdown_images(art_txt):
+                                            item = self._build_media_item(chat_id, img_src, alt)
+                                            if item and all(x["url"] != item["url"] for x in media_list):
+                                                media_list.append(item)
+                                            if len(media_list) >= 12:
+                                                break
+                                    except OSError:
+                                        pass
+
+                    # Check `ask_question` tool calls
+                    step_questions: List[Dict[str, Any]] = []
+                    for tc in obj.get("tool_calls") or []:
+                        if not isinstance(tc, dict):
+                            continue
+                        tname = str(tc.get("name") or "")
+                        if tname == "ask_question":
+                            args = tc.get("args") or tc.get("parameters") or {}
+                            if isinstance(args, str):
+                                try:
+                                    args = json.loads(args)
+                                except Exception:
+                                    args = {}
+                            for idx, q in enumerate((args.get("questions") or []) if isinstance(args, dict) else []):
+                                if isinstance(q, dict) and q.get("question"):
+                                    step_questions.append(
+                                        {
+                                            "index": idx,
+                                            "question": str(q["question"]),
+                                            "isMultiSelect": bool(q.get("is_multi_select") or q.get("isMultiSelect")),
+                                            "options": [str(o) for o in (q.get("options") or [])],
+                                        }
+                                    )
+                    if step_questions:
+                        pending_questions = step_questions
+                    elif obj.get("tool_calls"):
+                        pending_questions = []
+
+                    if content or media_list or step_questions:
+                        vis_text = content or (step_questions[0]["question"] if step_questions else "")
+                        entry = {
+                            "role": "assistant",
+                            "text": vis_text,
+                            "timestamp": created_at or utc_now_iso(),
+                        }
+                        if media_list:
+                            entry["media"] = media_list
+                        messages.append(entry)
+
+        agent_error: Optional[Dict[str, Any]] = None
+        if last_non_checkpoint and str(last_non_checkpoint.get("type") or "") == "ERROR_MESSAGE":
+            err_msg = str(
+                last_non_checkpoint.get("content")
+                or last_non_checkpoint.get("error")
+                or "Agent terminated due to an unexpected error."
+            ).strip()
+            agent_error = {
+                "title": "Agent terminated due to error",
+                "message": err_msg,
+                "stepIndex": int(last_non_checkpoint.get("step_index") or 0),
+                "timestamp": str(last_non_checkpoint.get("created_at") or utc_now_iso()),
+            }
+
+        return {
+            "messages": messages[-max(1, limit) :],
+            "all_messages_count": len(messages),
+            "pendingQuestions": pending_questions,
+            "agentError": agent_error,
+        }
+
+    def resolve_allowed_media_file(
+        self,
+        chat_id: str,
+        requested_path: str,
+        workspace_path: Optional[Path] = None,
+    ) -> Optional[Tuple[Path, str]]:
+        clean = (requested_path or "").strip()
+        if clean.startswith("file://"):
+            clean = urllib.parse.unquote(urllib.parse.urlparse(clean).path)
+        clean = clean.split("#", 1)[0]
+        if not clean:
+            return None
+        p = Path(clean)
+        if not p.is_file():
+            bdir = self.find_brain_dir(chat_id)
+            if bdir and (bdir / p.name).is_file():
+                p = bdir / p.name
+            else:
+                return None
+
+        resolved = p.resolve()
+        allowed_roots = [
+            (self.cfg.agy_cli_dir / "brain").resolve(),
+            (self.cfg.agy_desktop_dir / "brain").resolve(),
+            (self.cfg.data_dir / "uploads").resolve(),
+        ]
+        if workspace_path and workspace_path.exists():
+            allowed_roots.append(workspace_path.resolve())
+        if self.cfg.projects_root.exists():
+            allowed_roots.append(self.cfg.projects_root.resolve())
+
+        if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+            return None
+
+        mime, _ = mimetypes.guess_type(str(resolved))
+        mime = mime or "application/octet-stream"
+        if not (mime.startswith("image/") or mime.startswith("video/") or mime.startswith("audio/") or resolved.suffix.lower() in (".md", ".txt", ".pdf", ".json")):
+            return None
+        return resolved, mime
+
+    def list_artifacts(self, chat_id: str, app_data_dir: str = "") -> List[Dict[str, Any]]:
+        bdir = self.find_brain_dir(chat_id, app_data_dir)
+        if not bdir or not bdir.is_dir():
+            return []
+        items: List[Dict[str, Any]] = []
+        for f in sorted(bdir.iterdir()):
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            if f.suffix.lower() in (".md", ".txt", ".json", ".html", ".csv"):
+                st = f.stat()
+                items.append(
+                    {
+                        "name": f.name,
+                        "size": int(st.st_size),
+                        "modifiedAt": utc_now_iso(st.st_mtime),
+                    }
+                )
+        items.sort(key=lambda x: x["modifiedAt"], reverse=True)
+        return items
+
+    def read_artifact(self, chat_id: str, name: str, app_data_dir: str = "") -> Optional[str]:
+        safe_name = Path(name).name
+        if not safe_name or safe_name != name or safe_name.startswith("."):
+            return None
+        bdir = self.find_brain_dir(chat_id, app_data_dir)
+        if not bdir:
+            return None
+        target = (bdir / safe_name).resolve()
+        if bdir.resolve() not in target.parents or not target.is_file():
+            return None
+        return target.read_text(encoding="utf-8", errors="replace")
+
+    def build_analytics_payload(
+        self,
+        days: int,
+        local_convos: Dict[str, Dict[str, Any]],
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        days = max(1, min(days, 365))
+        now = time.time()
+        cached = self._analytics_cache.get(days)
+        if cached and not force_refresh and (now - cached[0]) < 15.0:
+            return cached[1]
+
+        db_convos = self.load_db_conversations()
+        all_convos = dict(db_convos)
+        for cid, lc in local_convos.items():
+            if cid not in all_convos:
+                all_convos[cid] = {
+                    "chat_id": cid,
+                    "title": lc.get("title", "Conversation"),
+                    "step_count": int(lc.get("step_count", 1)),
+                    "last_modified_ts": float(lc.get("last_modified_ts", now)),
+                    "workspace_uris": lc.get("workspace_path", ""),
+                    "project_id": lc.get("project_id", ""),
+                    "app_data_dir": str(self.cfg.agy_cli_dir),
+                }
+
+        by_id, by_ws = self.catalog.load_projects()
+        today_dt = dt.datetime.now(dt.timezone.utc).date()
+        start_date = today_dt - dt.timedelta(days=days - 1)
+        yesterday_str = (today_dt - dt.timedelta(days=1)).isoformat()
+        today_str = today_dt.isoformat()
+
+        daily_buckets: Dict[str, Dict[str, Any]] = {}
+        for i in range(days):
+            d = start_date + dt.timedelta(days=i)
+            ds = d.isoformat()
+            daily_buckets[ds] = {
+                "date": ds,
+                "weekday": d.strftime("%a"),
+                "dayLabel": d.strftime("%b %d"),
+                "newChats": 0,
+                "active_set": set(),
+                "userMessages": 0,
+                "assistantMessages": 0,
+                "agentTurns": 0,
+                "toolSteps": 0,
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "cacheReadTokens": 0,
+                "totalTokens": 0,
+            }
+
+        weekday_totals = {i: {"user": 0, "assistant": 0, "newChats": 0, "days": set()} for i in range(7)}
+        hourly_totals = {h: {"user": 0, "assistant": 0} for h in range(24)}
+        proj_stats: Dict[str, Dict[str, Any]] = {}
+        today_proj_stats: Dict[str, Dict[str, Any]] = {}
+        top_chats: List[Dict[str, Any]] = []
+
+        all_user_msgs = 0
+        all_asst_msgs = 0
+        all_agent_turns = 0
+        all_steps = 0
+        all_tokens = 0
+        active_dates_all: Set[dt.date] = set()
+
+        for cid, row in all_convos.items():
+            pid = str(row.get("project_id") or "")
+            proj_entry = by_id.get(pid)
+            if not proj_entry:
+                ws_raw = str(row.get("workspace_uris") or "").split(",")[0].strip()
+                mapped = self.catalog._remap_uri_to_local_path(ws_raw)
+                if mapped:
+                    proj_entry = by_ws.get(str(mapped.resolve()) if mapped.exists() else str(mapped))
+            pname = proj_entry.name if proj_entry else (pid or "Global")
+            pkey = proj_entry.project_id if proj_entry else (pid or "global")
+
+            t_path = self.find_transcript_path(cid, str(row.get("app_data_dir") or ""))
+            chat_user = 0
+            chat_asst = 0
+            chat_steps = int(row.get("step_count") or 0)
+            first_date: Optional[dt.date] = None
+
+            if t_path and t_path.is_file():
+                try:
+                    lines = t_path.read_bytes().splitlines()
+                except OSError:
+                    lines = []
+                for raw_line in lines:
+                    if not raw_line.strip():
+                        continue
+                    try:
+                        ev = json.loads(raw_line.decode("utf-8", errors="replace"))
+                    except Exception:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    ts = parse_iso_timestamp(str(ev.get("created_at") or "")) or float(row.get("last_modified_ts") or now)
+                    ev_dt = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc)
+                    ev_date = ev_dt.date()
+                    ds = ev_date.isoformat()
+                    if first_date is None or ev_date < first_date:
+                        first_date = ev_date
+                    active_dates_all.add(ev_date)
+
+                    st = str(ev.get("type") or "")
+                    in_tok = int(ev.get("input_tokens") or 0)
+                    out_tok = int(ev.get("output_tokens") or 0)
+                    cache_tok = int(ev.get("cache_read_tokens") or 0)
+                    step_tok = in_tok + out_tok
+                    all_tokens += step_tok
+
+                    is_u = st == "USER_INPUT"
+                    tcs = ev.get("tool_calls") or []
+                    has_ask = any(isinstance(tc, dict) and tc.get("name") == "ask_question" for tc in tcs)
+                    is_vis_a = st == "PLANNER_RESPONSE" and bool(str(ev.get("content") or "").strip() or ev.get("media") or has_ask)
+                    is_turn = st == "PLANNER_RESPONSE"
+                    tool_cnt = len(tcs) if isinstance(tcs, list) else 0
+
+                    if is_u:
+                        chat_user += 1
+                        all_user_msgs += 1
+                    if is_vis_a:
+                        chat_asst += 1
+                        all_asst_msgs += 1
+                    if is_turn:
+                        all_agent_turns += 1
+
+                    wd = ev_date.weekday()
+                    weekday_totals[wd]["days"].add(ds)
+                    if is_u:
+                        weekday_totals[wd]["user"] += 1
+                        hourly_totals[ev_dt.hour]["user"] += 1
+                    if is_vis_a:
+                        weekday_totals[wd]["assistant"] += 1
+                        hourly_totals[ev_dt.hour]["assistant"] += 1
+
+                    if ds in daily_buckets:
+                        b = daily_buckets[ds]
+                        b["active_set"].add(cid)
+                        if is_u:
+                            b["userMessages"] += 1
+                        if is_vis_a:
+                            b["assistantMessages"] += 1
+                        if is_turn:
+                            b["agentTurns"] += 1
+                        b["toolSteps"] += tool_cnt
+                        b["inputTokens"] += in_tok
+                        b["outputTokens"] += out_tok
+                        b["cacheReadTokens"] += cache_tok
+                        b["totalTokens"] += step_tok
+
+                        ps = proj_stats.setdefault(
+                            pkey,
+                            {
+                                "id": pkey,
+                                "name": pname,
+                                "newChats": 0,
+                                "active_set": set(),
+                                "userMessages": 0,
+                                "assistantMessages": 0,
+                                "toolSteps": 0,
+                                "totalTokens": 0,
+                            },
+                        )
+                        ps["active_set"].add(cid)
+                        ps["userMessages"] += 1 if is_u else 0
+                        ps["assistantMessages"] += 1 if is_vis_a else 0
+                        ps["toolSteps"] += tool_cnt
+                        ps["totalTokens"] += step_tok
+
+                    if ds == today_str:
+                        tps = today_proj_stats.setdefault(
+                            pkey,
+                            {
+                                "id": pkey,
+                                "name": pname,
+                                "newChats": 0,
+                                "active_set": set(),
+                                "userMessages": 0,
+                                "assistantMessages": 0,
+                                "toolSteps": 0,
+                                "totalTokens": 0,
+                            },
+                        )
+                        tps["active_set"].add(cid)
+                        tps["userMessages"] += 1 if is_u else 0
+                        tps["assistantMessages"] += 1 if is_vis_a else 0
+                        tps["toolSteps"] += tool_cnt
+                        tps["totalTokens"] += step_tok
+            else:
+                mod_dt = dt.datetime.fromtimestamp(float(row.get("last_modified_ts") or now), tz=dt.timezone.utc)
+                first_date = mod_dt.date()
+                active_dates_all.add(first_date)
+                chat_user = 1
+
+            all_steps += max(chat_steps, chat_user + chat_asst)
+            if first_date:
+                fds = first_date.isoformat()
+                weekday_totals[first_date.weekday()]["newChats"] += 1
+                if fds in daily_buckets:
+                    daily_buckets[fds]["newChats"] += 1
+                    if pkey in proj_stats:
+                        proj_stats[pkey]["newChats"] += 1
+                if fds == today_str and pkey in today_proj_stats:
+                    today_proj_stats[pkey]["newChats"] += 1
+
+            top_chats.append(
+                {
+                    "id": cid,
+                    "title": str(row.get("title") or "Conversation"),
+                    "projectName": pname,
+                    "messages": chat_user + chat_asst,
+                    "userMessages": chat_user,
+                    "assistantMessages": chat_asst,
+                    "steps": chat_steps,
+                    "lastModifiedAt": utc_now_iso(float(row.get("last_modified_ts") or now)),
+                }
+            )
+
+        top_chats.sort(key=lambda c: (c["messages"], c["steps"]), reverse=True)
+
+        def _finalize_projects(raw_map: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+            total_m = sum(v["userMessages"] + v["assistantMessages"] for v in raw_map.values()) or 1
+            items: List[Dict[str, Any]] = []
+            for v in raw_map.values():
+                tm = v["userMessages"] + v["assistantMessages"]
+                items.append(
+                    {
+                        "id": v["id"],
+                        "name": v["name"],
+                        "newChats": v["newChats"],
+                        "activeChats": len(v["active_set"]),
+                        "totalMessages": tm,
+                        "userMessages": v["userMessages"],
+                        "assistantMessages": v["assistantMessages"],
+                        "toolSteps": v["toolSteps"],
+                        "totalTokens": v["totalTokens"],
+                        "sharePercent": round((tm * 100.0) / total_m, 1),
+                    }
+                )
+            items.sort(key=lambda x: (x["totalMessages"], x["totalTokens"]), reverse=True)
+            return items
+
+        daily_list: List[Dict[str, Any]] = []
+        for ds, b in sorted(daily_buckets.items()):
+            tm = b["userMessages"] + b["assistantMessages"]
+            daily_list.append(
+                {
+                    "date": ds,
+                    "weekday": b["weekday"],
+                    "dayLabel": b["dayLabel"],
+                    "newChats": b["newChats"],
+                    "activeChats": len(b["active_set"]),
+                    "userMessages": b["userMessages"],
+                    "assistantMessages": b["assistantMessages"],
+                    "totalMessages": tm,
+                    "agentTurns": b["agentTurns"],
+                    "toolSteps": b["toolSteps"],
+                    "totalTokens": b["totalTokens"],
+                    "_in": b["inputTokens"],
+                    "_out": b["outputTokens"],
+                    "_cache": b["cacheReadTokens"],
+                }
+            )
+
+        tb = daily_buckets.get(today_str) or {
+            "newChats": 0,
+            "active_set": set(),
+            "userMessages": 0,
+            "assistantMessages": 0,
+            "agentTurns": 0,
+            "toolSteps": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cacheReadTokens": 0,
+        }
+        yb = daily_buckets.get(yesterday_str) or {"newChats": 0, "userMessages": 0, "assistantMessages": 0}
+        t_total_m = tb["userMessages"] + tb["assistantMessages"]
+        y_total_m = yb["userMessages"] + yb["assistantMessages"]
+
+        today_summary = {
+            "date": today_str,
+            "newChats": tb["newChats"],
+            "activeChats": len(tb["active_set"]),
+            "totalMessages": t_total_m,
+            "userMessages": tb["userMessages"],
+            "assistantMessages": tb["assistantMessages"],
+            "agentTurns": tb["agentTurns"],
+            "toolSteps": tb["toolSteps"],
+            "inputTokens": tb["inputTokens"],
+            "outputTokens": tb["outputTokens"],
+            "cacheReadTokens": tb["cacheReadTokens"],
+            "deltaChatsVsYesterday": tb["newChats"] - yb["newChats"],
+            "deltaMessagesVsYesterday": t_total_m - y_total_m,
+            "deltaUserMessagesVsYesterday": tb["userMessages"] - yb["userMessages"],
+            "deltaAssistantMessagesVsYesterday": tb["assistantMessages"] - yb["assistantMessages"],
+            "projects": _finalize_projects(today_proj_stats),
+        }
+
+        p_new = sum(d["newChats"] for d in daily_list)
+        p_act_chats = len({cid for b in daily_buckets.values() for cid in b["active_set"]})
+        p_user = sum(d["userMessages"] for d in daily_list)
+        p_asst = sum(d["assistantMessages"] for d in daily_list)
+        p_tot_m = p_user + p_asst
+        p_turns = sum(d["agentTurns"] for d in daily_list)
+        p_tools = sum(d["toolSteps"] for d in daily_list)
+        p_in = sum(d["_in"] for d in daily_list)
+        p_out = sum(d["_out"] for d in daily_list)
+        p_cache = sum(d["_cache"] for d in daily_list)
+        p_act_days = sum(1 for d in daily_list if d["totalMessages"] > 0 or d["newChats"] > 0)
+
+        for d in daily_list:
+            d.pop("_in", None)
+            d.pop("_out", None)
+            d.pop("_cache", None)
+
+        denom_chats = max(1, p_act_chats)
+        period_summary = {
+            "newChats": p_new,
+            "activeChats": p_act_chats,
+            "totalMessages": p_tot_m,
+            "userMessages": p_user,
+            "assistantMessages": p_asst,
+            "agentTurns": p_turns,
+            "toolSteps": p_tools,
+            "inputTokens": p_in,
+            "outputTokens": p_out,
+            "cacheReadTokens": p_cache,
+            "avgMessagesPerDay": round(p_tot_m / days, 1),
+            "avgUserMessagesPerDay": round(p_user / days, 1),
+            "avgAssistantMessagesPerDay": round(p_asst / days, 1),
+            "avgChatsPerDay": round(p_new / days, 1),
+            "avgMessagesPerChat": round(p_tot_m / denom_chats, 1),
+            "avgUserMessagesPerChat": round(p_user / denom_chats, 1),
+            "avgAssistantMessagesPerChat": round(p_asst / denom_chats, 1),
+            "agentToUserRatio": round(p_asst / max(1, p_user), 2),
+            "activeDays": p_act_days,
+        }
+
+        # Compute streaks
+        sorted_dates = sorted(active_dates_all)
+        longest_streak = 0
+        cur_run = 0
+        prev_d: Optional[dt.date] = None
+        for d in sorted_dates:
+            if prev_d is not None and (d - prev_d).days == 1:
+                cur_run += 1
+            else:
+                cur_run = 1
+            longest_streak = max(longest_streak, cur_run)
+            prev_d = d
+
+        cur_streak = 0
+        cursor = today_dt if today_dt in active_dates_all else (today_dt - dt.timedelta(days=1))
+        while cursor in active_dates_all:
+            cur_streak += 1
+            cursor -= dt.timedelta(days=1)
+
+        wd_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        wd_dist: List[Dict[str, Any]] = []
+        busiest_wd = "Mon"
+        busiest_wd_msgs = 0
+        for idx in range(7):
+            w = weekday_totals[idx]
+            tm = w["user"] + w["assistant"]
+            if tm > busiest_wd_msgs:
+                busiest_wd_msgs = tm
+                busiest_wd = wd_labels[idx]
+            wd_dist.append(
+                {
+                    "weekdayIndex": idx,
+                    "label": wd_labels[idx],
+                    "avgMessages": round(tm / max(1, len(w["days"])), 1),
+                    "totalMessages": tm,
+                    "userMessages": w["user"],
+                    "assistantMessages": w["assistant"],
+                    "newChats": w["newChats"],
+                }
+            )
+
+        hr_dist: List[Dict[str, Any]] = []
+        peak_hr = 12
+        peak_hr_msgs = 0
+        for h in range(24):
+            tm = hourly_totals[h]["user"] + hourly_totals[h]["assistant"]
+            if tm > peak_hr_msgs:
+                peak_hr_msgs = tm
+                peak_hr = h
+            hr_dist.append(
+                {
+                    "hour": h,
+                    "messages": tm,
+                    "userMessages": hourly_totals[h]["user"],
+                    "assistantMessages": hourly_totals[h]["assistant"],
+                }
+            )
+
+        db_paths = self._candidate_db_paths()
+        db_size = sum(p.stat().st_size for p in db_paths if p.is_file())
+
+        payload = {
+            "ok": True,
+            "generatedAt": utc_now_iso(now),
+            "rangeDays": days,
+            "today": today_summary,
+            "period": period_summary,
+            "allTime": {
+                "totalChats": len(all_convos),
+                "totalProjects": max(1, len(by_id)),
+                "totalSteps": all_steps,
+                "totalUserMessages": all_user_msgs,
+                "totalAssistantMessages": all_asst_msgs,
+                "totalMessages": all_user_msgs + all_asst_msgs,
+                "totalAgentTurns": all_agent_turns,
+                "totalTokens": all_tokens,
+                "trackedDays": len(active_dates_all),
+                "currentStreakDays": cur_streak,
+                "longestStreakDays": longest_streak,
+                "peakHour": peak_hr,
+                "peakHourHasData": peak_hr_msgs > 0,
+                "busiestWeekday": busiest_wd,
+                "busiestWeekdayHasData": busiest_wd_msgs > 0,
+            },
+            "daily": daily_list,
+            "weekdayDistribution": wd_dist,
+            "hourlyDistribution": hr_dist,
+            "projects": _finalize_projects(proj_stats),
+            "topChats": top_chats[:15],
+            "storage": {
+                "persistedOnMac": True,
+                "dbPath": str(db_paths[0]) if db_paths else str(self.cfg.agy_cli_dir / "conversation_summaries.db"),
+                "dbSizeBytes": db_size,
+                "trackedConversations": len(all_convos),
+                "trackedDays": len(active_dates_all),
+                "lastSyncedAt": utc_now_iso(now),
+                "isDegraded": False,
+                "warning": None,
+            },
+        }
+        self._analytics_cache[days] = (now, payload)
+        return payload
+
+
+# ---------------------------------------------------------------------------
+# Headless `agy` CLI Stream-JSON Process Manager
+# ---------------------------------------------------------------------------
+
+@dataclass
+class LiveAgySession:
+    chat_id: str
+    project_id: str
+    project_name: str
+    workspace_path: Path
+    model_slug: str
+    title: str
+    phase: str = "running"  # "running" | "waitingForUser" | "completed" | "idle"
+    step_count: int = 1
+    active_subagents: int = 0
+    current_action: str = "Starting agent..."
+    action_icon: str = "sparkles"
+    started_at_ts: float = field(default_factory=time.time)
+    last_modified_ts: float = field(default_factory=time.time)
+    last_active_ts: float = field(default_factory=time.time)
+    live_thinking: str = ""
+    live_tools: List[str] = field(default_factory=list)
+    queued_messages: List[Dict[str, str]] = field(default_factory=list)
+    pending_questions: List[Dict[str, Any]] = field(default_factory=list)
+    agent_error: Optional[Dict[str, Any]] = None
+    in_memory_messages: List[Dict[str, Any]] = field(default_factory=list)
+    proc: Optional[asyncio.subprocess.Process] = None
+    reader_task: Optional[asyncio.Task[None]] = None
+    stderr_task: Optional[asyncio.Task[None]] = None
+    turn_active: bool = False
+    stop_requested: bool = False
+    force_interrupt_prompt: Optional[str] = None
+    last_prompt: str = ""
+    stderr_tail: List[str] = field(default_factory=list)
+
+
+class AgySessionManager:
+    """Manages parallel headless `agy --input-format stream-json --output-format stream-json` processes."""
+
+    def __init__(
+        self,
+        cfg: BridgeConfig,
+        store: BridgeStateStore,
+        catalog: AgyWorkspaceCatalog,
+        inspector: AgyTranscriptInspector,
+        on_state_change: Any,
+    ) -> None:
+        self.cfg = cfg
+        self.store = store
+        self.catalog = catalog
+        self.inspector = inspector
+        self._on_state_change = on_state_change
+        self.sessions: Dict[str, LiveAgySession] = {}
+        self._models_cache: Tuple[float, List[Dict[str, Any]]] = (0.0, list(FALLBACK_MODELS))
+        self._account_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
+        saved_model = self.store.get_setting("current_model", self.cfg.default_model)
+        self.current_model: str = saved_model or self.cfg.default_model
+        self._last_broadcast_ts: float = 0.0
+        self._trailing_broadcast_task: Optional[asyncio.Task[None]] = None
+
+    def _notify_change(self, immediate: bool = False) -> None:
+        now = time.time()
+        if immediate or (now - self._last_broadcast_ts) >= 0.16:
+            self._last_broadcast_ts = now
+            if self._trailing_broadcast_task and not self._trailing_broadcast_task.done():
+                self._trailing_broadcast_task.cancel()
+            self._on_state_change()
+            return
+        if self._trailing_broadcast_task is None or self._trailing_broadcast_task.done():
+            async def _delayed() -> None:
+                await asyncio.sleep(0.18)
+                self._last_broadcast_ts = time.time()
+                self._on_state_change()
+
+            self._trailing_broadcast_task = asyncio.create_task(_delayed())
+
+    def resolve_model_slug(self, raw_model: Optional[str]) -> str:
+        candidate = (raw_model or "").strip()
+        if not candidate:
+            return self.current_model
+        models = self._models_cache[1] or FALLBACK_MODELS
+        cand_lower = candidate.lower()
+        cand_norm = re.sub(r"[\(\)\[\]·]+", " ", cand_lower)
+        cand_norm = re.sub(r"\s+", " ", cand_norm).strip()
+        for m in models:
+            mid = str(m["id"])
+            mname = str(m["name"])
+            mname_norm = re.sub(r"[\(\)\[\]·]+", " ", mname.lower())
+            mname_norm = re.sub(r"\s+", " ", mname_norm).strip()
+            if cand_lower == mid.lower() or cand_lower == mname.lower() or cand_norm == mname_norm:
+                return mid
+        # Heuristic slug normalization (e.g. "Gemini 4 Carbon High" -> "gemini-4-carbon-high")
+        slug_guess = re.sub(r"[^a-z0-9.]+", "-", cand_lower).strip("-")
+        for m in models:
+            if str(m["id"]).lower() == slug_guess:
+                return str(m["id"])
+        return candidate
+
+    async def fetch_available_models(self, force_refresh: bool = False) -> Dict[str, Any]:
+        now = time.time()
+        if not force_refresh and self._models_cache[0] > 0 and (now - self._models_cache[0]) < 300.0:
+            return {"ok": True, "currentModel": self.current_model, "models": self._models_cache[1]}
+
+        parsed: List[Dict[str, Any]] = []
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.cfg.agy_bin,
+                "models",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=self._child_env(),
+            )
+            out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+            if proc.returncode == 0:
+                clean = ANSI_ESCAPE_RE.sub("", out_b.decode("utf-8", errors="replace"))
+                for raw_line in clean.replace("\r", "\n").splitlines():
+                    line = raw_line.strip()
+                    if not line or "Fetching available models" in line:
+                        continue
+                    parts = re.split(r"\t+|\s{2,}", line, maxsplit=1)
+                    if len(parts) == 2 and re.match(r"^[a-z0-9][a-z0-9._-]+$", parts[0]):
+                        slug, label = parts[0].strip(), parts[1].strip()
+                        effort_match = re.search(r"\((Low|Medium|High|XHigh|Max)\)\s*$", label, re.IGNORECASE)
+                        effort = effort_match.group(1) if effort_match else None
+                        badge = "3P" if ("claude" in slug or "gpt" in slug) else ("Swarm" if "orchestrator" in slug else "Ultra")
+                        parsed.append({"id": slug, "name": label, "effort": effort, "badge": badge})
+        except Exception:
+            pass
+
+        if parsed:
+            self._models_cache = (now, parsed)
+        elif self._models_cache[0] == 0:
+            self._models_cache = (now, list(FALLBACK_MODELS))
+
+        return {"ok": True, "currentModel": self.current_model, "models": self._models_cache[1]}
+
+    def select_model(self, requested_model: str) -> Dict[str, Any]:
+        slug = self.resolve_model_slug(requested_model)
+        self.current_model = slug
+        self.store.set_setting("current_model", slug)
+        return {"ok": True, "currentModel": slug}
+
+    async def fetch_account_status(self, force_refresh: bool = False) -> Dict[str, Any]:
+        now = time.time()
+        if not force_refresh and self._account_cache[0] > 0 and (now - self._account_cache[0]) < 90.0:
+            return self._account_cache[1]
+
+        email_str = ""
+        auth_method = "Google OAuth"
+        try:
+            p_login = await asyncio.create_subprocess_exec(
+                self.cfg.agy_bin,
+                "login",
+                "--status",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=self._child_env(),
+            )
+            login_b, _ = await asyncio.wait_for(p_login.communicate(), timeout=8.0)
+            login_txt = ANSI_ESCAPE_RE.sub("", login_b.decode("utf-8", errors="replace")).strip()
+            m = re.search(r"Signed in as\s+([^\s(]+)\s*(?:\(([^)]+)\))?", login_txt)
+            if m:
+                email_str = m.group(1).strip()
+                if m.group(2):
+                    auth_method = m.group(2).strip()
+        except Exception:
+            pass
+
+        quota_groups: List[Dict[str, Any]] = []
+        model_quotas: List[Dict[str, Any]] = []
+        summary_desc = ""
+
+        try:
+            p_usage = await asyncio.create_subprocess_exec(
+                self.cfg.agy_bin,
+                "usage",
+                "--json",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=self._child_env(),
+            )
+            usage_b, _ = await asyncio.wait_for(p_usage.communicate(), timeout=12.0)
+            if p_usage.returncode == 0 and usage_b.strip():
+                obj = json.loads(usage_b.decode("utf-8", errors="replace").splitlines()[-1])
+                data = ((obj.get("command") or {}).get("data")) or {}
+                summary_desc = str(data.get("description") or "")
+                for idx, grp in enumerate(data.get("groups") or []):
+                    if not isinstance(grp, dict):
+                        continue
+                    gname = str(grp.get("name") or f"Group {idx + 1}")
+                    buckets_out: List[Dict[str, Any]] = []
+                    min_frac = 1.0
+                    primary_reset: Optional[str] = None
+                    for b in grp.get("buckets") or []:
+                        if not isinstance(b, dict):
+                            continue
+                        frac = float(b.get("remaining_fraction", 1.0))
+                        pct = int(round(frac * 100))
+                        rtime = b.get("reset_time")
+                        if frac <= min_frac:
+                            min_frac = frac
+                            primary_reset = str(rtime) if rtime else primary_reset
+                        buckets_out.append(
+                            {
+                                "id": str(b.get("id") or f"{idx}-{b.get('window', 'w')}"),
+                                "name": str(b.get("name") or ""),
+                                "displayName": str(b.get("name") or ""),
+                                "window": str(b.get("window") or "weekly"),
+                                "remainingFraction": frac,
+                                "remainingPercent": pct,
+                                "resetTime": str(rtime) if rtime else None,
+                                "description": str(b.get("description") or ""),
+                            }
+                        )
+                    quota_groups.append(
+                        {
+                            "id": re.sub(r"[^a-z0-9]+", "-", gname.lower()).strip("-"),
+                            "name": gname,
+                            "description": str(grp.get("description") or ""),
+                            "buckets": buckets_out,
+                        }
+                    )
+                    if "gemini" in gname.lower():
+                        for mid, mlabel in (
+                            ("carbon", "Gemini 4 Carbon"),
+                            ("neon", "Gemini 4 Neon"),
+                            ("hydrogen", "Gemini 4 Hydrogen"),
+                        ):
+                            model_quotas.append(
+                                {
+                                    "id": mid,
+                                    "name": mlabel,
+                                    "efforts": ["Low", "Medium", "High", "XHigh"],
+                                    "remainingFraction": min_frac,
+                                    "remainingPercent": int(round(min_frac * 100)),
+                                    "resetTime": primary_reset,
+                                    "tagTitle": "Ultra",
+                                    "tagDescription": gname,
+                                    "isRecommended": mid == "carbon",
+                                }
+                            )
+                    elif "claude" in gname.lower():
+                        model_quotas.append(
+                            {
+                                "id": "claude",
+                                "name": "Claude Opus & Sonnet 5.5",
+                                "efforts": ["Low", "Medium", "High"],
+                                "remainingFraction": min_frac,
+                                "remainingPercent": int(round(min_frac * 100)),
+                                "resetTime": primary_reset,
+                                "tagTitle": "3P",
+                                "tagDescription": gname,
+                                "isRecommended": False,
+                            }
+                        )
+        except Exception:
+            pass
+
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "account": {
+                "name": email_str.split("@")[0] if email_str else self.cfg.host_name,
+                "email": email_str,
+                "planName": "Google AI Ultra (Headless CLI)",
+                "teamsTier": "Ultra",
+                "tierName": "Google AI Ultra",
+                "tierDescription": f"Authenticated on {self.cfg.host_name} via {auth_method}",
+                "features": ["stream-json", "subagents", "24x7-cloud"],
+            },
+            "modelQuotas": model_quotas,
+            "quotaGroups": quota_groups,
+            "quotaSummaryDescription": summary_desc,
+            "fetchedAt": utc_now_iso(now),
+        }
+        self._account_cache = (now, payload)
+        return payload
+
+    def _child_env(self) -> Dict[str, str]:
+        env = os.environ.copy()
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        env["NO_COLOR"] = "1"
+        # Headless Linux systemd services lack SSH_CONNECTION; agy's composite_token_storage.go
+        # enables ~/.gemini/antigravity-cli/antigravity-oauth-token-unified file storage when SSH_CONNECTION is set.
+        env.setdefault("SSH_CONNECTION", "127.0.0.1 22 127.0.0.1 22")
+        uid = os.getuid() if hasattr(os, "getuid") else 1000
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+        if Path(f"/run/user/{uid}/bus").exists():
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+        return env
+
+    def _build_agy_cmd(self, model_slug: str, resume_chat_id: Optional[str] = None) -> List[str]:
+        # CRITICAL: Never pass `-p` / `--print` alongside `--input-format stream-json` (drops stdin / consumes next flag).
+        cmd = [
+            self.cfg.agy_bin,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]
+        if self.cfg.skip_permissions:
+            cmd.append("--dangerously-skip-permissions")
+        if model_slug:
+            cmd.extend(["--model", model_slug])
+        if resume_chat_id:
+            cmd.extend(["--conversation", resume_chat_id])
+        return cmd
+
+    async def create_chat(
+        self,
+        project_id: str,
+        text: str,
+        model: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        prompt = (text or "").strip()
+        if not prompt:
+            return {"ok": False, "error": "Prompt text must not be empty"}
+
+        proj = self.catalog.resolve_project(project_id)
+        cwd = proj.workspace_path if proj.workspace_path.is_dir() else Path.home()
+        model_slug = self.resolve_model_slug(model)
+        cmd = self._build_agy_cmd(model_slug=model_slug, resume_chat_id=None)
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(cwd),
+                env=self._child_env(),
+                start_new_session=True,
+                limit=8 * 1024 * 1024,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to launch agy CLI: {exc}"}
+
+        init_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        now = time.time()
+        temp_id = f"pending-{uuid.uuid4()}"
+        title = summarize_title_from_prompt(prompt)
+
+        session = LiveAgySession(
+            chat_id=temp_id,
+            project_id=proj.project_id,
+            project_name=proj.name,
+            workspace_path=cwd,
+            model_slug=model_slug,
+            title=title,
+            phase="running",
+            step_count=1,
+            current_action="Starting agent...",
+            action_icon="sparkles",
+            started_at_ts=now,
+            last_modified_ts=now,
+            last_active_ts=now,
+            proc=proc,
+            turn_active=True,
+            last_prompt=prompt,
+            in_memory_messages=[{"role": "user", "text": prompt, "timestamp": utc_now_iso(now)}],
+        )
+
+        session.stderr_task = asyncio.create_task(self._drain_stderr(session, proc))
+        session.reader_task = asyncio.create_task(self._read_stdout_stream(session, proc, init_future))
+
+        # Write first user turn immediately over stdin
+        try:
+            assert proc.stdin is not None
+            payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+            proc.stdin.write(payload.encode("utf-8"))
+            await proc.stdin.drain()
+        except Exception as exc:
+            await self._terminate_proc(proc)
+            return {"ok": False, "error": f"Failed writing prompt to agy stdin: {exc}"}
+
+        try:
+            real_chat_id = await asyncio.wait_for(init_future, timeout=self.cfg.init_timeout_sec)
+        except asyncio.TimeoutError:
+            await self._terminate_proc(proc)
+            err_tail = " ".join(session.stderr_tail[-3:]).strip()
+            return {"ok": False, "error": f"agy CLI timed out waiting for init event. {err_tail}".strip()}
+        except Exception as exc:
+            await self._terminate_proc(proc)
+            return {"ok": False, "error": str(exc)}
+
+        self.store.upsert_local_conversation(
+            chat_id=real_chat_id,
+            title=session.title,
+            project_id=session.project_id,
+            project_name=session.project_name,
+            workspace_path=str(session.workspace_path),
+            model_slug=session.model_slug,
+            step_count=session.step_count,
+            started_at_ts=session.started_at_ts,
+            last_modified_ts=session.last_modified_ts,
+            last_prompt=prompt,
+        )
+        self._notify_change(immediate=True)
+        return {"ok": True, "chatId": real_chat_id, "text": prompt}
+
+    async def send_message(
+        self,
+        chat_id: str,
+        text: str,
+        project_id: str = "",
+        model: Optional[str] = None,
+        force_send: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        prompt = (text or "").strip()
+        if not prompt:
+            return {"ok": False, "error": "Message text must not be empty"}
+
+        # Auto-reopen Done & seen-completed state when sending a follow-up message (Lesson #25)
+        self.store.set_chat_done(chat_id, False)
+        self.store.clear_seen_completed(chat_id)
+
+        requested_slug = self.resolve_model_slug(model) if model else None
+        session = self.sessions.get(chat_id)
+        now = time.time()
+
+        if session is not None:
+            session.agent_error = None
+            if requested_slug and requested_slug != session.model_slug and not session.turn_active:
+                # Close warm idle process so next turn spawns with the newly selected `--model`
+                await self._close_warm_proc(session)
+                session.model_slug = requested_slug
+
+            if session.turn_active and session.proc is not None and session.proc.returncode is None:
+                if force_send:
+                    session.force_interrupt_prompt = prompt
+                    if requested_slug:
+                        session.model_slug = requested_slug
+                    await self._interrupt_proc(session.proc)
+                    self._notify_change(immediate=True)
+                    return {"ok": True, "chatId": chat_id}
+                else:
+                    session.queued_messages.append({"text": prompt, "timestamp": utc_now_iso(now)})
+                    session.last_modified_ts = now
+                    self._notify_change(immediate=True)
+                    return {"ok": True, "chatId": chat_id, "queued": True}
+
+            # If warm idle process is still open, write straight to stdin
+            if session.proc is not None and session.proc.returncode is None and session.proc.stdin is not None:
+                return await self._write_turn_to_warm_session(session, prompt)
+
+        # Otherwise resume via `--conversation <chat_id>`
+        return await self._spawn_resumed_turn(
+            chat_id=chat_id,
+            prompt=prompt,
+            project_id=project_id,
+            model_slug=requested_slug,
+        )
+
+    async def _write_turn_to_warm_session(self, session: LiveAgySession, prompt: str) -> Dict[str, Any]:
+        now = time.time()
+        session.turn_active = True
+        session.stop_requested = False
+        session.phase = "running"
+        session.current_action = "Thinking..."
+        session.action_icon = "sparkles"
+        session.live_thinking = ""
+        session.live_tools = []
+        session.pending_questions = []
+        session.agent_error = None
+        session.last_prompt = prompt
+        session.last_modified_ts = now
+        session.last_active_ts = now
+        session.in_memory_messages.append({"role": "user", "text": prompt, "timestamp": utc_now_iso(now)})
+
+        try:
+            assert session.proc is not None and session.proc.stdin is not None
+            line = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+            session.proc.stdin.write(line.encode("utf-8"))
+            await session.proc.stdin.drain()
+        except Exception:
+            await self._close_warm_proc(session)
+            return await self._spawn_resumed_turn(
+                chat_id=session.chat_id,
+                prompt=prompt,
+                project_id=session.project_id,
+                model_slug=session.model_slug,
+            )
+
+        self.store.upsert_local_conversation(
+            chat_id=session.chat_id,
+            title=session.title,
+            project_id=session.project_id,
+            project_name=session.project_name,
+            workspace_path=str(session.workspace_path),
+            model_slug=session.model_slug,
+            step_count=session.step_count,
+            started_at_ts=session.started_at_ts,
+            last_modified_ts=now,
+            last_prompt=prompt,
+        )
+        self._notify_change(immediate=True)
+        return {"ok": True, "chatId": session.chat_id}
+
+    async def _spawn_resumed_turn(
+        self,
+        chat_id: str,
+        prompt: str,
+        project_id: str = "",
+        model_slug: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        existing = self.sessions.get(chat_id)
+        local_map = self.store.list_local_conversations()
+        db_map = self.inspector.load_db_conversations()
+        local_row = local_map.get(chat_id) or {}
+        db_row = db_map.get(chat_id) or {}
+
+        eff_pid = project_id or (existing.project_id if existing else "") or str(local_row.get("project_id") or db_row.get("project_id") or "")
+        proj = self.catalog.resolve_project(eff_pid)
+
+        cwd = proj.workspace_path
+        if existing and existing.workspace_path.is_dir():
+            cwd = existing.workspace_path
+        elif local_row.get("workspace_path") and Path(str(local_row["workspace_path"])).is_dir():
+            cwd = Path(str(local_row["workspace_path"]))
+        elif db_row.get("workspace_uris"):
+            mapped = self.catalog._remap_uri_to_local_path(str(db_row["workspace_uris"]).split(",")[0])
+            if mapped and mapped.is_dir():
+                cwd = mapped
+        if not cwd.is_dir():
+            cwd = Path.home()
+
+        eff_model = model_slug or (existing.model_slug if existing else "") or str(local_row.get("model_slug") or self.current_model)
+        title = (
+            (existing.title if existing else "")
+            or str(db_row.get("title") or local_row.get("title") or "")
+            or summarize_title_from_prompt(prompt)
+        )
+        step_count = max(
+            existing.step_count if existing else 1,
+            int(db_row.get("step_count") or local_row.get("step_count") or 1),
+        )
+
+        cmd = self._build_agy_cmd(model_slug=eff_model, resume_chat_id=chat_id)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(cwd),
+                env=self._child_env(),
+                start_new_session=True,
+                limit=8 * 1024 * 1024,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to resume agy conversation: {exc}"}
+
+        now = time.time()
+        init_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        if existing is None:
+            session = LiveAgySession(
+                chat_id=chat_id,
+                project_id=proj.project_id,
+                project_name=proj.name,
+                workspace_path=cwd,
+                model_slug=eff_model,
+                title=title,
+                step_count=step_count,
+                started_at_ts=float(local_row.get("started_at_ts") or db_row.get("last_modified_ts") or now),
+            )
+            self.sessions[chat_id] = session
+        else:
+            session = existing
+            session.model_slug = eff_model
+            session.workspace_path = cwd
+
+        session.proc = proc
+        session.turn_active = True
+        session.stop_requested = False
+        session.phase = "running"
+        session.current_action = "Resuming agent..."
+        session.action_icon = "sparkles"
+        session.live_thinking = ""
+        session.live_tools = []
+        session.pending_questions = []
+        session.agent_error = None
+        session.last_prompt = prompt
+        session.last_modified_ts = now
+        session.last_active_ts = now
+        session.in_memory_messages.append({"role": "user", "text": prompt, "timestamp": utc_now_iso(now)})
+
+        session.stderr_task = asyncio.create_task(self._drain_stderr(session, proc))
+        session.reader_task = asyncio.create_task(self._read_stdout_stream(session, proc, init_future))
+
+        try:
+            assert proc.stdin is not None
+            line = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+            proc.stdin.write(line.encode("utf-8"))
+            await proc.stdin.drain()
+        except Exception as exc:
+            await self._terminate_proc(proc)
+            return {"ok": False, "error": f"Failed sending message to resumed agy session: {exc}"}
+
+        self.store.upsert_local_conversation(
+            chat_id=chat_id,
+            title=session.title,
+            project_id=session.project_id,
+            project_name=session.project_name,
+            workspace_path=str(session.workspace_path),
+            model_slug=session.model_slug,
+            step_count=session.step_count,
+            started_at_ts=session.started_at_ts,
+            last_modified_ts=now,
+            last_prompt=prompt,
+        )
+        self._notify_change(immediate=True)
+        return {"ok": True, "chatId": chat_id}
+
+    async def cancel_queued_message(self, chat_id: str, text: str = "") -> Dict[str, Any]:
+        session = self.sessions.get(chat_id)
+        if not session or not session.queued_messages:
+            return {"ok": True, "chatId": chat_id}
+        target = (text or "").strip()
+        if target:
+            for idx, item in enumerate(session.queued_messages):
+                if item.get("text", "").strip() == target:
+                    session.queued_messages.pop(idx)
+                    break
+            else:
+                session.queued_messages.pop(0)
+        else:
+            session.queued_messages.pop(-1)
+        self._notify_change(immediate=True)
+        return {"ok": True, "chatId": chat_id}
+
+    async def send_queued_now(self, chat_id: str, project_id: str = "", text: str = "") -> Dict[str, Any]:
+        session = self.sessions.get(chat_id)
+        chosen = (text or "").strip()
+        if session and session.queued_messages:
+            if chosen:
+                for idx, item in enumerate(session.queued_messages):
+                    if item.get("text", "").strip() == chosen:
+                        session.queued_messages.pop(idx)
+                        break
+            else:
+                chosen = session.queued_messages.pop(0).get("text", "").strip()
+        if not chosen:
+            return {"ok": False, "error": "No queued message to flush"}
+        return await self.send_message(chat_id=chat_id, text=chosen, project_id=project_id, force_send=True)
+
+    async def answer_question(
+        self,
+        chat_id: str,
+        project_id: str,
+        answers: List[Dict[str, Any]],
+        action: str = "submit",
+    ) -> Dict[str, Any]:
+        session = self.sessions.get(chat_id)
+        questions = list(session.pending_questions) if session else []
+        if not questions:
+            inspected = self.inspector.read_transcript_stream(chat_id, limit=6)
+            questions = inspected.get("pendingQuestions") or []
+
+        if action == "skip":
+            reply_text = "Skip the question and proceed with your recommended default."
+        else:
+            lines: List[str] = []
+            for idx, ans in enumerate(answers):
+                if ans.get("skip"):
+                    lines.append(f"Question {idx + 1}: Skipped (use recommended default)")
+                    continue
+                opts: List[str] = []
+                q_obj = questions[idx] if idx < len(questions) else {}
+                q_options = q_obj.get("options") or []
+                for opt_i in ans.get("optionIndices") or []:
+                    if isinstance(opt_i, int) and 0 <= opt_i < len(q_options):
+                        opts.append(str(q_options[opt_i]))
+                    else:
+                        opts.append(f"Option {opt_i + 1}")
+                write_in = str(ans.get("writeIn") or "").strip()
+                if write_in:
+                    opts.append(write_in)
+                if opts:
+                    prefix = f"{q_obj.get('question')}: " if len(questions) > 1 and q_obj.get("question") else ""
+                    lines.append(prefix + ", ".join(opts))
+            reply_text = "\n".join(lines).strip() or "Yes, proceed."
+
+        if session:
+            session.pending_questions = []
+        return await self.send_message(chat_id=chat_id, text=reply_text, project_id=project_id, force_send=True)
+
+    async def stop_chat(self, chat_id: str) -> Dict[str, Any]:
+        session = self.sessions.get(chat_id)
+        if not session:
+            return {"ok": True, "chatId": chat_id}
+        session.stop_requested = True
+        session.queued_messages.clear()
+        if session.proc is not None and session.proc.returncode is None:
+            await self._interrupt_proc(session.proc)
+        session.turn_active = False
+        session.phase = "idle"
+        session.current_action = "Stopped"
+        session.action_icon = "stop.circle"
+        session.live_thinking = ""
+        session.live_tools = []
+        self._notify_change(immediate=True)
+        return {"ok": True, "chatId": chat_id}
+
+    async def retry_chat(self, chat_id: str, project_id: str = "") -> Dict[str, Any]:
+        session = self.sessions.get(chat_id)
+        if session:
+            session.agent_error = None
+        local_row = self.store.list_local_conversations().get(chat_id) or {}
+        inspected = self.inspector.read_transcript_stream(chat_id, limit=4)
+        # If conversation failed on step 0 before any assistant message, re-send last_prompt; otherwise resume
+        if inspected["all_messages_count"] == 0 and (session and session.last_prompt or local_row.get("last_prompt")):
+            retry_prompt = (session.last_prompt if session else "") or str(local_row.get("last_prompt"))
+        else:
+            retry_prompt = "Continue from where you stopped."
+        return await self.send_message(chat_id=chat_id, text=retry_prompt, project_id=project_id, force_send=True)
+
+    async def _drain_stderr(self, session: LiveAgySession, proc: asyncio.subprocess.Process) -> None:
+        if proc.stderr is None:
+            return
+        try:
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                txt = ANSI_ESCAPE_RE.sub("", line.decode("utf-8", errors="replace")).strip()
+                if txt:
+                    session.stderr_tail.append(txt)
+                    if len(session.stderr_tail) > 25:
+                        session.stderr_tail = session.stderr_tail[-25:]
+        except Exception:
+            pass
+
+    async def _read_stdout_stream(
+        self,
+        session: LiveAgySession,
+        proc: asyncio.subprocess.Process,
+        init_future: asyncio.Future[str],
+    ) -> None:
+        assert proc.stdout is not None
+        response_chunks: List[str] = []
+        try:
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                line_str = raw_line.decode("utf-8", errors="replace").strip()
+                if not line_str:
+                    continue
+                try:
+                    ev = json.loads(line_str)
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+
+                ev_type = str(ev.get("event") or "")
+                now = time.time()
+                session.last_modified_ts = now
+                session.last_active_ts = now
+
+                if ev_type == "init":
+                    cid = str(ev.get("conversation_id") or session.chat_id).strip()
+                    if session.chat_id != cid:
+                        self.sessions.pop(session.chat_id, None)
+                        session.chat_id = cid
+                    self.sessions[cid] = session
+                    if not init_future.done():
+                        init_future.set_result(cid)
+                    self._notify_change(immediate=True)
+
+                elif ev_type == "step_update":
+                    su = ev.get("step_update") or {}
+                    if not isinstance(su, dict):
+                        continue
+                    s_idx = int(su.get("step_index") or 0)
+                    session.step_count = max(session.step_count, s_idx + 1)
+                    st_type = str(su.get("step_type") or "")
+                    state = str(su.get("state") or "")
+
+                    sub_info = su.get("subagent_info")
+                    if isinstance(sub_info, dict):
+                        subs = sub_info.get("subagents") or []
+                        session.active_subagents = len(subs) if isinstance(subs, list) else 0
+
+                    if st_type == "tool":
+                        tname = str(su.get("tool_name") or "")
+                        tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                        params = (tinfo.get("parameters") if isinstance(tinfo, dict) else None) or {}
+                        act, icon = tool_action_presentation(tname, params if isinstance(params, dict) else {})
+                        session.current_action = act
+                        session.action_icon = icon
+                        if state == "ACTIVE":
+                            if act not in session.live_tools:
+                                session.live_tools = (session.live_tools + [act])[-6:]
+                        if tname in ("ask_question", "ask_permission"):
+                            qs: List[Dict[str, Any]] = []
+                            for idx, q in enumerate((params.get("questions") or []) if isinstance(params, dict) else []):
+                                if isinstance(q, dict) and q.get("question"):
+                                    qs.append(
+                                        {
+                                            "index": idx,
+                                            "question": str(q["question"]),
+                                            "isMultiSelect": bool(q.get("is_multi_select") or q.get("isMultiSelect")),
+                                            "options": [str(o) for o in (q.get("options") or [])],
+                                        }
+                                    )
+                            if not qs and tname == "ask_permission":
+                                qs = [
+                                    {
+                                        "index": 0,
+                                        "question": str(params.get("description") or "Approve requested tool action?"),
+                                        "isMultiSelect": False,
+                                        "options": ["Approve", "Deny"],
+                                    }
+                                ]
+                            if qs:
+                                session.pending_questions = qs
+                                session.phase = "waitingForUser"
+                                self._notify_change(immediate=True)
+                                continue
+
+                    elif st_type == "agent_response":
+                        delta = str(su.get("text_delta") or "")
+                        if delta:
+                            response_chunks.append(delta)
+                            joined = "".join(response_chunks)
+                            session.live_thinking = joined[-2400:]
+                        session.current_action = "Composing response..."
+                        session.action_icon = "sparkles"
+
+                    self._notify_change(immediate=False)
+
+                elif ev_type == "result":
+                    res = ev.get("result") or {}
+                    if not isinstance(res, dict):
+                        res = {}
+                    cid = str(res.get("conversation_id") or session.chat_id).strip()
+                    if cid and session.chat_id != cid:
+                        self.sessions.pop(session.chat_id, None)
+                        session.chat_id = cid
+                        self.sessions[cid] = session
+                    if not init_future.done():
+                        init_future.set_result(session.chat_id)
+
+                    status = str(res.get("status") or "SUCCESS").upper()
+                    final_resp = str(res.get("response") or "".join(response_chunks)).strip()
+                    response_chunks.clear()
+                    session.live_thinking = ""
+                    session.live_tools = []
+                    session.active_subagents = 0
+                    session.turn_active = False
+
+                    if final_resp:
+                        session.in_memory_messages.append(
+                            {"role": "assistant", "text": final_resp, "timestamp": utc_now_iso(now)}
+                        )
+
+                    self.store.upsert_local_conversation(
+                        chat_id=session.chat_id,
+                        title=session.title,
+                        project_id=session.project_id,
+                        project_name=session.project_name,
+                        workspace_path=str(session.workspace_path),
+                        model_slug=session.model_slug,
+                        step_count=session.step_count,
+                        started_at_ts=session.started_at_ts,
+                        last_modified_ts=now,
+                    )
+
+                    if session.force_interrupt_prompt:
+                        urgent = session.force_interrupt_prompt
+                        session.force_interrupt_prompt = None
+                        asyncio.create_task(
+                            self._spawn_resumed_turn(
+                                chat_id=session.chat_id,
+                                prompt=urgent,
+                                project_id=session.project_id,
+                                model_slug=session.model_slug,
+                            )
+                        )
+                        return
+
+                    if session.stop_requested or status in ("CANCELED", "INTERRUPTED"):
+                        session.phase = "idle"
+                        session.current_action = "Stopped"
+                        session.action_icon = "stop.circle"
+                        self._notify_change(immediate=True)
+                        continue
+
+                    if status == "WAITING" or session.pending_questions:
+                        session.phase = "waitingForUser"
+                        session.current_action = "Waiting for reply"
+                        session.action_icon = "questionmark.circle.fill"
+                        self._notify_change(immediate=True)
+                        continue
+
+                    if status in ("ERROR", "INVALID"):
+                        err_txt = str(res.get("error") or " ".join(session.stderr_tail[-2:]) or "Agent terminated due to error").strip()
+                        session.agent_error = {
+                            "title": "Agent terminated due to error",
+                            "message": err_txt,
+                            "stepIndex": session.step_count,
+                            "timestamp": utc_now_iso(now),
+                        }
+                        session.phase = "waitingForUser"
+                        session.current_action = "Agent terminated due to error"
+                        session.action_icon = "exclamationmark.triangle.fill"
+                        self._notify_change(immediate=True)
+                        continue
+
+                    # SUCCESS: Drain next queued message if any, else mark completed
+                    if session.queued_messages:
+                        next_item = session.queued_messages.pop(0)
+                        next_prompt = str(next_item.get("text") or "").strip()
+                        if next_prompt:
+                            await self._write_turn_to_warm_session(session, next_prompt)
+                            continue
+
+                    session.phase = "completed"
+                    session.current_action = "Response ready"
+                    session.action_icon = "checkmark.circle.fill"
+                    self._notify_change(immediate=True)
+        except Exception as exc:
+            if not init_future.done():
+                init_future.set_exception(exc)
+        finally:
+            await proc.wait()
+            if session.proc is proc:
+                session.proc = None
+            if not init_future.done():
+                err_tail = " ".join(session.stderr_tail[-3:]).strip() or f"agy exited with code {proc.returncode}"
+                init_future.set_exception(RuntimeError(err_tail))
+            if session.force_interrupt_prompt:
+                urgent = session.force_interrupt_prompt
+                session.force_interrupt_prompt = None
+                asyncio.create_task(
+                    self._spawn_resumed_turn(
+                        chat_id=session.chat_id,
+                        prompt=urgent,
+                        project_id=session.project_id,
+                        model_slug=session.model_slug,
+                    )
+                )
+            elif session.turn_active:
+                session.turn_active = False
+                if not session.stop_requested and proc.returncode not in (0, None):
+                    err_txt = " ".join(session.stderr_tail[-3:]).strip() or f"agy process exited ({proc.returncode})"
+                    session.agent_error = {
+                        "title": "Agent terminated due to error",
+                        "message": err_txt,
+                        "stepIndex": session.step_count,
+                        "timestamp": utc_now_iso(),
+                    }
+                    session.phase = "waitingForUser"
+                    session.current_action = "Agent terminated due to error"
+                    session.action_icon = "exclamationmark.triangle.fill"
+                self._notify_change(immediate=True)
+
+    async def _close_warm_proc(self, session: LiveAgySession) -> None:
+        proc = session.proc
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), timeout=2.5)
+        except Exception:
+            await self._terminate_proc(proc)
+
+    async def _interrupt_proc(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is not None:
+            return
+        try:
+            proc.send_signal(signal.SIGINT)
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+            return
+        except Exception:
+            await self._terminate_proc(proc)
+
+    async def _terminate_proc(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is not None:
+            return
+        try:
+            proc.terminate()
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except Exception:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+
+    async def reap_idle_warm_processes(self) -> None:
+        now = time.time()
+        for sess in list(self.sessions.values()):
+            if (
+                not sess.turn_active
+                and sess.proc is not None
+                and sess.proc.returncode is None
+                and (now - sess.last_active_ts) >= self.cfg.idle_process_ttl_sec
+            ):
+                await self._close_warm_proc(sess)
+
+    async def shutdown_all(self) -> None:
+        for sess in list(self.sessions.values()):
+            sess.stop_requested = True
+            if sess.proc is not None and sess.proc.returncode is None:
+                await self._close_warm_proc(sess)
+
+
+# ---------------------------------------------------------------------------
+# Linux Local Port & Quick Tunnel Helper
+# ---------------------------------------------------------------------------
+
+class LinuxDevTunnelManager:
+    """Discovers listening Linux dev ports (`ss -ltn`) and manages optional `cloudflared` quick tunnels."""
+
+    SYSTEM_PORTS = {22, 53, 80, 443, 631, 5432, 6379, 17389, 17420, 17435}
+
+    def __init__(self, reserved_port: int = 17389) -> None:
+        self.reserved_port = reserved_port
+        self.tunnels: Dict[int, Tuple[str, asyncio.subprocess.Process]] = {}
+
+    def list_ports(self, include_system: bool = False) -> List[Dict[str, Any]]:
+        ports: List[Dict[str, Any]] = []
+        seen: Set[int] = set()
+        try:
+            res = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True, timeout=2.5, check=False)
+            for line in res.stdout.splitlines()[1:]:
+                cols = line.split()
+                if len(cols) < 4:
+                    continue
+                local_addr = cols[3]
+                if ":" not in local_addr:
+                    continue
+                host_part, port_str = local_addr.rsplit(":", 1)
+                if not port_str.isdigit():
+                    continue
+                port = int(port_str)
+                if port in seen:
+                    continue
+                seen.add(port)
+                is_sys = port < 1024 or port in self.SYSTEM_PORTS or port == self.reserved_port
+                if is_sys and not include_system:
+                    continue
+                proc_name = "server"
+                pid = 0
+                m = re.search(r'\("([^"]+)",pid=(\d+)', line)
+                if m:
+                    proc_name = m.group(1)
+                    pid = int(m.group(2))
+                tun = self.tunnels.get(port)
+                tun_url = tun[0] if (tun and tun[1].returncode is None) else None
+                ports.append(
+                    {
+                        "port": port,
+                        "pid": pid,
+                        "processName": proc_name,
+                        "displayName": f"{proc_name} (:{port})",
+                        "commandLine": proc_name,
+                        "workingDirectory": None,
+                        "projectName": None,
+                        "bindAddress": host_part.strip("[]") or "127.0.0.1",
+                        "isSystem": is_sys,
+                        "localURL": f"http://127.0.0.1:{port}",
+                        "tunnelURL": tun_url,
+                        "isTunnelStarting": False,
+                    }
+                )
+        except Exception:
+            pass
+        ports.sort(key=lambda x: x["port"])
+        return ports
+
+    def active_tunnels(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for port, (url, proc) in sorted(list(self.tunnels.items())):
+            if proc.returncode is not None:
+                self.tunnels.pop(port, None)
+                continue
+            out.append({"port": port, "url": url})
+        return out
+
+    async def open_tunnel(self, port: int) -> Dict[str, Any]:
+        if port <= 0 or port > 65535 or port == self.reserved_port:
+            return {"ok": False, "error": f"Invalid or reserved port {port}"}
+        existing = self.tunnels.get(port)
+        if existing and existing[1].returncode is None:
+            return {"ok": True, "port": port, "url": existing[0]}
+        cf_bin = shutil.which("cloudflared")
+        if not cf_bin:
+            return {"ok": False, "error": "cloudflared is not installed on this server"}
+        proc = await asyncio.create_subprocess_exec(
+            cf_bin,
+            "tunnel",
+            "--url",
+            f"http://127.0.0.1:{port}",
+            "--no-autoupdate",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        url_re = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+        deadline = time.time() + 18.0
+        while time.time() < deadline:
+            try:
+                line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=2.0)
+            except asyncio.TimeoutError:
+                if proc.returncode is not None:
+                    break
+                continue
+            if not line_b:
+                break
+            m = url_re.search(line_b.decode("utf-8", errors="replace"))
+            if m:
+                url = m.group(0)
+                self.tunnels[port] = (url, proc)
+                return {"ok": True, "port": port, "url": url}
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        return {"ok": False, "error": f"Timed out starting cloudflared for localhost:{port}"}
+
+    async def close_tunnel(self, port: int) -> None:
+        entry = self.tunnels.pop(port, None)
+        if entry and entry[1].returncode is None:
+            try:
+                entry[1].terminate()
+                await asyncio.wait_for(entry[1].wait(), timeout=2.0)
+            except Exception:
+                pass
+
+    async def shutdown_all(self) -> None:
+        for p in list(self.tunnels.keys()):
+            await self.close_tunnel(p)
+
+
+# ---------------------------------------------------------------------------
+# Unified Bridge Application & Asyncio HTTP/SSE Server
+# ---------------------------------------------------------------------------
+
+class AntigravityLinuxBridge:
+    """Implements the full `WatchBridgeServer.swift` REST + SSE API on Linux."""
+
+    def __init__(self, cfg: BridgeConfig) -> None:
+        self.cfg = cfg
+        self.store = BridgeStateStore(cfg.data_dir / "bridge_state.sqlite")
+        self.catalog = AgyWorkspaceCatalog(cfg)
+        self.inspector = AgyTranscriptInspector(cfg, self.catalog)
+        self.dev_tunnels = LinuxDevTunnelManager(reserved_port=cfg.port)
+        self.sessions = AgySessionManager(
+            cfg=cfg,
+            store=self.store,
+            catalog=self.catalog,
+            inspector=self.inspector,
+            on_state_change=self.schedule_sse_broadcast,
+        )
+        self.status_seq: int = 0
+        self._sse_clients: Set[asyncio.StreamWriter] = set()
+        self._server: Optional[asyncio.AbstractServer] = None
+        self._bg_tasks: List[asyncio.Task[Any]] = []
+        self._walk_talk_active: bool = False
+        self._walk_talk_seq: int = 0
+        self._walk_talk_events: List[Dict[str, Any]] = []
+
+    def schedule_sse_broadcast(self) -> None:
+        if not self._sse_clients:
+            return
+        asyncio.create_task(self._broadcast_status_async())
+
+    async def _broadcast_status_async(self) -> None:
+        if not self._sse_clients:
+            return
+        payload = self.build_status_payload()
+        frame = f"event: status\ndata: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n".encode("utf-8")
+        stale: List[asyncio.StreamWriter] = []
+        for w in list(self._sse_clients):
+            try:
+                w.write(frame)
+                await asyncio.wait_for(w.drain(), timeout=3.0)
+            except Exception:
+                stale.append(w)
+        for w in stale:
+            self._sse_clients.discard(w)
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    # -----------------------------------------------------------------------
+    #Unified Conversation Merging & Status Serialization
+    # -----------------------------------------------------------------------
+
+    def _collect_all_chats(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, ProjectEntry]]:
+        """Return `(non_archived_chats, archived_chats, projects_by_id)`."""
+        by_id, by_ws = self.catalog.load_projects()
+        db_convos = self.inspector.load_db_conversations()
+        local_convos = self.store.list_local_conversations()
+        colors, _ = self.store.get_colors()
+        done_map, _ = self.store.get_done_states()
+        pinned_ids, archived_ids, deleted_ids, seen_completed_ts = self.store.get_all_flags()
+
+        all_ids = set(db_convos.keys()) | set(local_convos.keys()) | set(self.sessions.sessions.keys())
+        non_archived: List[Dict[str, Any]] = []
+        archived_list: List[Dict[str, Any]] = []
+
+        for cid in all_ids:
+            if cid.startswith("pending-") or cid in deleted_ids:
+                continue
+            sess = self.sessions.sessions.get(cid)
+            db_r = db_convos.get(cid) or {}
+            loc_r = local_convos.get(cid) or {}
+
+            pid = (
+                (sess.project_id if sess else "")
+                or str(loc_r.get("project_id") or "")
+                or str(db_r.get("project_id") or "")
+            )
+            proj_entry = by_id.get(pid)
+            if not proj_entry:
+                ws_cand = (
+                    (str(sess.workspace_path) if sess else "")
+                    or str(loc_r.get("workspace_path") or "")
+                    or str(db_r.get("workspace_uris") or "").split(",")[0].strip()
+                )
+                mapped = self.catalog._remap_uri_to_local_path(ws_cand)
+                if mapped:
+                    proj_entry = by_ws.get(str(mapped.resolve()) if mapped.exists() else str(mapped))
+            if proj_entry:
+                pid = proj_entry.project_id
+                pname = proj_entry.name
+            else:
+                pname = str(loc_r.get("project_name") or pid or "Global")
+                pid = pid or "global"
+
+            title = (
+                str(db_r.get("title") or "").strip()
+                or (sess.title if sess else "")
+                or str(loc_r.get("title") or "").strip()
+                or "Conversation"
+            )
+            step_count = max(
+                int(db_r.get("step_count") or 0),
+                int(loc_r.get("step_count") or 0),
+                sess.step_count if sess else 0,
+                1,
+            )
+            mod_ts = (
+                max(
+                    float(db_r.get("last_modified_ts") or 0.0),
+                    float(loc_r.get("last_modified_ts") or 0.0),
+                    sess.last_modified_ts if sess else 0.0,
+                    sess.started_at_ts if sess else 0.0,
+                )
+                or time.time()
+            )
+            started_ts = float(
+                (sess.started_at_ts if sess else 0.0)
+                or loc_r.get("started_at_ts")
+                or db_r.get("last_user_input_ts")
+                or mod_ts
+            )
+
+            phase = "idle"
+            current_action = ""
+            action_icon = "bubble.left"
+            active_subagents = 0
+            pending_q_text = ""
+            error_text = ""
+
+            if sess and sess.turn_active:
+                phase = sess.phase if sess.phase in ("running", "waitingForUser", "backgroundTask") else "running"
+                current_action = sess.current_action
+                action_icon = sess.action_icon
+                active_subagents = sess.active_subagents
+                if sess.pending_questions:
+                    pending_q_text = str(sess.pending_questions[0].get("question") or "")
+            elif sess and sess.agent_error:
+                phase = "waitingForUser"
+                error_text = str(sess.agent_error.get("message") or "Agent terminated due to error")
+                current_action = "Agent terminated due to error"
+                action_icon = "exclamationmark.triangle.fill"
+            elif sess and sess.pending_questions:
+                phase = "waitingForUser"
+                pending_q_text = str(sess.pending_questions[0].get("question") or "")
+                current_action = "Waiting for reply"
+                action_icon = "questionmark.circle.fill"
+            elif sess and sess.phase == "completed":
+                seen_ts = seen_completed_ts.get(cid, 0.0)
+                if mod_ts > seen_ts:
+                    phase = "completed"
+                    current_action = "Response ready"
+                    action_icon = "checkmark.circle.fill"
+                else:
+                    phase = "idle"
+            elif str(db_r.get("status") or "").endswith("_RUNNING"):
+                phase = "running"
+                current_action = "Working..."
+                action_icon = "sparkles"
+
+            item = {
+                "id": cid,
+                "title": title,
+                "projectName": pname,
+                "projectId": pid,
+                "stepCount": step_count,
+                "activeSubagents": active_subagents,
+                "currentAction": current_action,
+                "actionIcon": action_icon,
+                "phase": phase,
+                "startedAt": utc_now_iso(started_ts) if started_ts > 0 else "",
+                "lastModifiedAt": utc_now_iso(mod_ts),
+                "pendingQuestionText": pending_q_text,
+                "errorText": error_text,
+                "isPinned": cid in pinned_ids,
+                "colorTag": colors.get(cid, ""),
+                "isDone": bool(done_map.get(cid, False)),
+                "_mod_ts": mod_ts,
+                "_app_data_dir": str(db_r.get("app_data_dir") or self.cfg.agy_cli_dir),
+            }
+            if cid in archived_ids:
+                archived_list.append(item)
+            else:
+                non_archived.append(item)
+
+        non_archived.sort(key=lambda c: (c["_mod_ts"], c["id"]), reverse=True)
+        archived_list.sort(key=lambda c: (c["_mod_ts"], c["id"]), reverse=True)
+        return non_archived, archived_list, by_id
+
+    @staticmethod
+    def _strip_internal_fields(chat: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: v for k, v in chat.items() if not k.startswith("_")}
+
+    def build_status_payload(self) -> Dict[str, Any]:
+        non_archived, archived_list, by_id = self._collect_all_chats()
+        colors, _ = self.store.get_colors()
+        done_map, _ = self.store.get_done_states()
+
+        # Priority ordering per Lesson #11: waitingForUser -> completed -> running -> backgroundTask
+        phase_rank = {"waitingForUser": 0, "completed": 1, "running": 2, "backgroundTask": 3}
+        active_chats_raw = [c for c in non_archived if c["phase"] != "idle"]
+        active_chats_raw.sort(key=lambda c: (phase_rank.get(c["phase"], 9), -c["_mod_ts"], c["id"]))
+
+        idle_chats_raw = [c for c in non_archived if c["phase"] == "idle"]
+        today_prefix = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        today_idle = [self._strip_internal_fields(c) for c in idle_chats_raw if c["lastModifiedAt"].startswith(today_prefix)]
+        pinned_chats = [self._strip_internal_fields(c) for c in non_archived if c["isPinned"]]
+        labeled_chats = [self._strip_internal_fields(c) for c in non_archived if c["colorTag"]]
+
+        chats_by_pid: Dict[str, List[Dict[str, Any]]] = {}
+        for c in non_archived:
+            chats_by_pid.setdefault(c["projectId"], []).append(c)
+
+        projects_payload: List[Dict[str, Any]] = []
+        seen_pids: Set[str] = set()
+        for pid, pentry in by_id.items():
+            seen_pids.add(pid)
+            p_chats = chats_by_pid.get(pid) or []
+            # Keep active + pinned + color-tagged + top 12 recent (Lesson #12)
+            vis: List[Dict[str, Any]] = []
+            for idx, ch in enumerate(p_chats):
+                if idx < 12 or ch["phase"] != "idle" or ch["isPinned"] or ch["colorTag"]:
+                    vis.append(self._strip_internal_fields(ch))
+            act_cnt = sum(1 for ch in p_chats if ch["phase"] in ("running", "waitingForUser", "backgroundTask"))
+            latest_ts = p_chats[0]["_mod_ts"] if p_chats else pentry.mtime
+            projects_payload.append(
+                {
+                    "id": pid,
+                    "name": pentry.name,
+                    "projectId": pid,
+                    "isAutomation": pentry.is_automation,
+                    "activeCount": act_cnt,
+                    "totalCount": len(p_chats),
+                    "chats": vis,
+                    "_sort_ts": latest_ts,
+                }
+            )
+
+        for pid, p_chats in chats_by_pid.items():
+            if pid in seen_pids:
+                continue
+            vis = [
+                self._strip_internal_fields(ch)
+                for idx, ch in enumerate(p_chats)
+                if idx < 12 or ch["phase"] != "idle" or ch["isPinned"] or ch["colorTag"]
+            ]
+            act_cnt = sum(1 for ch in p_chats if ch["phase"] in ("running", "waitingForUser", "backgroundTask"))
+            projects_payload.append(
+                {
+                    "id": pid,
+                    "name": p_chats[0]["projectName"] if p_chats else pid,
+                    "projectId": pid,
+                    "isAutomation": False,
+                    "activeCount": act_cnt,
+                    "totalCount": len(p_chats),
+                    "chats": vis,
+                    "_sort_ts": p_chats[0]["_mod_ts"] if p_chats else 0.0,
+                }
+            )
+
+        # User projects before automation projects, ordered by latest activity (Lesson #14)
+        projects_payload.sort(key=lambda p: (1 if p["isAutomation"] else 0, -p["_sort_ts"], p["name"].lower()))
+        for p in projects_payload:
+            p.pop("_sort_ts", None)
+
+        running_cnt = sum(1 for c in active_chats_raw if c["phase"] in ("running", "backgroundTask"))
+        waiting_cnt = sum(1 for c in active_chats_raw if c["phase"] == "waitingForUser")
+        completed_cnt = sum(1 for c in active_chats_raw if c["phase"] == "completed")
+
+        self.status_seq += 1
+        return {
+            "ok": True,
+            "seq": self.status_seq,
+            "hostName": self.cfg.host_name,
+            "timestamp": utc_now_iso(),
+            "activeCount": running_cnt,
+            "waitingCount": waiting_cnt,
+            "completedCount": completed_cnt,
+            "localPortsCount": len(self.dev_tunnels.list_ports(include_system=False)),
+            "activeDevTunnelsCount": len(self.dev_tunnels.active_tunnels()),
+            "tunnelURL": self.cfg.public_url,
+            "chats": [self._strip_internal_fields(c) for c in active_chats_raw],
+            "recentChats": [self._strip_internal_fields(c) for c in idle_chats_raw[:20]],
+            "todayChats": today_idle[:40],
+            "pinnedChats": pinned_chats,
+            "labeledChats": labeled_chats,
+            "recentChatsTotal": len(idle_chats_raw),
+            "archivedChatsTotal": len(archived_list),
+            "projects": projects_payload,
+            "chatColors": colors,
+            "chatDone": done_map,
+            "walkTalkActive": self._walk_talk_active,
+            "walkTalkSeq": self._walk_talk_seq,
+        }
+
+    # -----------------------------------------------------------------------
+    # Authentication & Proxy Safety
+    # -----------------------------------------------------------------------
+
+    def _is_authorized(
+        self,
+        headers: Dict[str, str],
+        query: Dict[str, str],
+        peer_ip: str,
+    ) -> bool:
+        expected = self.cfg.auth_token
+        if not expected:
+            return False
+
+        auth_hdr = headers.get("authorization", "")
+        if auth_hdr.lower().startswith("bearer "):
+            tok = auth_hdr[7:].strip()
+            if constant_time_equals(tok, expected):
+                return True
+
+        x_tok = headers.get("x-bridge-token", "").strip()
+        if x_tok and constant_time_equals(x_tok, expected):
+            return True
+
+        q_tok = query.get("token", "").strip()
+        if q_tok and constant_time_equals(q_tok, expected):
+            return True
+
+        # Optional loopback trust ONLY when direct (zero reverse-proxy headers)
+        has_proxy_hdr = any(
+            h in headers
+            for h in ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray", "x-forwarded-host")
+        )
+        if self.cfg.trust_loopback_without_token and not has_proxy_hdr and peer_ip in ("127.0.0.1", "::1"):
+            host_hdr = headers.get("host", "").split(":", 1)[0].strip().lower()
+            if host_hdr in ("", "localhost", "127.0.0.1", "[::1]"):
+                return True
+        return False
+
+    # -----------------------------------------------------------------------
+    # Git Diff & Voice Helpers
+    # -----------------------------------------------------------------------
+
+    async def _compute_git_diff(self, chat_id: str, project_id: str) -> Dict[str, Any]:
+        sess = self.sessions.sessions.get(chat_id)
+        ws: Optional[Path] = sess.workspace_path if sess else None
+        if ws is None or not ws.is_dir():
+            loc = self.store.list_local_conversations().get(chat_id)
+            if loc and loc.get("workspace_path") and Path(str(loc["workspace_path"])).is_dir():
+                ws = Path(str(loc["workspace_path"]))
+        if ws is None or not ws.is_dir():
+            proj = self.catalog.resolve_project(project_id)
+            ws = proj.workspace_path
+        if not ws.is_dir():
+            return {"ok": False, "error": "Workspace directory not found"}
+
+        async def _git(*args: str) -> Tuple[int, str]:
+            p = await asyncio.create_subprocess_exec(
+                "git",
+                "-C",
+                str(ws),
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out_b, _ = await asyncio.wait_for(p.communicate(), timeout=8.0)
+            return p.returncode or 0, out_b.decode("utf-8", errors="replace")
+
+        rc, branch_out = await _git("rev-parse", "--abbrev-ref", "HEAD")
+        if rc != 0:
+            return {"ok": False, "workspacePath": str(ws), "error": "Not a git repository"}
+
+        _, porcelain = await _git("status", "--porcelain")
+        files: List[Dict[str, str]] = []
+        for line in porcelain.splitlines():
+            if len(line) >= 4:
+                st = line[:2].strip() or "M"
+                path = line[3:].strip()
+                files.append({"status": st, "path": path})
+
+        _, stat_out = await _git("diff", "--stat", "HEAD")
+        _, diff_out = await _git("diff", "HEAD")
+        if len(diff_out) > 180_000:
+            diff_out = diff_out[:180_000] + "\n... [diff truncated at 180 KB] ...\n"
+
+        return {
+            "ok": True,
+            "branch": branch_out.strip(),
+            "workspacePath": str(ws),
+            "files": files,
+            "stat": stat_out.strip(),
+            "diff": diff_out,
+        }
+
+    async def _transcribe_audio_bytes(self, audio_bytes: bytes, ext: str, lang: str) -> Tuple[Optional[str], Optional[str]]:
+        whisper_bin = (
+            shutil.which("whisper")
+            or shutil.which("whisper-cli")
+            or str(Path.home() / ".local" / "bin" / "whisper")
+        )
+        if not Path(whisper_bin).is_file():
+            return None, "Local whisper CLI is not installed on server (install openai-whisper or whisper.cpp)"
+
+        with tempfile.TemporaryDirectory(prefix="agy_voice_") as tmpdir:
+            audio_path = Path(tmpdir) / f"input.{ext}"
+            audio_path.write_bytes(audio_bytes)
+            lang_code = "ru" if lang.lower().startswith("ru") else ("es" if lang.lower().startswith("es") else "en")
+            proc = await asyncio.create_subprocess_exec(
+                whisper_bin,
+                str(audio_path),
+                "--model",
+                os.environ.get("AGY_WHISPER_MODEL", "base"),
+                "--language",
+                lang_code,
+                "--output_format",
+                "txt",
+                "--output_dir",
+                tmpdir,
+                "--fp16",
+                "False",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=45.0)
+            txt_file = Path(tmpdir) / "input.txt"
+            if proc.returncode == 0 and txt_file.is_file():
+                txt = txt_file.read_text(encoding="utf-8", errors="replace").strip()
+                if txt:
+                    return txt, None
+        return None, "Speech not recognized"
+
+    def _save_upload(self, raw_filename: str, body: bytes) -> Tuple[Path, str]:
+        safe_name = Path(urllib.parse.unquote(raw_filename or "attachment.bin")).name
+        safe_name = safe_name.replace("/", "_").replace("..", "_") or "attachment.bin"
+        uploads_dir = self.cfg.data_dir / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(uploads_dir, 0o700)
+        except OSError:
+            pass
+        dest = uploads_dir / f"{int(time.time())}_{uuid.uuid4().hex[:6]}_{safe_name}"
+        dest.write_bytes(body)
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
+        return dest, safe_name
+
+    # -----------------------------------------------------------------------
+    # HTTP Request Router
+    # -----------------------------------------------------------------------
+
+    async def route_http(
+        self,
+        method: str,
+        path: str,
+        query: Dict[str, str],
+        headers: Dict[str, str],
+        body: bytes,
+        peer_ip: str,
+    ) -> Tuple[int, str, bytes, str, Optional[str], Optional[str]]:
+        """Return `(status_code, status_text, body_bytes, content_type, etag, cache_control)`."""
+
+        def _json(obj: Any, code: int = 200, text: str = "OK", enable_etag: bool = False) -> Tuple[int, str, bytes, str, Optional[str], Optional[str]]:
+            raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            tag = compute_fnv1a_etag(raw) if enable_etag else None
+            return (code, text, raw, "application/json; charset=utf-8", tag, None)
+
+        if method == "OPTIONS":
+            return (204, "No Content", b"", "text/plain; charset=utf-8", None, None)
+
+        if method == "GET" and path in ("/", "/index.html"):
+            return (200, "OK", MOBILE_WEB_DASHBOARD_HTML.encode("utf-8"), "text/html; charset=utf-8", None, "no-cache")
+
+        if not self._is_authorized(headers, query, peer_ip):
+            return _json(
+                {"ok": False, "error": "Authorization required (provide valid Bearer token)"},
+                401,
+                "Unauthorized",
+            )
+
+        # GET /api/ping
+        if method == "GET" and path == "/api/ping":
+            return _json(
+                {
+                    "ok": True,
+                    "hostName": self.cfg.host_name,
+                    "tunnelURL": self.cfg.public_url,
+                    "mode": "hetzner-linux-bridge",
+                    "timestamp": utc_now_iso(),
+                }
+            )
+
+        # GET /api/status
+        if method == "GET" and path == "/api/status":
+            return _json(self.build_status_payload())
+
+        # GET /api/chat-colors
+        if method == "GET" and path == "/api/chat-colors":
+            colors, ts_map = self.store.get_colors()
+            return _json({"ok": True, "colors": colors, "updatedAtMs": ts_map})
+
+        # GET /api/chat-done
+        if method == "GET" and path == "/api/chat-done":
+            done_map, ts_map = self.store.get_done_states()
+            return _json({"ok": True, "done": done_map, "updatedAtMs": ts_map})
+
+        # GET /api/recent-chats?offset=0&limit=40&q=...
+        if method == "GET" and path == "/api/recent-chats":
+            offset = max(0, int(query.get("offset", "0") or 0))
+            limit = max(1, min(int(query.get("limit", "40") or 40), 200))
+            q = (query.get("q") or "").strip().lower()
+            non_archived, _, _ = self._collect_all_chats()
+            idle = [c for c in non_archived if c["phase"] == "idle"]
+            if q:
+                idle = [c for c in idle if q in c["title"].lower() or q in c["projectName"].lower()]
+            page = [self._strip_internal_fields(c) for c in idle[offset : offset + limit]]
+            return _json(
+                {
+                    "ok": True,
+                    "chats": page,
+                    "total": len(idle),
+                    "offset": offset,
+                    "limit": limit,
+                    "hasMore": (offset + len(page)) < len(idle),
+                }
+            )
+
+        # GET /api/archived-chats?offset=0&limit=40&q=...
+        if method == "GET" and path == "/api/archived-chats":
+            offset = max(0, int(query.get("offset", "0") or 0))
+            limit = max(1, min(int(query.get("limit", "40") or 40), 200))
+            q = (query.get("q") or "").strip().lower()
+            _, archived_list, _ = self._collect_all_chats()
+            if q:
+                archived_list = [c for c in archived_list if q in c["title"].lower() or q in c["projectName"].lower()]
+            page = [self._strip_internal_fields(c) for c in archived_list[offset : offset + limit]]
+            return _json(
+                {
+                    "ok": True,
+                    "chats": page,
+                    "total": len(archived_list),
+                    "offset": offset,
+                    "limit": limit,
+                    "hasMore": (offset + len(page)) < len(archived_list),
+                }
+            )
+
+        # GET /api/commands?projectId=...
+        if method == "GET" and path == "/api/commands":
+            pid = query.get("projectId")
+            return _json({"ok": True, "commands": self.catalog.discover_slash_commands(pid)})
+
+        # GET /api/models
+        if method == "GET" and path == "/api/models":
+            force = query.get("refresh") == "1"
+            return _json(await self.sessions.fetch_available_models(force_refresh=force))
+
+        # POST /api/model/select
+        if method == "POST" and path == "/api/model/select":
+            try:
+                obj = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                obj = {}
+            model = str(obj.get("model") or "").strip()
+            if not model:
+                return _json({"ok": False, "error": "Expected JSON {model}"}, 400, "Bad Request")
+            return _json(self.sessions.select_model(model))
+
+        # GET /api/account
+        if method == "GET" and path == "/api/account":
+            force = query.get("refresh") == "1"
+            return _json(await self.sessions.fetch_account_status(force_refresh=force))
+
+        # GET /api/analytics
+        if method == "GET" and path == "/api/analytics":
+            days = int(query.get("days", "7") or 7)
+            force = query.get("refresh") == "1"
+            payload = self.inspector.build_analytics_payload(
+                days=days,
+                local_convos=self.store.list_local_conversations(),
+                force_refresh=force,
+            )
+            return _json(payload)
+
+        # GET /api/analytics/export
+        if method == "GET" and path == "/api/analytics/export":
+            days = int(query.get("days", "30") or 30)
+            fmt = (query.get("format") or "json").lower()
+            payload = self.inspector.build_analytics_payload(
+                days=days,
+                local_convos=self.store.list_local_conversations(),
+                force_refresh=True,
+            )
+            if fmt == "csv":
+                lines = ["date,weekday,newChats,activeChats,userMessages,assistantMessages,totalMessages,toolSteps,totalTokens"]
+                for d in payload.get("daily") or []:
+                    lines.append(
+                        f"{d['date']},{d['weekday']},{d['newChats']},{d['activeChats']},"
+                        f"{d['userMessages']},{d['assistantMessages']},{d['totalMessages']},{d['toolSteps']},{d['totalTokens']}"
+                    )
+                return (200, "OK", ("\n".join(lines) + "\n").encode("utf-8"), "text/csv; charset=utf-8", None, None)
+            return _json(payload)
+
+        # Local Ports & Dev Preview Tunnels
+        if method == "GET" and path == "/api/local-ports":
+            inc_sys = query.get("all") in ("1", "true")
+            ports = self.dev_tunnels.list_ports(include_system=inc_sys)
+            dev_ports = self.dev_tunnels.list_ports(include_system=False)
+            return _json(
+                {
+                    "ok": True,
+                    "ports": ports,
+                    "devCount": len(dev_ports),
+                    "totalCount": len(ports),
+                    "activeTunnelCount": len(self.dev_tunnels.active_tunnels()),
+                    "timestamp": utc_now_iso(),
+                }
+            )
+
+        if method == "GET" and path == "/api/dev-tunnels":
+            return _json({"ok": True, "tunnels": self.dev_tunnels.active_tunnels()})
+
+        if method == "POST" and path == "/api/dev-tunnel":
+            try:
+                obj = json.loads(body.decode("utf-8")) if body else {}
+                port = int(obj.get("port"))
+            except Exception:
+                return _json({"ok": False, "error": "Missing or invalid port"}, 400, "Bad Request")
+            res = await self.dev_tunnels.open_tunnel(port)
+            return _json(res, 200 if res.get("ok") else 502, "OK" if res.get("ok") else "Bad Gateway")
+
+        if method == "POST" and path == "/api/dev-tunnel/stop":
+            try:
+                obj = json.loads(body.decode("utf-8")) if body else {}
+                port = int(obj.get("port"))
+            except Exception:
+                return _json({"ok": False, "error": "Missing or invalid port"}, 400, "Bad Request")
+            await self.dev_tunnels.close_tunnel(port)
+            return _json({"ok": True, "port": port})
+
+        # Apple Shortcuts Endpoints
+        if method == "GET" and path == "/api/shortcuts/list":
+            non_archived, _, _ = self._collect_all_chats()
+            out_dict: Dict[str, str] = {}
+            icons = {"waitingForUser": "🟠", "running": "🔵", "backgroundTask": "🟣", "completed": "🟢", "idle": "⚪"}
+            for idx, c in enumerate(non_archived[:12]):
+                ic = icons.get(c["phase"], "⚪")
+                short_t = (c["title"][:34] + "...") if len(c["title"]) > 34 else c["title"]
+                lbl = f"{ic} [{c['projectName']}] {short_t}"
+                if lbl in out_dict:
+                    lbl += f" ({idx + 1})"
+                out_dict[lbl] = f"{c['id']}|{c['projectId']}"
+            if not out_dict:
+                out_dict["💤 No available chats"] = ""
+            return _json(out_dict)
+
+        if method == "POST" and path == "/api/shortcuts/send":
+            try:
+                obj = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                obj = {}
+            target = str(obj.get("target") or "")
+            txt = str(obj.get("text") or "")
+            if not target or not txt:
+                return _json({"ok": False, "message": "Invalid request format"}, 400, "Bad Request")
+            parts = target.split("|", 1)
+            cid = parts[0].strip()
+            pid = parts[1].strip() if len(parts) > 1 else ""
+            res = await self.sessions.send_message(chat_id=cid, text=txt, project_id=pid)
+            if res.get("ok"):
+                return _json({"ok": True, "message": "Sent to Antigravity Cloud"})
+            return _json({"ok": False, "message": f"Error: {res.get('error', 'unknown')}"}, 500, "Internal Server Error")
+
+        # Walk-and-Talk Multi-Idea Dispatcher Endpoints
+        if method == "GET" and path == "/api/walk-talk/state":
+            after_seq = int(query.get("after", "0") or 0)
+            events = [e for e in self._walk_talk_events if e["seq"] > after_seq]
+            return _json(
+                {
+                    "ok": True,
+                    "active": self._walk_talk_active,
+                    "seq": self._walk_talk_seq,
+                    "events": events,
+                }
+            )
+
+        if method == "POST" and path == "/api/walk-talk/start":
+            self._walk_talk_active = True
+            self.schedule_sse_broadcast()
+            return _json({"ok": True, "active": True, "seq": self._walk_talk_seq})
+
+        if method == "POST" and path == "/api/walk-talk/stop":
+            self._walk_talk_active = False
+            self.schedule_sse_broadcast()
+            return _json({"ok": True, "active": False, "seq": self._walk_talk_seq})
+
+        if method == "POST" and path == "/api/walk-talk/turn":
+            ctype = headers.get("content-type", "").lower()
+            text_val = ""
+            if "application/json" in ctype:
+                try:
+                    text_val = str((json.loads(body.decode("utf-8")) or {}).get("text") or "").strip()
+                except Exception:
+                    text_val = ""
+            elif body:
+                ext = "wav" if "wav" in ctype else "m4a"
+                t_res, t_err = await self._transcribe_audio_bytes(body, ext, query.get("lang", "en-US"))
+                if not t_res:
+                    return _json({"ok": False, "error": t_err or "Speech not recognized"}, 422, "Unprocessable Entity")
+                text_val = t_res
+            if not text_val:
+                return _json({"ok": False, "error": "Empty utterance"}, 422, "Unprocessable Entity")
+            res = await self.sessions.create_chat(project_id="", text=text_val)
+            self._walk_talk_seq += 1
+            ev = {"seq": self._walk_talk_seq, "text": text_val, "chatId": res.get("chatId", ""), "timestamp": utc_now_iso()}
+            self._walk_talk_events = (self._walk_talk_events + [ev])[-30:]
+            return _json({"ok": bool(res.get("ok")), "seq": self._walk_talk_seq, "chatId": res.get("chatId"), "transcript": text_val})
+
+        if (method in ("GET", "POST")) and path == "/api/voice/summon":
+            return _json({"ok": True, "message": "Cloud bridge is headless; use mobile voice or Walk-and-Talk"})
+
+        if method == "POST" and path == "/api/voice/new-chat":
+            txt = ""
+            try:
+                txt = str((json.loads(body.decode("utf-8")) or {}).get("text") or "").strip()
+            except Exception:
+                txt = body.decode("utf-8", errors="replace").strip()
+            if not txt:
+                return _json({"ok": False, "error": "Empty voice prompt"}, 422, "Unprocessable Entity")
+            res = await self.sessions.create_chat(project_id="", text=txt)
+            if res.get("ok"):
+                return _json({"ok": True, "project": "Global", "chatId": res.get("chatId"), "text": txt})
+            return _json({"ok": False, "error": res.get("error", "Failed")}, 422, "Unprocessable Entity")
+
+        # POST /api/chat/new & Alias POST /api/project/{pid}/create-chat
+        if method == "POST" and path == "/api/chat/new":
+            try:
+                obj = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                return _json({"ok": False, "error": "Invalid JSON body, expected {text, projectId}"}, 400, "Bad Request")
+            if not isinstance(obj, dict) or not isinstance(obj.get("text"), str):
+                return _json({"ok": False, "error": "Invalid JSON body, expected {text, projectId}"}, 400, "Bad Request")
+            pid = str(obj.get("projectId") or "")
+            model = obj.get("model") if isinstance(obj.get("model"), str) else None
+            res = await self.sessions.create_chat(project_id=pid, text=obj["text"], model=model)
+            return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
+
+        if method == "POST" and path == "/api/chat/new/voice":
+            if not body:
+                return _json({"ok": False, "error": "Empty audio file"}, 400, "Bad Request")
+            txt, err = await self._transcribe_audio_bytes(body, "m4a", query.get("lang", "en-US"))
+            if not txt:
+                return _json({"ok": False, "error": err or "Speech not recognized"}, 422, "Unprocessable Entity")
+            res = await self.sessions.create_chat(project_id=query.get("projectId", ""), text=txt)
+            return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
+
+        if method == "POST" and path == "/api/chat/new/upload":
+            if not body:
+                return _json({"ok": False, "error": "Empty file"}, 400, "Bad Request")
+            dest, final_name = self._save_upload(query.get("filename", "attachment.bin"), body)
+            caption = (query.get("caption") or "").strip()
+            prompt = f"{caption}\n\nAttached file saved on server at: `{dest}` (inspect with `read_file`).".strip()
+            res = await self.sessions.create_chat(
+                project_id=query.get("projectId", ""),
+                text=prompt,
+                model=query.get("model") or None,
+            )
+            if res.get("ok"):
+                return _json({"ok": True, "chatId": res.get("chatId", ""), "filename": final_name})
+            return _json({"ok": False, "error": res.get("error", "Failed to attach file")}, 500, "Internal Server Error")
+
+        # POST /api/chats/read-all
+        if method == "POST" and path == "/api/chats/read-all":
+            now = time.time()
+            for cid, sess in self.sessions.sessions.items():
+                if sess.phase == "completed":
+                    sess.phase = "idle"
+                self.store.mark_seen_completed(cid, now)
+            self.schedule_sse_broadcast()
+            st = self.build_status_payload()
+            return _json(
+                {
+                    "ok": True,
+                    "activeCount": st["activeCount"],
+                    "waitingCount": st["waitingCount"],
+                    "completedCount": st["completedCount"],
+                }
+            )
+
+        # Routes under /api/chat/{id}/{action}
+        segments = [s for s in path.split("/") if s]
+        if len(segments) == 4 and segments[0] == "api" and segments[1] == "chat":
+            chat_id = urllib.parse.unquote(segments[2])
+            action = segments[3]
+
+            if method == "GET" and action == "messages":
+                if query.get("prefetch") != "1":
+                    self.store.mark_seen_completed(chat_id)
+                    sess_hit = self.sessions.sessions.get(chat_id)
+                    if sess_hit and sess_hit.phase == "completed":
+                        sess_hit.phase = "idle"
+                        self.schedule_sse_broadcast()
+
+                limit = max(1, min(int(query.get("limit", "14") or 14), 50))
+                non_archived, archived_list, _ = self._collect_all_chats()
+                chat_obj = next((c for c in (non_archived + archived_list) if c["id"] == chat_id), None)
+                app_dir = str(chat_obj.get("_app_data_dir") or "") if chat_obj else ""
+                disk_stream = self.inspector.read_transcript_stream(chat_id, app_data_dir=app_dir, limit=limit)
+                messages = list(disk_stream["messages"])
+
+                sess = self.sessions.sessions.get(chat_id)
+                if sess:
+                    # Append any live in-memory messages not yet flushed to disk transcript.jsonl
+                    existing_keys = {(m["role"], m["text"].strip()) for m in messages}
+                    for mem_m in sess.in_memory_messages:
+                        k = (mem_m["role"], mem_m["text"].strip())
+                        if k not in existing_keys:
+                            messages.append(mem_m)
+                            existing_keys.add(k)
+                    messages = messages[-limit:]
+
+                pending_qs = (sess.pending_questions if (sess and sess.pending_questions) else None) or disk_stream["pendingQuestions"]
+                agent_err = (sess.agent_error if (sess and sess.agent_error) else None) or (
+                    None if (sess and sess.turn_active) else disk_stream["agentError"]
+                )
+
+                payload: Dict[str, Any] = {
+                    "ok": True,
+                    "chatId": chat_id,
+                    "messages": messages,
+                    "liveThinking": sess.live_thinking if sess else "",
+                    "liveTools": sess.live_tools if sess else [],
+                    "queuedMessages": sess.queued_messages if sess else [],
+                    "pendingQuestions": pending_qs,
+                }
+                if chat_obj:
+                    payload["chat"] = self._strip_internal_fields(chat_obj)
+                if agent_err:
+                    payload["agentError"] = agent_err
+                return _json(payload, enable_etag=True)
+
+            if method == "POST" and action == "read":
+                self.store.mark_seen_completed(chat_id)
+                sess = self.sessions.sessions.get(chat_id)
+                if sess and sess.phase == "completed":
+                    sess.phase = "idle"
+                self.schedule_sse_broadcast()
+                st = self.build_status_payload()
+                return _json(
+                    {
+                        "ok": True,
+                        "chatId": chat_id,
+                        "activeCount": st["activeCount"],
+                        "waitingCount": st["waitingCount"],
+                        "completedCount": st["completedCount"],
+                    }
+                )
+
+            if method == "GET" and action == "media":
+                raw_path = query.get("path", "")
+                if not raw_path:
+                    return _json({"ok": False, "error": "Missing path parameter"}, 400, "Bad Request")
+                sess = self.sessions.sessions.get(chat_id)
+                resolved = self.inspector.resolve_allowed_media_file(
+                    chat_id,
+                    raw_path,
+                    workspace_path=sess.workspace_path if sess else None,
+                )
+                if not resolved:
+                    return _json({"ok": False, "error": "Media file not found or forbidden"}, 404, "Not Found")
+                f_path, mime = resolved
+                data = f_path.read_bytes()
+                return (200, "OK", data, mime, compute_fnv1a_etag(data), "private, max-age=3600")
+
+            if method == "POST" and action == "send":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    return _json({"ok": False, "error": "Invalid JSON body, expected {text}"}, 400, "Bad Request")
+                if not isinstance(obj, dict) or not isinstance(obj.get("text"), str):
+                    return _json({"ok": False, "error": "Invalid JSON body, expected {text}"}, 400, "Bad Request")
+                force = obj.get("forceSend")
+                force_bool = bool(force) if force is not None else None
+                res = await self.sessions.send_message(
+                    chat_id=chat_id,
+                    text=obj["text"],
+                    project_id=str(obj.get("projectId") or ""),
+                    model=obj.get("model") if isinstance(obj.get("model"), str) else None,
+                    force_send=force_bool,
+                )
+                return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
+
+            if method == "POST" and action == "voice":
+                if not body:
+                    return _json({"ok": False, "error": "Empty audio file"}, 400, "Bad Request")
+                txt, err = await self._transcribe_audio_bytes(body, "m4a", query.get("lang", "en-US"))
+                if not txt:
+                    return _json({"ok": False, "error": err or "Speech not recognized"}, 422, "Unprocessable Entity")
+                if query.get("transcribeOnly") == "1":
+                    return _json({"ok": True, "chatId": chat_id, "text": txt, "transcribedOnly": True})
+                cmd_prefix = (query.get("command") or "").strip().strip("/")
+                final_prompt = f"/{cmd_prefix} {txt}" if cmd_prefix else txt
+                res = await self.sessions.send_message(
+                    chat_id=chat_id,
+                    text=final_prompt,
+                    project_id=query.get("projectId", ""),
+                    force_send=True if query.get("forceSend") == "1" else None,
+                )
+                if res.get("ok"):
+                    return _json({"ok": True, "chatId": chat_id, "text": final_prompt})
+                return _json({"ok": False, "text": final_prompt, "error": res.get("error", "Failed")}, 500, "Internal Server Error")
+
+            if method == "POST" and action == "upload":
+                if not body:
+                    return _json({"ok": False, "error": "Empty file"}, 400, "Bad Request")
+                dest, final_name = self._save_upload(query.get("filename", "attachment.bin"), body)
+                caption = (query.get("caption") or "").strip()
+                prompt = f"{caption}\n\nAttached file saved on server at: `{dest}` (inspect with `read_file`).".strip()
+                res = await self.sessions.send_message(
+                    chat_id=chat_id,
+                    text=prompt,
+                    project_id=query.get("projectId", ""),
+                    model=query.get("model") or None,
+                    force_send=True if query.get("forceSend") == "1" else None,
+                )
+                if res.get("ok"):
+                    return _json({"ok": True, "chatId": chat_id, "filename": final_name})
+                return _json({"ok": False, "error": res.get("error", "Failed to attach file")}, 500, "Internal Server Error")
+
+            if method == "POST" and action == "answer":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    return _json({"ok": False, "error": "Invalid JSON body"}, 400, "Bad Request")
+                pid = str(obj.get("projectId") or "")
+                ans_action = str(obj.get("action") or "submit")
+                items: List[Dict[str, Any]] = []
+                if isinstance(obj.get("answers"), list):
+                    items = [x for x in obj["answers"] if isinstance(x, dict)]
+                elif isinstance(obj.get("optionIndex"), int):
+                    items = [{"optionIndices": [obj["optionIndex"]], "writeIn": "", "skip": False}]
+                elif isinstance(obj.get("writeIn"), str) and obj["writeIn"]:
+                    items = [{"optionIndices": [], "writeIn": obj["writeIn"], "skip": False}]
+                res = await self.sessions.answer_question(chat_id, pid, items, ans_action)
+                return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
+
+            if method == "POST" and action == "stop":
+                res = await self.sessions.stop_chat(chat_id)
+                return _json(res)
+
+            if method == "POST" and action == "retry":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    obj = {}
+                res = await self.sessions.retry_chat(chat_id, project_id=str(obj.get("projectId") or ""))
+                return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
+
+            if method == "POST" and action == "cancel-queued":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    obj = {}
+                res = await self.sessions.cancel_queued_message(chat_id, text=str(obj.get("text") or ""))
+                return _json(res)
+
+            if method == "POST" and action == "send-queued":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    obj = {}
+                res = await self.sessions.send_queued_now(
+                    chat_id,
+                    project_id=str(obj.get("projectId") or ""),
+                    text=str(obj.get("text") or ""),
+                )
+                return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
+
+            if method == "POST" and action == "pin":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    obj = {}
+                pinned = self.store.set_pinned(chat_id, obj.get("pinned") if isinstance(obj.get("pinned"), bool) else None)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id, "pinned": pinned})
+
+            if method == "POST" and action == "unpin":
+                self.store.set_pinned(chat_id, False)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id, "pinned": False})
+
+            if method == "POST" and action == "color":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    obj = {}
+                ts_val = float(obj["ts"]) if isinstance(obj.get("ts"), (int, float)) else None
+                applied = self.store.set_chat_color(chat_id, obj.get("color"), updated_at_ms=ts_val)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id, "color": applied})
+
+            if method == "POST" and action == "done":
+                try:
+                    obj = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    obj = {}
+                req_done = bool(obj.get("done", True))
+                ts_val = float(obj["ts"]) if isinstance(obj.get("ts"), (int, float)) else None
+                applied_done = self.store.set_chat_done(chat_id, req_done, updated_at_ms=ts_val)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id, "done": applied_done})
+
+            if method == "POST" and action == "archive":
+                self.store.set_archived(chat_id, True)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id})
+
+            if method == "POST" and action == "unarchive":
+                self.store.set_archived(chat_id, False)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id})
+
+            if method == "POST" and action == "delete":
+                await self.sessions.stop_chat(chat_id)
+                self.sessions.sessions.pop(chat_id, None)
+                self.store.set_deleted(chat_id, True)
+                self.schedule_sse_broadcast()
+                return _json({"ok": True, "chatId": chat_id})
+
+            if method == "GET" and action == "artifacts":
+                return _json({"ok": True, "chatId": chat_id, "artifacts": self.inspector.list_artifacts(chat_id)})
+
+            if method == "GET" and action == "artifact":
+                name = query.get("name", "")
+                if not name:
+                    return _json({"ok": False, "error": "Missing name parameter"}, 400, "Bad Request")
+                content = self.inspector.read_artifact(chat_id, name)
+                if content is None:
+                    return _json({"ok": False, "error": "Artifact not found"}, 404, "Not Found")
+                return _json({"ok": True, "chatId": chat_id, "name": name, "content": content})
+
+            if method == "GET" and action == "diff":
+                diff_payload = await self._compute_git_diff(chat_id, query.get("projectId", ""))
+                return _json(diff_payload)
+
+            if method == "POST" and action == "open":
+                return _json({"ok": True, "chatId": chat_id})
+
+        return _json({"ok": False, "error": "Not found"}, 404, "Not Found")
+
+    # -----------------------------------------------------------------------
+    # Raw Asyncio HTTP/1.1 + SSE Connection Handler
+    # -----------------------------------------------------------------------
+
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else "0.0.0.0"
+
+        try:
+            while not reader.at_eof():
+                try:
+                    header_block = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=35.0)
+                except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+                    break
+                except asyncio.LimitOverrunError:
+                    break
+
+                header_text = header_block[:-4].decode("latin-1", errors="replace")
+                lines = header_text.split("\r\n")
+                if not lines:
+                    break
+                req_parts = lines[0].split(" ")
+                if len(req_parts) < 2:
+                    break
+                method = req_parts[0].upper()
+                raw_target = req_parts[1]
+
+                headers: Dict[str, str] = {}
+                for hline in lines[1:]:
+                    if ":" in hline:
+                        k, v = hline.split(":", 1)
+                        headers[k.strip().lower()] = v.strip()
+
+                content_len = int(headers.get("content-length", "0") or 0)
+                if content_len > 33_554_432:
+                    break
+                body = b""
+                if content_len > 0:
+                    try:
+                        body = await asyncio.wait_for(reader.readexactly(content_len), timeout=60.0)
+                    except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+                        break
+
+                parsed_url = urllib.parse.urlsplit(raw_target)
+                path = parsed_url.path or "/"
+                query = {k: v for k, v in urllib.parse.parse_qsl(parsed_url.query, keep_blank_values=True)}
+
+                # SSE Live Stream: supports BOTH `/api/stream` (iOS/Watch) AND `/api/events`
+                if method == "GET" and path in ("/api/stream", "/api/events"):
+                    if not self._is_authorized(headers, query, peer_ip):
+                        err_b = b'{"ok":false,"error":"Unauthorized"}'
+                        writer.write(
+                            b"HTTP/1.1 401 Unauthorized\r\n"
+                            b"Content-Type: application/json; charset=utf-8\r\n"
+                            b"Access-Control-Allow-Origin: *\r\n"
+                            + f"Content-Length: {len(err_b)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                            + err_b
+                        )
+                        await writer.drain()
+                        break
+
+                    initial_json = json.dumps(self.build_status_payload(), ensure_ascii=False, separators=(",", ":"))
+                    sse_head = (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: text/event-stream; charset=utf-8\r\n"
+                        "Cache-Control: no-cache\r\n"
+                        "Connection: keep-alive\r\n"
+                        "Access-Control-Allow-Origin: *\r\n"
+                        "X-Accel-Buffering: no\r\n\r\n"
+                        f"retry: 2000\nevent: status\ndata: {initial_json}\n\n"
+                    ).encode("utf-8")
+                    writer.write(sse_head)
+                    await writer.drain()
+                    self._sse_clients.add(writer)
+                    try:
+                        # Park connection until client disconnects
+                        while True:
+                            chunk = await reader.read(256)
+                            if not chunk:
+                                break
+                    finally:
+                        self._sse_clients.discard(writer)
+                    return
+
+                wants_close = "close" in headers.get("connection", "").lower()
+                keep_alive = not wants_close
+
+                try:
+                    code, st_text, resp_body, ctype, etag, cache_ctrl = await self.route_http(
+                        method=method,
+                        path=path,
+                        query=query,
+                        headers=headers,
+                        body=body,
+                        peer_ip=peer_ip,
+                    )
+                except Exception as exc:
+                    err_payload = json.dumps({"ok": False, "error": f"Internal bridge error: {exc}"}).encode("utf-8")
+                    code, st_text, resp_body, ctype, etag, cache_ctrl = (
+                        500,
+                        "Internal Server Error",
+                        err_payload,
+                        "application/json; charset=utf-8",
+                        None,
+                        None,
+                    )
+
+                conn_hdr = "keep-alive\r\nKeep-Alive: timeout=30, max=100" if keep_alive else "close"
+                if_none_match = headers.get("if-none-match", "").strip()
+                if code == 200 and etag and if_none_match in (etag, f"W/{etag}"):
+                    not_mod = (
+                        f"HTTP/1.1 304 Not Modified\r\n"
+                        f"ETag: {etag}\r\n"
+                        f"Access-Control-Allow-Origin: *\r\n"
+                        f"Access-Control-Allow-Private-Network: true\r\n"
+                        f"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                        f"Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, If-None-Match\r\n"
+                        f"Connection: {conn_hdr}\r\n\r\n"
+                    ).encode("ascii")
+                    writer.write(not_mod)
+                    await writer.drain()
+                    if not keep_alive:
+                        break
+                    continue
+
+                extra_hdrs = ""
+                if etag:
+                    extra_hdrs += f"ETag: {etag}\r\n"
+                if cache_ctrl:
+                    extra_hdrs += f"Cache-Control: {cache_ctrl}\r\n"
+
+                accepts_gzip = "gzip" in headers.get("accept-encoding", "").lower()
+                compressible = ctype.startswith("application/json") or ctype.startswith("text/")
+                body_to_send = resp_body
+                if accepts_gzip and compressible and len(body_to_send) >= 512:
+                    compressed = gzip.compress(body_to_send, compresslevel=5)
+                    if len(compressed) < len(body_to_send):
+                        body_to_send = compressed
+                        extra_hdrs += "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
+
+                resp_head = (
+                    f"HTTP/1.1 {code} {st_text}\r\n"
+                    f"Date: {email.utils.formatdate(usegmt=True)}\r\n"
+                    f"Content-Type: {ctype}\r\n"
+                    f"Content-Length: {len(body_to_send)}\r\n"
+                    f"{extra_hdrs}"
+                    f"Access-Control-Allow-Origin: *\r\n"
+                    f"Access-Control-Allow-Private-Network: true\r\n"
+                    f"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                    f"Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, If-None-Match\r\n"
+                    f"Connection: {conn_hdr}\r\n\r\n"
+                ).encode("ascii")
+
+                writer.write(resp_head + body_to_send)
+                await writer.drain()
+                if not keep_alive:
+                    break
+        except Exception:
+            pass
+        finally:
+            self._sse_clients.discard(writer)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    # -----------------------------------------------------------------------
+    # Background Loops: SSE Heartbeat, Idle Process Reaper & Zero-QR Beacon
+    # -----------------------------------------------------------------------
+
+    async def _sse_heartbeat_loop(self) -> None:
+        while True:
+            await asyncio.sleep(15.0)
+            if not self._sse_clients:
+                continue
+            stale: List[asyncio.StreamWriter] = []
+            for w in list(self._sse_clients):
+                try:
+                    w.write(b": keepalive\n\n")
+                    await asyncio.wait_for(w.drain(), timeout=3.0)
+                except Exception:
+                    stale.append(w)
+            for w in stale:
+                self._sse_clients.discard(w)
+
+    async def _idle_reaper_loop(self) -> None:
+        while True:
+            await asyncio.sleep(60.0)
+            await self.sessions.reap_idle_warm_processes()
+
+    async def publish_rendezvous_beacon_once(self) -> bool:
+        if not self.cfg.public_url or len(self.cfg.auth_token.strip()) < 16:
+            return False
+        envelope = encrypt_rendezvous_beacon_envelope(
+            url=self.cfg.public_url,
+            lan=f"127.0.0.1:{self.cfg.port}",
+            host=self.cfg.host_name,
+            auth_token=self.cfg.auth_token,
+        )
+        topic = derive_ntfy_rendezvous_topic(self.cfg.auth_token)
+
+        def _post_ntfy() -> bool:
+            req = urllib.request.Request(
+                f"https://ntfy.sh/{topic}",
+                data=envelope.encode("utf-8"),
+                method="POST",
+                headers={
+                    "Title": "Antigravity Cloud Rendezvous",
+                    "Priority": "low",
+                    "Cache": "yes",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    return 200 <= resp.status < 300
+            except Exception:
+                return False
+
+        def _patch_gist() -> bool:
+            gist_id = self.cfg.rendezvous_gist_id.strip()
+            gh_bin = shutil.which("gh")
+            if not gist_id or not gh_bin:
+                return False
+            patch_body = json.dumps({"files": {"agy-rendezvous-v1.json": {"content": envelope}}}).encode("utf-8")
+            try:
+                res = subprocess.run(
+                    [gh_bin, "api", "--method", "PATCH", f"/gists/{gist_id}", "--input", "-"],
+                    input=patch_body,
+                    capture_output=True,
+                    timeout=10.0,
+                    check=False,
+                )
+                return res.returncode == 0
+            except Exception:
+                return False
+
+        ntfy_ok, gist_ok = await asyncio.gather(
+            asyncio.to_thread(_post_ntfy),
+            asyncio.to_thread(_patch_gist),
+        )
+        return bool(ntfy_ok or gist_ok)
+
+    async def _rendezvous_beacon_loop(self) -> None:
+        if not self.cfg.publish_rendezvous or not self.cfg.public_url:
+            return
+        while True:
+            await self.publish_rendezvous_beacon_once()
+            await asyncio.sleep(2700.0)  # Refresh every 45 minutes matching RemoteTunnelManager
+
+    async def start(self) -> Tuple[str, int]:
+        self._server = await asyncio.start_server(
+            self._handle_client,
+            host=self.cfg.bind_host,
+            port=self.cfg.port,
+            reuse_address=True,
+        )
+        sock = self._server.sockets[0]
+        bound_host, bound_port = sock.getsockname()[:2]
+        self.cfg.port = int(bound_port)
+        self._bg_tasks = [
+            asyncio.create_task(self._sse_heartbeat_loop()),
+            asyncio.create_task(self._idle_reaper_loop()),
+            asyncio.create_task(self._rendezvous_beacon_loop()),
+        ]
+        return str(bound_host), int(bound_port)
+
+    async def stop(self) -> None:
+        for t in self._bg_tasks:
+            t.cancel()
+        self._bg_tasks.clear()
+        for w in list(self._sse_clients):
+            try:
+                w.close()
+            except Exception:
+                pass
+        self._sse_clients.clear()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        await self.dev_tunnels.shutdown_all()
+        await self.sessions.shutdown_all()
+        self.store.close()
+
+
+def parse_cli_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Headless Linux Antigravity CLI + Google AI Ultra REST/SSE Bridge for iOS & Apple Watch"
+    )
+    parser.add_argument("--bind", default=None, help="Bind address (default: 127.0.0.1 or $BRIDGE_BIND)")
+    parser.add_argument("--port", type=int, default=None, help="TCP port (default: 17389 or $BRIDGE_PORT)")
+    parser.add_argument("--host-name", default=None, help="Display host name shown in AntigravityRemote")
+    parser.add_argument("--public-url", default=None, help="Public HTTPS URL (e.g. https://agy.example.com)")
+    parser.add_argument("--auth-token", default=None, help="Bearer pairing token (or $BRIDGE_AUTH_TOKEN)")
+    parser.add_argument("--agy-bin", default=None, help="Path to agy CLI binary")
+    parser.add_argument("--data-dir", default=None, help="Directory for bridge_state.sqlite and uploads")
+    parser.add_argument("--print-pairing-uri", action="store_true", help="Print iOS pairing URI and exit")
+    return parser.parse_args(argv)
+
+
+async def _async_main(args: argparse.Namespace) -> int:
+    cfg = BridgeConfig.from_env_and_args(args)
+    pairing_uri = build_pairing_uri(
+        public_url=cfg.public_url or f"http://{cfg.bind_host}:{cfg.port}",
+        auth_token=cfg.auth_token,
+        host_name=cfg.host_name,
+        lan_endpoint=f"{cfg.bind_host}:{cfg.port}",
+        gist_id=cfg.rendezvous_gist_id,
+    )
+    if args.print_pairing_uri:
+        print(pairing_uri)
+        return 0
+
+    bridge = AntigravityLinuxBridge(cfg)
+    host, port = await bridge.start()
+    ntfy_topic = derive_ntfy_rendezvous_topic(cfg.auth_token)
+    print(f"[agy-linux-bridge] Listening on http://{host}:{port} (hostName={cfg.host_name})", flush=True)
+    if cfg.public_url:
+        print(f"[agy-linux-bridge] Public HTTPS URL: {cfg.public_url}", flush=True)
+        print(f"[agy-linux-bridge] Web Dashboard:    {cfg.public_url}/?token=<BRIDGE_AUTH_TOKEN>", flush=True)
+    print(f"[agy-linux-bridge] Rendezvous Topic: {ntfy_topic} (publish={cfg.publish_rendezvous})", flush=True)
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    await stop_event.wait()
+    print("[agy-linux-bridge] Shutting down cleanly...", flush=True)
+    await bridge.stop()
+    return 0
+
+
+def main() -> int:
+    args = parse_cli_args()
+    try:
+        return asyncio.run(_async_main(args))
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
