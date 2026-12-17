@@ -1110,13 +1110,19 @@ private struct WatchMarkdownView: View {
         }
 
         while i < chars.count {
+            if chars[i] == "\\" && i + 1 < chars.count && ["$", "+", "_", "*", "[", "]"].contains(chars[i + 1]) {
+                buffer.append(chars[i + 1])
+                i += 2
+                continue
+            }
+
             // Inline code: `code`
             if chars[i] == "`" {
                 var j = i + 1
                 while j < chars.count && chars[j] != "`" { j += 1 }
                 if j < chars.count {
                     flushBuffer()
-                    let codeText = String(chars[(i + 1)..<j])
+                    let codeText = String(chars[(i + 1)..<j]).replacingOccurrences(of: "\\$", with: "$")
                     var seg = AttributedString(codeText)
                     seg.font = .system(size: max(9.5, baseSize - 0.5), weight: .medium, design: .monospaced)
                     seg.foregroundColor = Color(red: 0.92, green: 0.80, blue: 0.56)
