@@ -260,7 +260,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
            raw != "Idle",
            raw != "Response ready",
            raw != "Archived" {
-            return raw
+            let cleaned = ChatOutcomeFormatter.humanizeOutcomeText(raw)
+            return cleaned.isEmpty ? raw : cleaned
         }
         if (phase == "completed" || phase == "idle"),
            !hasError {
@@ -270,7 +271,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
                fallback != "Response ready",
                fallback != "Archived",
                fallback != "Done ✓" {
-                return fallback
+                let cleaned = ChatOutcomeFormatter.humanizeOutcomeText(fallback)
+                return cleaned.isEmpty ? fallback : cleaned
             }
         }
         return nil
@@ -280,7 +282,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
               !raw.isEmpty else {
             return nil
         }
-        return raw
+        let cleaned = ChatOutcomeFormatter.humanizeOutcomeText(raw)
+        return cleaned.isEmpty ? raw : cleaned
     }
     var isWaiting: Bool { phase == "waitingForUser" }
     var isRunning: Bool { phase == "running" }
@@ -464,12 +467,156 @@ enum ChatOutcomeFormatter {
         return nil
     }
 
+    private static let rawFilesystemPathRegex = try? NSRegularExpression(
+        pattern: #"(?:/Users/[^\s,;)\]`"']+|~/[^\s,;)\]`"']+)"#
+    )
+    private static let leadingCodeFilesRegex = try? NSRegularExpression(
+        pattern: #"^(?:в|во|in)\s+(?:файлах?\s+|files?\s+)?(?:\[`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)`?\]\([^)]+\)|`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)(?:#L\d+(?:-L?\d+)?)?`?)(?:\s*(?:,|и|and)\s*(?:\[`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)`?\]\([^)]+\)|`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)(?:#L\d+(?:-L?\d+)?)?`?))*\s+(.+)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let midSentenceSourceFileRegex = try? NSRegularExpression(
+        pattern: #"\s+(?:в|во|in)\s+(?:файле\s+|file\s+)?(?:\[`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|plist|xcodeproj|xcworkspace)`?\]\([^)]+\)|`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|plist|xcodeproj|xcworkspace)(?:#L\d+(?:-L?\d+)?)?`?)(?=[,;:.\s]|$)"#,
+        options: [.caseInsensitive]
+    )
+    private static let parenBlockRegex = try? NSRegularExpression(pattern: #"\(([^()]{1,160})\)"#)
+    private static let parenSplitRegex = try? NSRegularExpression(pattern: #",\s+"#)
+    private static let noiseCodeFileSegRegex = try? NSRegularExpression(
+        pattern: #"^(?:\[`?[\w./~-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace)`?\]\([^)]+\)|[\w./~-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace)(?:#L\d+(?:-L?\d+)?)?|(?:SKILL|GEMINI|AGENTS|LESSONS_LEARNED)\.md)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let noiseSegPatterns: [NSRegularExpression] = [
+        #"^(?:коммит|commit)?\s*[0-9a-f]{7,40}$"#,
+        #"^\d+\s*/\s*\d+\s*(?:тест\w*|tests?|checks?|спеков|specs?)(?:\s+(?:ок|ok|зеленые|зелёные|успешн\w*|прошл\w*|passed|green))?$"#,
+        #"^(?:все\s+)?(?:тесты|tests?|сборка|билд|build|typecheck|lint)\s+(?:ок|ok|зеленые|зелёные|чист\w*|успешн\w*|прошл\w*|passed|succeeded|clean|green)$"#,
+        #"^(?:ветк\w*|branch|worktree)?\s*(?:feat|fix|chore|refactor|hotfix)/[\w./-]+$"#,
+        #"^[\d,\s]+\s*(?:байт\w*|bytes?|b)\b.*(?:лимит|limit|20[,\s]*000|20\s*kb).*$"#
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
+    private static let inlineCleanupRegexes: [(NSRegularExpression, String)] = [
+        (#"\s+(?:в\s+ветке|на\s+ветке|в\s+worktree|в|in\s+branch|on\s+branch|on|in)\s+`?(?:feat|fix|chore|refactor|hotfix)/[\w./-]+`?"#, ""),
+        (#"[,;]\s*\d+\s*/\s*\d+\s*(?:тест\w*|tests?)(?:\s+(?:ок|ok|зеленые|зелёные|успешн\w*|прошл\w*|passed|green))?"#, ""),
+        (#"[,;]\s*(?:сборка|билд|build)\s+(?:ок|ok|чист\w*|успешн\w*|прошл\w*|passed|succeeded)"#, ""),
+        (#"[,;]\s*(?:коммит|commit)\s+`?[0-9a-f]{7,40}`?"#, ""),
+        (#"\s+и\s+закоммитил\b"#, ""),
+        (#"\s+([.,;:!?])"#, "$1")
+    ].compactMap { pat, repl in
+        (try? NSRegularExpression(pattern: pat, options: [.caseInsensitive])).map { ($0, repl) }
+    }
+
+    private static func isTechnicalNoiseSegment(_ rawSeg: String) -> Bool {
+        let s = rawSeg
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'"))
+        guard !s.isEmpty else { return true }
+        let range = NSRange(location: 0, length: (s as NSString).length)
+        if let re = noiseCodeFileSegRegex, re.firstMatch(in: s, range: range) != nil {
+            return true
+        }
+        for pat in noiseSegPatterns where pat.firstMatch(in: s, range: range) != nil {
+            return true
+        }
+        return false
+    }
+
+    static func humanizeOutcomeText(_ input: String) -> String {
+        guard !input.isEmpty else { return "" }
+        var s = input
+            .replacingOccurrences(of: "\\$", with: "$")
+            .replacingOccurrences(of: "\\+", with: "+")
+            .replacingOccurrences(of: "\\_", with: "_")
+
+        if (s.contains("/Users/") || s.contains("~/")), !s.contains("](file://"), let pathRe = rawFilesystemPathRegex {
+            let ns = s as NSString
+            let matches = pathRe.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed()
+            for m in matches {
+                let rawPath = (s as NSString).substring(with: m.range)
+                let cleanPath = rawPath.components(separatedBy: "#").first ?? rawPath
+                let base = (cleanPath as NSString).lastPathComponent
+                if !base.isEmpty, let r = Range(m.range, in: s) {
+                    s.replaceSubrange(r, with: base)
+                }
+            }
+        }
+
+        if let leadRe = leadingCodeFilesRegex,
+           let m = leadRe.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)),
+           m.numberOfRanges > 1,
+           let restRange = Range(m.range(at: 1), in: s) {
+            let rest = String(s[restRange]).trimmingCharacters(in: .whitespaces)
+            if let first = rest.first {
+                s = String(first).uppercased() + rest.dropFirst()
+            }
+        }
+
+        if let midRe = midSentenceSourceFileRegex {
+            s = midRe.stringByReplacingMatches(
+                in: s,
+                range: NSRange(location: 0, length: (s as NSString).length),
+                withTemplate: ""
+            )
+        }
+
+        if s.contains("("), !s.contains("]("), let parenRe = parenBlockRegex {
+            let matches = parenRe.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).reversed()
+            for m in matches where m.numberOfRanges > 1 {
+                guard let fullRange = Range(m.range, in: s),
+                      let innerRange = Range(m.range(at: 1), in: s) else { continue }
+                let inner = String(s[innerRange])
+                let parts: [String] = {
+                    guard let splitRe = parenSplitRegex else { return [inner] }
+                    let nsInner = inner as NSString
+                    let splits = splitRe.matches(in: inner, range: NSRange(location: 0, length: nsInner.length))
+                    guard !splits.isEmpty else { return [inner] }
+                    var pieces: [String] = []
+                    var lastLoc = 0
+                    for sp in splits {
+                        pieces.append(nsInner.substring(with: NSRange(location: lastLoc, length: sp.range.location - lastLoc)))
+                        lastLoc = sp.range.location + sp.range.length
+                    }
+                    pieces.append(nsInner.substring(from: lastLoc))
+                    return pieces
+                }()
+                let kept = parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !isTechnicalNoiseSegment($0) }
+                if kept.count == parts.count {
+                    continue
+                }
+                if kept.isEmpty {
+                    s.replaceSubrange(fullRange, with: "")
+                } else {
+                    s.replaceSubrange(fullRange, with: "(\(kept.joined(separator: ", ")))")
+                }
+            }
+        }
+
+        for (re, template) in inlineCleanupRegexes {
+            s = re.stringByReplacingMatches(
+                in: s,
+                range: NSRange(location: 0, length: (s as NSString).length),
+                withTemplate: template
+            )
+        }
+
+        return s
+            .components(separatedBy: .whitespaces)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func parseTLDRLine(_ rawLine: String) -> String? {
-        parsePrefixedCallout(rawLine, prefixes: tldrPrefixes, filterEmptyAction: false)
+        guard let parsed = parsePrefixedCallout(rawLine, prefixes: tldrPrefixes, filterEmptyAction: false) else {
+            return nil
+        }
+        let cleaned = humanizeOutcomeText(parsed)
+        return cleaned.isEmpty ? parsed : cleaned
     }
 
     static func parseActionLine(_ rawLine: String) -> String? {
-        parsePrefixedCallout(rawLine, prefixes: actionPrefixes, filterEmptyAction: true)
+        guard let parsed = parsePrefixedCallout(rawLine, prefixes: actionPrefixes, filterEmptyAction: true) else {
+            return nil
+        }
+        let cleaned = humanizeOutcomeText(parsed)
+        return cleaned.isEmpty ? parsed : cleaned
     }
 
     static func containsExplicitTLDR(_ markdown: String) -> Bool {
