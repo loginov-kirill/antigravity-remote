@@ -55,6 +55,11 @@ struct WatchStatusResponse: Codable {
     let localPortsCount: Int?
     let activeDevTunnelsCount: Int?
     let tunnelURL: String?
+    let runtimeRole: String?
+    let runtimeMode: String?
+    let isCloudRuntime: Bool?
+    let cloudFallbackURL: String?
+    let unavailableMacTools: [String]?
     let chats: [WatchChatItem]
     let recentChats: [WatchChatItem]
     let todayChats: [WatchChatItem]?
@@ -67,6 +72,18 @@ struct WatchStatusResponse: Codable {
     let chatDone: [String: Bool]?
     let walkTalkActive: Bool?
     let walkTalkSeq: Int64?
+
+    var reportsCloudRuntime: Bool {
+        if isCloudRuntime == true { return true }
+        if runtimeRole?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cloud" {
+            return true
+        }
+        let mode = (runtimeMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mode.contains("cloud") || mode.contains("linux") || mode.contains("hetzner") {
+            return true
+        }
+        return false
+    }
 }
 
 struct RecentChatsPageResponse: Codable {
