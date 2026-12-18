@@ -37,6 +37,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             .store(in: &cancellables)
 
+        CloudFleetMonitor.shared.$activeItems
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusButtonAppearance()
+            }
+            .store(in: &cancellables)
+
+        HUDSettings.shared.$showCloudAgentsInHUD
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusButtonAppearance()
+            }
+            .store(in: &cancellables)
+
         HUDSettings.shared.$isMuted
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -56,6 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AntigravitySidebarPatcher.shared.start()
         WatchBridgeServer.shared.start()
         RemoteTunnelManager.shared.startIfEnabled()
+        CloudFleetMonitor.shared.start()
+        QuotaBurnMonitor.shared.start()
         AntigravityMonitor.shared.updateSleepAssertion()
         LocalPortsMonitor.shared.start()
         VoiceWakeManager.shared.startIfEnabled()
@@ -68,6 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         VoiceWakeManager.shared.stop()
         Task { await AnalyticsEngine.shared.stop() }
         LocalPortsMonitor.shared.stop()
+        QuotaBurnMonitor.shared.stop()
+        CloudFleetMonitor.shared.stop()
         RemoteTunnelManager.shared.stop()
         WatchBridgeServer.shared.stop()
         AntigravitySidebarPatcher.shared.stop()
@@ -106,15 +124,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusButtonAppearance() {
         guard let button = statusItem.button else { return }
         let monitor = AntigravityMonitor.shared
+        let cloud = CloudFleetMonitor.shared
+        let includeCloud = HUDSettings.shared.showCloudAgentsInHUD
+        let combinedWaiting = monitor.waitingCount + (includeCloud ? cloud.waitingCount : 0)
+        let combinedActive = monitor.activeCount + (includeCloud ? (cloud.runningCount + cloud.waitingCount) : 0)
+        let hasAnyItems = !monitor.items.isEmpty || (includeCloud && !cloud.activeItems.isEmpty)
 
         let symbolName: String
         if VoiceWakeManager.shared.phase.isOverlayVisible {
             symbolName = "waveform"
-        } else if monitor.waitingCount > 0 {
+        } else if combinedWaiting > 0 {
             symbolName = "exclamationmark.bubble.fill"
-        } else if monitor.activeCount > 0 {
+        } else if combinedActive > 0 {
             symbolName = "sparkles"
-        } else if !monitor.items.isEmpty {
+        } else if hasAnyItems {
             symbolName = "checkmark.circle.fill"
         } else {
             symbolName = "sparkles"
@@ -127,8 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.imagePosition = .imageLeading
         }
 
-        if monitor.activeCount > 0 {
-            button.title = " \(monitor.activeCount)"
+        if combinedActive > 0 {
+            button.title = " \(combinedActive)"
         } else {
             button.title = ""
         }

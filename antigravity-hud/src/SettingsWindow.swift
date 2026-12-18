@@ -958,6 +958,10 @@ private struct HUDSettingsWindowView: View {
                     }
 
                     cardDivider
+                    toggleRow("Show Cloud 24/7 agents in widget", isOn: $settings.showCloudAgentsInHUD)
+                    cardDivider
+                    toggleRow("Show quiet model quota & burn-rate bar", isOn: $settings.showQuotaBarInHUD)
+                    cardDivider
                     toggleRow("Expand chat list (show all beyond 3)", isOn: $settings.isListExpanded)
                     cardDivider
                     toggleRow("Keep visible when no chats are active", isOn: $settings.alwaysShowWhenIdle)

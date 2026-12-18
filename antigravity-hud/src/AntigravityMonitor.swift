@@ -2210,6 +2210,14 @@ final class AntigravityMonitor: ObservableObject {
         return (res.ok, res.currentModel, existingList, res.error)
     }
 
+    /// Passively reads the active model label from the composer trigger button without opening any dropdown menus.
+    func fetchCurrentModelLabelPassive() async -> String {
+        let res = await Task.detached(priority: .utility) {
+            await Self.fetchModelsViaCDP(scrapeList: false)
+        }.value
+        return res.currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Switches the active model in the Antigravity composer via CDP.
     func selectModel(_ modelName: String) async -> (ok: Bool, currentModel: String?, error: String?) {
         let trimmed = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6917,6 +6925,7 @@ final class AntigravityMonitor: ObservableObject {
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
+        defer { session.finishTasksAndInvalidate() }
 
         for port in candidatePorts {
             guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
@@ -7098,6 +7107,7 @@ final class AntigravityMonitor: ObservableObject {
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
+        defer { session.finishTasksAndInvalidate() }
 
         for port in candidatePorts {
             guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
@@ -7836,6 +7846,7 @@ final class AntigravityMonitor: ObservableObject {
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
+        defer { session.finishTasksAndInvalidate() }
 
         for port in candidatePorts {
             guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
@@ -7974,6 +7985,7 @@ final class AntigravityMonitor: ObservableObject {
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
+        defer { session.finishTasksAndInvalidate() }
 
         for port in candidatePorts {
             guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
