@@ -104,6 +104,197 @@ private enum VoiceChimePlayer {
     }
 }
 
+// MARK: - CoreAudio Output Mute Guard While Recording
+
+/// Mutes the active macOS output device while voice dictation is active and restores the exact
+/// previous mute/volume state immediately when recording ends. Runs on a dedicated serial queue
+/// so Frame-0 UI never stalls and mute/unmute operations always execute in strict FIFO order.
+private final class SystemAudioMuteGuard {
+    static let shared = SystemAudioMuteGuard()
+
+    private enum SavedMode {
+        case hardwareMute(elements: [AudioObjectPropertyElement])
+        case virtualMainVolume(previous: Float32)
+        case channelVolume(previous: [(AudioObjectPropertyElement, Float32)])
+    }
+
+    private struct SavedState {
+        let deviceID: AudioDeviceID
+        let mode: SavedMode
+    }
+
+    private let queue = DispatchQueue(label: "com.solotounicorn.antigravityhud.system-audio-mute", qos: .userInteractive)
+    private var savedState: SavedState?
+
+    private init() {}
+
+    func muteForRecording() {
+        queue.async { [self] in
+            self.muteLocked()
+        }
+    }
+
+    func restoreAfterRecording() {
+        queue.async { [self] in
+            self.restoreLocked()
+        }
+    }
+
+    func restoreSynchronouslyIfNeeded() {
+        queue.sync { [self] in
+            self.restoreLocked()
+        }
+    }
+
+    private func defaultOutputDeviceID() -> AudioDeviceID? {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID)
+        guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
+        return deviceID
+    }
+
+    private func isPropertySettable(_ deviceID: AudioDeviceID, selector: AudioObjectPropertySelector, element: AudioObjectPropertyElement) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: element
+        )
+        guard AudioObjectHasProperty(deviceID, &addr) else { return false }
+        var settable: DarwinBoolean = false
+        let status = AudioObjectIsPropertySettable(deviceID, &addr, &settable)
+        return status == noErr && settable.boolValue
+    }
+
+    private func getMute(_ deviceID: AudioDeviceID, element: AudioObjectPropertyElement) -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: element
+        )
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted) == noErr else { return nil }
+        return muted
+    }
+
+    @discardableResult
+    private func setMute(_ deviceID: AudioDeviceID, element: AudioObjectPropertyElement, muted: UInt32) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: element
+        )
+        var val = muted
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &val) == noErr
+    }
+
+    private func getVolume(_ deviceID: AudioDeviceID, selector: AudioObjectPropertySelector, element: AudioObjectPropertyElement) -> Float32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: element
+        )
+        var vol: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &vol) == noErr else { return nil }
+        return vol
+    }
+
+    @discardableResult
+    private func setVolume(_ deviceID: AudioDeviceID, selector: AudioObjectPropertySelector, element: AudioObjectPropertyElement, value: Float32) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: element
+        )
+        var val = value
+        let size = UInt32(MemoryLayout<Float32>.size)
+        return AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &val) == noErr
+    }
+
+    private func muteLocked() {
+        guard savedState == nil else { return }
+        guard let deviceID = defaultOutputDeviceID() else { return }
+
+        // 1. Prefer native hardware output mute (master element 0, or stereo channels 1 & 2)
+        let candidateMuteElements: [AudioObjectPropertyElement]
+        if isPropertySettable(deviceID, selector: kAudioDevicePropertyMute, element: kAudioObjectPropertyElementMain) {
+            candidateMuteElements = [kAudioObjectPropertyElementMain]
+        } else {
+            candidateMuteElements = [1, 2].filter {
+                isPropertySettable(deviceID, selector: kAudioDevicePropertyMute, element: $0)
+            }
+        }
+
+        if !candidateMuteElements.isEmpty {
+            var mutedNow: [AudioObjectPropertyElement] = []
+            for el in candidateMuteElements {
+                if let current = getMute(deviceID, element: el), current == 0 {
+                    if setMute(deviceID, element: el, muted: 1) {
+                        mutedNow.append(el)
+                    }
+                }
+            }
+            if !mutedNow.isEmpty {
+                savedState = SavedState(deviceID: deviceID, mode: .hardwareMute(elements: mutedNow))
+            }
+            // If all elements were already muted by the user, leave savedState = nil so we never unmute them.
+            return
+        }
+
+        // 2. Fallback for Bluetooth / virtual / USB output devices without kAudioDevicePropertyMute
+        if isPropertySettable(deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, element: kAudioObjectPropertyElementMain),
+           let prevVol = getVolume(deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, element: kAudioObjectPropertyElementMain),
+           prevVol > 0.001 {
+            if setVolume(deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, element: kAudioObjectPropertyElementMain, value: 0.0) {
+                savedState = SavedState(deviceID: deviceID, mode: .virtualMainVolume(previous: prevVol))
+                return
+            }
+        }
+
+        // 3. Per-channel scalar volume fallback
+        let volElements: [AudioObjectPropertyElement] = [kAudioObjectPropertyElementMain, 1, 2].filter {
+            isPropertySettable(deviceID, selector: kAudioDevicePropertyVolumeScalar, element: $0)
+        }
+        var savedChannels: [(AudioObjectPropertyElement, Float32)] = []
+        for el in volElements {
+            if let prevVol = getVolume(deviceID, selector: kAudioDevicePropertyVolumeScalar, element: el), prevVol > 0.001 {
+                if setVolume(deviceID, selector: kAudioDevicePropertyVolumeScalar, element: el, value: 0.0) {
+                    savedChannels.append((el, prevVol))
+                }
+            }
+        }
+        if !savedChannels.isEmpty {
+            savedState = SavedState(deviceID: deviceID, mode: .channelVolume(previous: savedChannels))
+        }
+    }
+
+    private func restoreLocked() {
+        guard let state = savedState else { return }
+        savedState = nil
+
+        switch state.mode {
+        case .hardwareMute(let elements):
+            for el in elements {
+                setMute(state.deviceID, element: el, muted: 0)
+            }
+        case .virtualMainVolume(let previous):
+            setVolume(state.deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, element: kAudioObjectPropertyElementMain, value: previous)
+        case .channelVolume(let previous):
+            for (el, vol) in previous {
+                setVolume(state.deviceID, selector: kAudioDevicePropertyVolumeScalar, element: el, value: vol)
+            }
+        }
+    }
+}
+
 // MARK: - Voice Session State
 
 enum VoiceAssistantPhase: Equatable {
@@ -111,6 +302,7 @@ enum VoiceAssistantPhase: Equatable {
     case listening
     case sending
     case sent(String)
+    case copiedFallback(text: String, reason: String)
     case cancelled
     case error(String)
 
@@ -118,7 +310,7 @@ enum VoiceAssistantPhase: Equatable {
         switch self {
         case .idle:
             return false
-        case .listening, .sending, .sent, .cancelled, .error:
+        case .listening, .sending, .sent, .copiedFallback, .cancelled, .error:
             return true
         }
     }
@@ -138,15 +330,22 @@ final class VoiceWakeManager: ObservableObject {
     @Published private(set) var liveTranscript: String = ""
     @Published private(set) var targetProjectId: String = ""
     @Published private(set) var targetProjectName: String = "Global"
+    @Published private(set) var targetPasteAppName: String = "Active App"
+    @Published private(set) var isHoldToTalkSession: Bool = false
+    @Published private(set) var recordingElapsedSeconds: Int = 0
+    @Published private(set) var isParakeetSessionActive: Bool = false
     @Published private(set) var audioLevel: CGFloat = 0.0
     @Published private(set) var silenceProgress: Double = 0.0
     @Published private(set) var statusMessage: String = "Ready"
     @Published private(set) var lastDispatchedSummary: String = ""
+    @Published private(set) var lastDictatedText: String = ""
 
     private let audioQueue = DispatchQueue(label: "com.solotounicorn.AntigravityHUD.VoiceWakeAudio", qos: .userInteractive)
     private var cancellables = Set<AnyCancellable>()
     private var endpointTimer: Timer?
     private var routeRestartWorkItem: DispatchWorkItem?
+    private var overlayDismissWorkItem: DispatchWorkItem?
+    private var isFallbackHovered: Bool = false
 
     // Audio & Recognition state (managed across audioQueue & MainActor)
     private var audioEngine: AVAudioEngine?
@@ -178,15 +377,60 @@ final class VoiceWakeManager: ObservableObject {
     private var defaultDesktopProject: (id: String, name: String) = ("", "Global")
     private var cachedProjects: [(id: String, name: String)] = []
 
-    // Zero-CPU Carbon global hotkey registration
+    // Zero-CPU Carbon global hotkey registration & modifier-chord monitors
     private var hotKeyRef: EventHotKeyRef? = nil
     private var hotKeyHandlerRef: EventHandlerRef? = nil
+    private var globalFlagsMonitor: Any? = nil
+    private var localFlagsMonitor: Any? = nil
+    private var globalKeyDownMonitor: Any? = nil
+    private var localKeyDownMonitor: Any? = nil
+    private var ctrlCmdChordArmed: Bool = false
+    private var ctrlCmdChordPressedAt: Date = .distantPast
+    private var chordHoldStartWorkItem: DispatchWorkItem? = nil
+    private var carbonHotKeyPressedAt: Date = .distantPast
+
+    // Parakeet Ultra CoreML in-RAM recording & Smart Paste target state
+    private var recordedSessionBuffers: [AVAudioPCMBuffer] = []
+    private var hasDetectedSpeechInSession: Bool = false
+    private var capturedTargetApp: NSRunningApplication? = nil
+    private var selectionCaptureTask: Task<VoiceSelectedTextEditor.SelectionSnapshot?, Never>? = nil
+    private var cachedInputDevices: [AudioInputCandidate] = []
+
+    var isUsingParakeetUltra: Bool {
+        HUDSettings.shared.voiceEngine == "parakeet_ultra" && ParakeetUltraEngine.isAvailableOnDisk()
+    }
+
+    var canFinishRecordingNow: Bool {
+        if phase != .listening { return false }
+        if isParakeetSessionActive { return true }
+        return !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var activeHotkeyDisplayLabel: String {
+        switch HUDSettings.shared.voiceHotkeyPreset {
+        case "ctrl_opt":   return "⌃⌥"
+        case "ctrl_cmd":   return "⌃⌘"
+        case "opt_space":  return "⌥ Space"
+        case "opt_v":      return "⌥ V"
+        case "ctrl_space": return "⌃ Space"
+        default:           return "Shortcut"
+        }
+    }
 
     private init() {
         refreshPermissionFlags()
         bindSettings()
         observeSystemEvents()
         registerGlobalHotKey()
+        Task.detached(priority: .utility) {
+            let devs = Self.listAudioInputDevices()
+            await MainActor.run {
+                VoiceWakeManager.shared.cachedInputDevices = devs
+            }
+            if ParakeetUltraEngine.isAvailableOnDisk() {
+                _ = await ParakeetUltraEngine.shared.warmup()
+            }
+        }
     }
 
     // MARK: - Lifecycle
@@ -208,6 +452,7 @@ final class VoiceWakeManager: ObservableObject {
         routeRestartWorkItem = nil
         tearDownRecognitionTask()
         stopAudioEngine()
+        SystemAudioMuteGuard.shared.restoreSynchronouslyIfNeeded()
         isEngineListening = false
         phase = .idle
         audioLevel = 0
@@ -216,25 +461,54 @@ final class VoiceWakeManager: ObservableObject {
     }
 
     private func standbyStatusLabel() -> String {
-        let preset = HUDSettings.shared.voiceHotkeyPreset
-        let hkLabel: String
-        switch preset {
-        case "opt_space": hkLabel = "⌥ Space"
-        case "opt_v":     hkLabel = "⌥ V"
-        case "ctrl_space": hkLabel = "⌃ Space"
-        default:          hkLabel = "Siri Shortcut"
-        }
-        return "On-Demand Ready (\(hkLabel) or Siri Shortcut · 0% idle mic)"
+        let hkLabel = activeHotkeyDisplayLabel
+        let engineTag = isUsingParakeetUltra ? "Parakeet Ultra" : "Apple Speech"
+        return "Ready (\(hkLabel) Hold or Tap · \(engineTag) · 0% idle mic)"
     }
 
-    /// Summon the Siri-style voice overlay on demand (opens microphone ONLY during speech, closes immediately after).
-    func summonManually(fromExternalTrigger: Bool = false) {
+    /// Summon the minimal bottom voice pill on demand (renders on Frame 0 in <8ms, opens mic only while speaking).
+    func summonManually(fromExternalTrigger: Bool = false, startedByHold: Bool = false) {
         if phase == .listening {
-            let trimmed = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !fromExternalTrigger {
-                sendNow()
-            } else if !fromExternalTrigger {
-                cancelSession(playSound: true)
+            if !fromExternalTrigger {
+                if isParakeetSessionActive || !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    sendNow()
+                } else {
+                    cancelSession(playSound: true)
+                }
+            }
+            return
+        }
+
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        capturedTargetApp = frontApp
+        targetPasteAppName = frontApp?.localizedName ?? "Active App"
+        isHoldToTalkSession = startedByHold
+
+        // Fast zero-latency path when Microphone permission is already granted:
+        // render the bottom pill synchronously on Frame 0, and run direct AUHAL off-MainActor!
+        if !fromExternalTrigger && micPermissionGranted && (isUsingParakeetUltra || speechPermissionGranted) {
+            let useParakeet = isUsingParakeetUltra
+            beginWakeSession(
+                initialRemainder: "",
+                taskId: nil,
+                consumedWords: 0,
+                startedByHold: startedByHold,
+                deferStreamUntilEngineStarts: !useParakeet && !isEngineListening
+            )
+            VoiceSiriPanelController.shared.presentImmediately()
+
+            if useParakeet {
+                startDirectParakeetCapture()
+            } else if !isEngineListening {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.phase == .listening else { return }
+                    self.startAudioPipeline()
+                    if !self.isEngineListening {
+                        self.cancelSession(playSound: false)
+                    } else if self.recognitionRequest == nil {
+                        self.startRecognitionStream(includePreRoll: false)
+                    }
+                }
             }
             return
         }
@@ -243,23 +517,62 @@ final class VoiceWakeManager: ObservableObject {
             let ok = await ensurePermissions()
             guard ok else { return }
             if fromExternalTrigger {
-                // Allow Apple Siri ~0.45s to dismiss its own bubble and release CoreAudio ducking cleanly
                 try? await Task.sleep(nanoseconds: 450_000_000)
             }
-            if !isEngineListening {
+            let useParakeet = isUsingParakeetUltra
+            beginWakeSession(
+                initialRemainder: "",
+                taskId: nil,
+                consumedWords: 0,
+                startedByHold: startedByHold,
+                deferStreamUntilEngineStarts: !useParakeet && !isEngineListening
+            )
+            VoiceSiriPanelController.shared.presentImmediately()
+            if useParakeet {
+                startDirectParakeetCapture()
+            } else if !isEngineListening {
                 startAudioPipeline()
+                if !isEngineListening {
+                    cancelSession(playSound: false)
+                } else if recognitionRequest == nil {
+                    startRecognitionStream(includePreRoll: false)
+                }
             }
-            guard isEngineListening else { return }
-            beginWakeSession(initialRemainder: "", taskId: nil, consumedWords: 0)
         }
+    }
+
+    private func startDirectParakeetCapture() {
+        let preferBuiltIn = HUDSettings.shared.voicePreferBuiltInMic
+        MacDirectMicRecorder.shared.startRecording(
+            preferBuiltInMic: preferBuiltIn,
+            onLevel: { [weak self] rms, isSpeech in
+                guard let self, self.phase == .listening else { return }
+                let now = Date()
+                let inChime = now < self.chimeGateUntil
+                let eff = inChime ? (rms * 0.25) : rms
+                let normalized = min(1.0, max(0.0, CGFloat((eff - 0.003) / 0.055)))
+                self.audioLevel = self.audioLevel * 0.55 + normalized * 0.45
+                if isSpeech && !inChime {
+                    self.lastVoiceFrameAt = now
+                    self.hasDetectedSpeechInSession = true
+                }
+            },
+            onError: { [weak self] errMsg in
+                guard let self, self.phase == .listening else { return }
+                SystemAudioMuteGuard.shared.restoreAfterRecording()
+                self.phase = .error(errMsg)
+                self.scheduleOverlayDismiss(after: 1.8)
+            }
+        )
     }
 
     /// Processes already-transcribed text (e.g. from POST /api/voice/new-chat) using smart project routing and opens a new Antigravity chat.
     func dispatchExternalVoiceText(_ rawText: String) async -> (ok: Bool, projectName: String, prompt: String, error: String?) {
         refreshCachedProjects()
+        let correctedRaw = VoiceVocabularyManager.shared.apply(to: rawText)
         let activeProj = await AntigravityMonitor.shared.detectActiveDesktopProject()
         let defaultProj = (id: activeProj.projectId, name: activeProj.projectName)
-        let withoutWake = Self.matchWakeWord(in: rawText, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? rawText
+        let withoutWake = Self.matchWakeWord(in: correctedRaw, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? correctedRaw
         let parsed = Self.parseVoiceDirective(rawText: withoutWake, defaultProject: defaultProj, availableProjects: cachedProjects)
 
         switch parsed {
@@ -302,8 +615,13 @@ final class VoiceWakeManager: ObservableObject {
 
     func cancelSession(playSound: Bool = true, showCancelledBadge: Bool = false) {
         guard phase.isOverlayVisible else { return }
+        chordHoldStartWorkItem?.cancel()
+        chordHoldStartWorkItem = nil
+        MacDirectMicRecorder.shared.cancelAndClear()
         tearDownRecognitionTask()
+        clearRecordedSessionBuffers()
         releaseMicIfOnDemand()
+        SystemAudioMuteGuard.shared.restoreAfterRecording()
         if playSound {
             VoiceChimePlayer.play(.cancel)
         }
@@ -313,9 +631,23 @@ final class VoiceWakeManager: ObservableObject {
             phase = .cancelled
             scheduleOverlayDismiss(after: 0.85)
         } else {
-            cooldownUntil = Date().addingTimeInterval(0.7)
+            cooldownUntil = Date().addingTimeInterval(0.35)
             resetActiveSessionToStandby()
         }
+    }
+
+    private func clearRecordedSessionBuffers() {
+        for buf in recordedSessionBuffers {
+            let frames = Int(buf.frameLength)
+            let chCount = Int(buf.format.channelCount)
+            if frames > 0, let fData = buf.floatChannelData {
+                for ch in 0..<chCount {
+                    memset(fData[ch], 0, frames * MemoryLayout<Float>.size)
+                }
+            }
+        }
+        recordedSessionBuffers.removeAll(keepingCapacity: false)
+        hasDetectedSpeechInSession = false
     }
 
     func openMicrophonePrivacySettings() {
@@ -408,15 +740,143 @@ final class VoiceWakeManager: ObservableObject {
         }.value
     }
 
-    // MARK: - Zero-CPU Carbon Global Hotkey
+    // MARK: - Zero-CPU Carbon Global Hotkey & Modifier Chord
+
+    private func unregisterModifierChordMonitors() {
+        chordHoldStartWorkItem?.cancel()
+        chordHoldStartWorkItem = nil
+        if let m = globalFlagsMonitor {
+            NSEvent.removeMonitor(m)
+            globalFlagsMonitor = nil
+        }
+        if let m = localFlagsMonitor {
+            NSEvent.removeMonitor(m)
+            localFlagsMonitor = nil
+        }
+        if let m = globalKeyDownMonitor {
+            NSEvent.removeMonitor(m)
+            globalKeyDownMonitor = nil
+        }
+        if let m = localKeyDownMonitor {
+            NSEvent.removeMonitor(m)
+            localKeyDownMonitor = nil
+        }
+        ctrlCmdChordArmed = false
+    }
+
+    private func handleRegularKeyDuringChord() {
+        chordHoldStartWorkItem?.cancel()
+        chordHoldStartWorkItem = nil
+        ctrlCmdChordArmed = false
+        // If a modifier combo like Ctrl+Opt+N opened Hold-to-Talk <0.8s ago with zero speech, silently abort
+        if phase == .listening,
+           isHoldToTalkSession,
+           !hasDetectedSpeechInSession,
+           Date().timeIntervalSince(wakeTriggeredAt) < 0.85 {
+            cancelSession(playSound: false, showCancelledBadge: false)
+        }
+    }
+
+    private func registerModifierChordMonitors(targetChord: NSEvent.ModifierFlags) {
+        unregisterModifierChordMonitors()
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags
+            Task { @MainActor in
+                self?.handleModifierChordFlagsChanged(flags, targetChord: targetChord)
+            }
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags
+            Task { @MainActor in
+                self?.handleModifierChordFlagsChanged(flags, targetChord: targetChord)
+            }
+            return event
+        }
+        globalKeyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleRegularKeyDuringChord()
+            }
+        }
+        localKeyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            Task { @MainActor in
+                self?.handleRegularKeyDuringChord()
+            }
+            return event
+        }
+    }
+
+    private func handleModifierChordFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags, targetChord: NSEvent.ModifierFlags) {
+        let allMods: NSEvent.ModifierFlags = [.control, .command, .option, .shift]
+        let mods = modifierFlags.intersection(allMods)
+        let extraMods = allMods.subtracting(targetChord)
+
+        if mods == targetChord {
+            guard !ctrlCmdChordArmed else { return }
+            ctrlCmdChordArmed = true
+            ctrlCmdChordPressedAt = Date()
+
+            // If already listening in Tap-to-Toggle mode, wait for release to finish cleanly
+            guard phase == .idle else { return }
+
+            // Open pill after just 25ms (imperceptible zero-lag response while still filtering multi-key chord rollovers)
+            chordHoldStartWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.ctrlCmdChordArmed, self.phase == .idle else { return }
+                    self.summonManually(fromExternalTrigger: false, startedByHold: true)
+                }
+            }
+            chordHoldStartWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025, execute: item)
+        } else if ctrlCmdChordArmed {
+            if !mods.intersection(extraMods).isEmpty {
+                chordHoldStartWorkItem?.cancel()
+                chordHoldStartWorkItem = nil
+                ctrlCmdChordArmed = false
+            } else if !mods.isSuperset(of: targetChord) {
+                let elapsed = Date().timeIntervalSince(ctrlCmdChordPressedAt)
+                chordHoldStartWorkItem?.cancel()
+                chordHoldStartWorkItem = nil
+                ctrlCmdChordArmed = false
+
+                if phase == .listening {
+                    if isHoldToTalkSession {
+                        if elapsed >= 0.36 {
+                            // Released after holding -> transcribe & paste immediately like Spokenly!
+                            sendNow()
+                        } else {
+                            // Quick tap (<360ms) that crossed the 180ms start -> promote to hands-free Tap mode
+                            isHoldToTalkSession = false
+                        }
+                    } else {
+                        // Second tap while in hands-free Tap mode -> finish & paste!
+                        summonManually(fromExternalTrigger: false, startedByHold: false)
+                    }
+                } else if phase == .idle && elapsed < 0.45 {
+                    // Quick tap (<180ms) -> start hands-free Tap-to-Toggle session
+                    summonManually(fromExternalTrigger: false, startedByHold: false)
+                }
+            }
+        }
+    }
 
     private func registerGlobalHotKey() {
         if let existing = hotKeyRef {
             UnregisterEventHotKey(existing)
             hotKeyRef = nil
         }
+        unregisterModifierChordMonitors()
 
         let preset = HUDSettings.shared.voiceHotkeyPreset
+        if preset == "ctrl_opt" {
+            registerModifierChordMonitors(targetChord: [.control, .option])
+            return
+        }
+        if preset == "ctrl_cmd" {
+            registerModifierChordMonitors(targetChord: [.control, .command])
+            return
+        }
+
         let keyCode: UInt32
         let modifiers: UInt32
         switch preset {
@@ -434,11 +894,12 @@ final class VoiceWakeManager: ObservableObject {
         }
 
         if hotKeyHandlerRef == nil {
-            var eventType = EventTypeSpec(
-                eventClass: OSType(kEventClassKeyboard),
-                eventKind: UInt32(kEventHotKeyPressed)
-            )
+            var eventTypes = [
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
+            ]
             let callback: EventHandlerUPP = { _, event, _ -> OSStatus in
+                guard let event else { return noErr }
                 var hkID = EventHotKeyID()
                 let status = GetEventParameter(
                     event,
@@ -449,9 +910,10 @@ final class VoiceWakeManager: ObservableObject {
                     nil,
                     &hkID
                 )
+                let kind = GetEventKind(event)
                 if status == noErr && hkID.signature == 0x56415359 { // 'VASY'
                     Task { @MainActor in
-                        VoiceWakeManager.shared.summonManually(fromExternalTrigger: false)
+                        VoiceWakeManager.shared.handleCarbonHotKeyEvent(isPressed: kind == UInt32(kEventHotKeyPressed))
                     }
                 }
                 return noErr
@@ -459,8 +921,8 @@ final class VoiceWakeManager: ObservableObject {
             InstallEventHandler(
                 GetApplicationEventTarget(),
                 callback,
-                1,
-                &eventType,
+                2,
+                &eventTypes,
                 nil,
                 &hotKeyHandlerRef
             )
@@ -470,6 +932,26 @@ final class VoiceWakeManager: ObservableObject {
         var newRef: EventHotKeyRef? = nil
         if RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &newRef) == noErr {
             hotKeyRef = newRef
+        }
+    }
+
+    private func handleCarbonHotKeyEvent(isPressed: Bool) {
+        if isPressed {
+            carbonHotKeyPressedAt = Date()
+            if phase == .listening {
+                summonManually(fromExternalTrigger: false, startedByHold: false)
+            } else if phase == .idle {
+                summonManually(fromExternalTrigger: false, startedByHold: true)
+            }
+        } else {
+            let held = Date().timeIntervalSince(carbonHotKeyPressedAt)
+            if phase == .listening && isHoldToTalkSession {
+                if held >= 0.36 {
+                    sendNow()
+                } else {
+                    isHoldToTalkSession = false
+                }
+            }
         }
     }
 
@@ -493,6 +975,16 @@ final class VoiceWakeManager: ObservableObject {
         }
         micPermissionGranted = micOK
 
+        if !micOK {
+            statusMessage = "Allow Microphone access in System Settings"
+            return false
+        }
+
+        // Local Parakeet Ultra CoreML requires ONLY Microphone permission (zero Apple Speech network dependency)
+        if isUsingParakeetUltra && !HUDSettings.shared.voiceWakeEnabled {
+            return true
+        }
+
         let speechStatus = SFSpeechRecognizer.authorizationStatus()
         let speechOK: Bool
         switch speechStatus {
@@ -509,10 +1001,6 @@ final class VoiceWakeManager: ObservableObject {
         }
         speechPermissionGranted = speechOK
 
-        if !micOK {
-            statusMessage = "Allow Microphone access in System Settings"
-            return false
-        }
         if !speechOK {
             statusMessage = "Allow Speech Recognition in System Settings"
             return false
@@ -579,7 +1067,14 @@ final class VoiceWakeManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, HUDSettings.shared.voiceWakeEnabled else { return }
+                guard let self else { return }
+                Task.detached(priority: .utility) {
+                    let devs = Self.listAudioInputDevices()
+                    await MainActor.run {
+                        VoiceWakeManager.shared.cachedInputDevices = devs
+                    }
+                }
+                guard HUDSettings.shared.voiceWakeEnabled else { return }
                 self.schedulePipelineRestart(delay: 0.65)
             }
         }
@@ -721,23 +1216,26 @@ final class VoiceWakeManager: ObservableObject {
         tearDownRecognitionTask()
         stopAudioEngine()
 
-        let localeId = HUDSettings.shared.voiceLocale
-        speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
-            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        if !isUsingParakeetUltra || HUDSettings.shared.voiceWakeEnabled {
+            let localeId = HUDSettings.shared.voiceLocale
+            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
+                ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
 
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            statusMessage = "Speech recognizer unavailable"
-            isEngineListening = false
-            return
+            guard let recognizer = speechRecognizer, recognizer.isAvailable else {
+                statusMessage = "Speech recognizer unavailable"
+                isEngineListening = false
+                return
+            }
         }
-
-        refreshCachedProjects()
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
 
-        // Bind optimal input device (built-in Mac mic when lid is open & preferred, avoiding Continuity iPhone mic)
-        let devices = Self.listAudioInputDevices()
+        // Use cached CoreAudio device snapshot on hotkey press for zero HAL scan latency
+        let devices = cachedInputDevices.isEmpty ? Self.listAudioInputDevices() : cachedInputDevices
+        if cachedInputDevices.isEmpty {
+            cachedInputDevices = devices
+        }
         let lidClosed = Self.isMacClamshellClosed()
         let preferBuiltIn = HUDSettings.shared.voicePreferBuiltInMic
 
@@ -905,6 +1403,9 @@ final class VoiceWakeManager: ObservableObject {
             consecutiveVoiceFrames += 1
             if consecutiveVoiceFrames >= 2 || effectiveRMS >= strongBurstThreshold {
                 lastVoiceFrameAt = now
+                if phase == .listening {
+                    hasDetectedSpeechInSession = true
+                }
             }
         } else {
             consecutiveVoiceFrames = 0
@@ -912,6 +1413,14 @@ final class VoiceWakeManager: ObservableObject {
             if phase == .idle && !isStandbySpeechActive {
                 noiseFloorRMS = min(0.018, max(0.0015, noiseFloorRMS * 0.985 + effectiveRMS * 0.015))
             }
+        }
+
+        // In Parakeet Ultra active dictation, capture clean PCM frames directly in RAM (up to ~90s max)
+        if phase == .listening && isParakeetSessionActive {
+            if !inChimeGate && recordedSessionBuffers.count < 1200 {
+                recordedSessionBuffers.append(buffer)
+            }
+            return
         }
 
         // Append live audio into any open SFSpeechAudioBufferRecognitionRequest
@@ -1077,56 +1586,117 @@ final class VoiceWakeManager: ObservableObject {
 
     // MARK: - Wake Session, Endpointing & Dispatch
 
-    private func beginWakeSession(initialRemainder: String, taskId: UUID?, consumedWords: Int) {
+    private func beginWakeSession(
+        initialRemainder: String,
+        taskId: UUID?,
+        consumedWords: Int,
+        startedByHold: Bool = false,
+        deferStreamUntilEngineStarts: Bool = false
+    ) {
         guard phase == .idle else { return }
 
         let now = Date()
         wakeTriggeredAt = now
         lastVoiceFrameAt = now
         lastTranscriptUpdateAt = now
-        chimeGateUntil = now.addingTimeInterval(0.24)
+        chimeGateUntil = now.addingTimeInterval(0.18)
 
         wakeMatchedTaskId = taskId
         wakeConsumedWordCount = consumedWords
         committedPromptPrefix = ""
         currentSegmentText = Self.cleanLeadingSeparators(initialRemainder)
         silenceProgress = 0
-        audioLevel = 0.25
+        recordingElapsedSeconds = 0
+        audioLevel = 0.18
+        isHoldToTalkSession = startedByHold
 
-        refreshCachedProjects()
+        if capturedTargetApp == nil {
+            let front = NSWorkspace.shared.frontmostApplication
+            capturedTargetApp = front
+            targetPasteAppName = front?.localizedName ?? "Active App"
+        }
+
+        selectionCaptureTask?.cancel()
+        selectionCaptureTask = nil
+        if HUDSettings.shared.voiceEditSelectedTextEnabled {
+            let targetPID = capturedTargetApp?.processIdentifier
+            selectionCaptureTask = Task.detached(priority: .userInitiated) {
+                VoiceSelectedTextEditor.captureFocusedSelection(pid: targetPID)
+            }
+        }
+
+        let useParakeet = (taskId == nil) && isUsingParakeetUltra
+        isParakeetSessionActive = useParakeet
+        clearRecordedSessionBuffers()
+        if useParakeet {
+            for pre in preRollBuffers.suffix(8) {
+                if let copied = Self.copyPCMBuffer(pre) {
+                    recordedSessionBuffers.append(copied)
+                }
+            }
+        }
+
+        overlayDismissWorkItem?.cancel()
+        overlayDismissWorkItem = nil
+        isFallbackHovered = false
         phase = .listening
-        VoiceChimePlayer.play(.wake)
+        if HUDSettings.shared.voiceMuteSystemAudioWhileRecording {
+            SystemAudioMuteGuard.shared.muteForRecording()
+        }
+        startEndpointMonitorTimer()
+        if !HUDSettings.shared.voiceMuteSystemAudioWhileRecording {
+            VoiceChimePlayer.play(.wake)
+        }
 
-        if taskId == nil {
-            // Manual summon: open a fresh recognition stream right away
+        if taskId == nil && !useParakeet && !deferStreamUntilEngineStarts {
             startRecognitionStream(includePreRoll: false)
         }
 
         updateCombinedLiveTranscript()
 
-        // Detect the currently open project in Antigravity Desktop asynchronously (~5ms local HTTP check)
-        Task { @MainActor [weak self] in
-            let activeProj = await AntigravityMonitor.shared.detectActiveDesktopProject()
-            guard let self, self.phase == .listening else { return }
-            self.defaultDesktopProject = (id: activeProj.projectId, name: activeProj.projectName)
-            self.updateCombinedLiveTranscript()
+        // Refresh project routing cache asynchronously off the initial UI frame
+        if HUDSettings.shared.voiceOutputMode != "smart_paste" {
+            Task { @MainActor [weak self] in
+                guard let self, self.phase == .listening else { return }
+                self.refreshCachedProjects()
+                let activeProj = await AntigravityMonitor.shared.detectActiveDesktopProject()
+                guard self.phase == .listening else { return }
+                self.defaultDesktopProject = (id: activeProj.projectId, name: activeProj.projectName)
+                self.updateCombinedLiveTranscript()
+            }
         }
     }
 
     private func updateCombinedLiveTranscript() {
+        if isParakeetSessionActive {
+            targetProjectName = HUDSettings.shared.voiceOutputMode == "smart_paste"
+                ? targetPasteAppName
+                : (defaultDesktopProject.name.isEmpty ? "Global" : defaultDesktopProject.name)
+            return
+        }
+
         let rawCombined = [committedPromptPrefix, currentSegmentText]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
 
+        let correctedLive = VoiceVocabularyManager.shared.apply(to: rawCombined)
+
         // Standalone short "stop" / "cancel" cancels right away without waiting
-        if Self.isStandaloneCancelPhrase(rawCombined) {
+        if Self.isStandaloneCancelPhrase(correctedLive) {
             cancelSession(playSound: true, showCancelledBadge: true)
             return
         }
 
+        if HUDSettings.shared.voiceOutputMode == "smart_paste" && !Self.hasExplicitNewChatTrigger(correctedLive) {
+            targetProjectId = ""
+            targetProjectName = targetPasteAppName
+            liveTranscript = correctedLive
+            return
+        }
+
         let parsed = Self.parseVoiceDirective(
-            rawText: rawCombined,
+            rawText: correctedLive,
             defaultProject: defaultDesktopProject,
             availableProjects: cachedProjects,
             checkTrailingStop: false
@@ -1139,21 +1709,23 @@ final class VoiceWakeManager: ObservableObject {
         case .openEmptyChat(let proj):
             targetProjectId = proj.id
             targetProjectName = proj.name
-            liveTranscript = rawCombined
+            liveTranscript = correctedLive
         case .sendPrompt(let proj, let cleanPrompt):
             targetProjectId = proj.id
             targetProjectName = proj.name
-            liveTranscript = cleanPrompt.isEmpty ? rawCombined : cleanPrompt
+            liveTranscript = cleanPrompt.isEmpty ? correctedLive : cleanPrompt
         }
     }
 
     private func startEndpointMonitorTimer() {
         endpointTimer?.invalidate()
-        endpointTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tickEndpointMonitor()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        endpointTimer = timer
     }
 
     private func tickEndpointMonitor() {
@@ -1175,29 +1747,63 @@ final class VoiceWakeManager: ObservableObject {
             return
         }
 
-        // 2. Active Siri Listening session endpointing
+        // 2. Active Listening session endpointing
         guard phase == .listening else { return }
+
+        let sinceWake = now.timeIntervalSince(wakeTriggeredAt)
+        let newSec = max(0, Int(sinceWake))
+        if newSec != recordingElapsedSeconds {
+            recordingElapsedSeconds = newSec
+        }
+
+        let silenceThreshold = max(1.0, min(4.0, HUDSettings.shared.voiceSilenceSeconds))
+        let sinceLastVoice = now.timeIntervalSince(lastVoiceFrameAt)
+
+        if isParakeetSessionActive {
+            // While holding the hotkey in Hold-to-Talk mode, wait purely for key release (just like Spokenly)
+            if isHoldToTalkSession {
+                silenceProgress = 0
+                return
+            }
+            // In Tap-to-Toggle mode, only auto-finish on silence if the user explicitly enabled auto-silence finish
+            if HUDSettings.shared.voiceTapAutoFinishOnSilence && hasDetectedSpeechInSession {
+                let visualStart = 0.35
+                if sinceLastVoice > visualStart {
+                    let ratio = (sinceLastVoice - visualStart) / max(0.4, silenceThreshold - visualStart)
+                    silenceProgress = min(1.0, max(0.0, ratio))
+                } else {
+                    silenceProgress = 0
+                }
+                if sinceLastVoice >= silenceThreshold {
+                    Task { await finalizeAndDispatchCommand() }
+                }
+            } else {
+                silenceProgress = 0
+                // Safety guard: auto-close an abandoned silent open mic after 75s of total silence
+                if !hasDetectedSpeechInSession && sinceWake >= 45.0 {
+                    cancelSession(playSound: true)
+                } else if sinceLastVoice >= 75.0 {
+                    Task { await finalizeAndDispatchCommand() }
+                }
+            }
+            return
+        }
 
         let rawCombined = [committedPromptPrefix, currentSegmentText]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
 
-        let silenceThreshold = max(1.0, min(4.0, HUDSettings.shared.voiceSilenceSeconds))
-        let sinceLastVoice = now.timeIntervalSince(lastVoiceFrameAt)
         let sinceLastTranscript = now.timeIntervalSince(lastTranscriptUpdateAt)
-        let sinceWake = now.timeIntervalSince(wakeTriggeredAt)
 
         if rawCombined.isEmpty {
-            // User spoke the wake word and hasn't spoken the prompt yet: wait up to 8.5s like Siri
             silenceProgress = 0
-            if sinceWake >= 8.5 && sinceLastVoice >= 2.5 {
+            if !isHoldToTalkSession && sinceWake >= 12.0 && sinceLastVoice >= 4.0 {
                 cancelSession(playSound: true)
             }
             return
         }
 
-        // If user ended their sentence with "stop" / "cancel" / "don't send" and paused briefly (~0.5s), abort without sending!
         if Self.hasStopOrCancelAtEnd(rawCombined) {
             silenceProgress = 0
             if sinceLastVoice >= 0.50 && sinceLastTranscript >= 0.35 {
@@ -1206,7 +1812,11 @@ final class VoiceWakeManager: ObservableObject {
             return
         }
 
-        // User has spoken command words: track silence progress smoothly and auto-send on pause
+        if isHoldToTalkSession || (!HUDSettings.shared.voiceTapAutoFinishOnSilence && HUDSettings.shared.voiceOutputMode == "smart_paste") {
+            silenceProgress = 0
+            return
+        }
+
         let visualStart = 0.35
         if sinceLastVoice > visualStart {
             let ratio = (sinceLastVoice - visualStart) / max(0.4, silenceThreshold - visualStart)
@@ -1220,21 +1830,228 @@ final class VoiceWakeManager: ObservableObject {
         }
     }
 
+    nonisolated private static func hasExplicitNewChatTrigger(_ text: String) -> Bool {
+        let pat = #"^(?:(?:orbit|hey\s+orbit|вася|орбит)[,\s]+)?(?:please\s+)?(?:open|start|create|new\s+chat|in\s+project|open\s+project|открой\s+новый\s+чат|новый\s+чат|в\s+проекте)\b"#
+        return text.range(of: pat, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     private func finalizeAndDispatchCommand() async {
         guard phase == .listening else { return }
 
-        let rawCombined = [committedPromptPrefix, currentSegmentText]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        let targetApp = capturedTargetApp
+        let wasParakeet = isParakeetSessionActive
+        let capturedBuffers = recordedSessionBuffers
+        recordedSessionBuffers = []
 
         tearDownRecognitionTask()
-        // Immediately close microphone hardware stream if not in Always-On mode so the macOS orange mic icon disappears right away
+        // Immediately close microphone hardware stream so the macOS orange mic icon disappears at 0ms
         releaseMicIfOnDemand()
+        SystemAudioMuteGuard.shared.restoreAfterRecording()
         silenceProgress = 1.0
 
+        var rawCombined = ""
+        var transcribeElapsedMs = 0
+        var archivedPCM16k: [Float] = []
+
+        if wasParakeet {
+            phase = .sending
+            liveTranscript = ""
+
+            let pcm16k = await MacDirectMicRecorder.shared.stopAndCollect16kPCM()
+            archivedPCM16k = pcm16k
+            // Zero any legacy pre-roll buffers
+            for buf in capturedBuffers {
+                let frames = Int(buf.frameLength)
+                let chCount = Int(buf.format.channelCount)
+                if frames > 0, let fData = buf.floatChannelData {
+                    for ch in 0..<chCount {
+                        memset(fData[ch], 0, frames * MemoryLayout<Float>.size)
+                    }
+                }
+            }
+
+            do {
+                let out = try await ParakeetUltraEngine.shared.transcribePCM16k(pcm16k)
+                rawCombined = out.text
+                transcribeElapsedMs = out.elapsedMs
+            } catch {
+                phase = .error("Parakeet Ultra error: \(error.localizedDescription)")
+                scheduleOverlayDismiss(after: 2.2)
+                return
+            }
+        } else {
+            rawCombined = [committedPromptPrefix, currentSegmentText]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }
+
+        // Apply Lifelog + Spokenly self-learning vocabulary replacements
+        let vocabCorrected = VoiceVocabularyManager.shared.apply(to: rawCombined)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Strip English hesitation fillers & custom blacklisted words (0 ms deterministic)
+        let fillerCleaned = HUDSettings.shared.voiceStripFillerWords
+            ? VoiceTextFormatter.stripBlacklistedFillers(
+                vocabCorrected,
+                blacklistSpec: HUDSettings.shared.voiceBlacklistedWords
+            )
+            : vocabCorrected
+
+        var correctedText = HUDSettings.shared.voiceAlwaysLowercase
+            ? VoiceTextFormatter.applyLowercasePreservingURLs(fillerCleaned)
+            : fillerCleaned
+
+        guard !correctedText.isEmpty else {
+            VoiceChimePlayer.play(.cancel)
+            resetActiveSessionToStandby()
+            return
+        }
+
+        if Self.isStandaloneCancelPhrase(correctedText) {
+            VoiceChimePlayer.play(.cancel)
+            phase = .cancelled
+            scheduleOverlayDismiss(after: 0.75)
+            return
+        }
+
+        // Long-message local LLM post-processing (smooths stutters, repeated words & broken punctuation on >=16 words / >=100 chars)
+        let isLikelyEditCommand = HUDSettings.shared.voiceEditSelectedTextEnabled
+            && selectionCaptureTask != nil
+            && VoiceSelectedTextEditor.isEditInstruction(correctedText)
+        var didLongPolish = false
+        if HUDSettings.shared.voicePostProcessLongMessages && !isLikelyEditCommand {
+            let wordCount = correctedText.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+            if wordCount >= 16 || correctedText.count >= 100 {
+                phase = .sending
+                liveTranscript = "Cleaning up…"
+                let polished = await VoiceTextFormatter.polishLongMessageIfNeeded(
+                    correctedText,
+                    blacklistSpec: HUDSettings.shared.voiceBlacklistedWords,
+                    stripFillers: HUDSettings.shared.voiceStripFillerWords,
+                    applyLowercase: HUDSettings.shared.voiceAlwaysLowercase
+                )
+                if polished.didPolish && !polished.text.isEmpty {
+                    correctedText = polished.text
+                    didLongPolish = true
+                }
+            }
+        }
+        lastDictatedText = correctedText
+
+        // Persist permanent WAV audio clip + raw/corrected transcript log in Lifelog DictationHistory
+        let dictationId = UUID().uuidString.uppercased()
+        let appLabel = targetApp?.localizedName ?? targetPasteAppName
+        let bundleLabel = targetApp?.bundleIdentifier ?? ""
+        if wasParakeet {
+            _ = DictationHistoryArchiver.shared.archivePCM16k(
+                id: dictationId,
+                samples16k: archivedPCM16k,
+                source: "mac_hotkey",
+                engine: "parakeet_ultra",
+                elapsedMs: transcribeElapsedMs,
+                targetApp: appLabel,
+                targetBundleId: bundleLabel,
+                rawTranscript: rawCombined,
+                correctedTranscript: correctedText
+            )
+        } else {
+            _ = DictationHistoryArchiver.shared.archiveAudioBuffers(
+                id: dictationId,
+                buffers: capturedBuffers,
+                source: "mac_hotkey",
+                engine: "apple_speech",
+                elapsedMs: transcribeElapsedMs,
+                targetApp: appLabel,
+                targetBundleId: bundleLabel,
+                rawTranscript: rawCombined,
+                correctedTranscript: correctedText
+            )
+        }
+
+        // Default Spokenly-like mode: Smart-Paste directly at the active cursor in any Mac app
+        if HUDSettings.shared.voiceOutputMode == "smart_paste" && !Self.hasExplicitNewChatTrigger(correctedText) {
+            // Voice Edit Selected Text mode: if text was highlighted and user spoke an edit/translate/reply command,
+            // rewrite the highlighted text via local Ollama and replace it in place (or copy if read-only).
+            if HUDSettings.shared.voiceEditSelectedTextEnabled,
+               let selTask = selectionCaptureTask,
+               VoiceSelectedTextEditor.isEditInstruction(correctedText),
+               let selection = await selTask.value {
+                selectionCaptureTask = nil
+                phase = .sending
+                liveTranscript = "Editing selection…"
+                if let edited = await VoiceSelectedTextEditor.transform(
+                    selectedText: selection.text,
+                    instruction: correctedText,
+                    applyLowercase: HUDSettings.shared.voiceAlwaysLowercase
+                ) {
+                    if selection.isEditable {
+                        let pasteRes = await MacSmartPasteService.pasteIntoFocusedApp(
+                            text: edited.text,
+                            targetApp: targetApp,
+                            dictationId: dictationId,
+                            appendTrailingSpace: false
+                        )
+                        if pasteRes.copiedToClipboard && !pasteRes.pastedIntoField {
+                            VoiceChimePlayer.play(.send)
+                            let preview = edited.text.count > 64 ? String(edited.text.prefix(64)) + "…" : edited.text
+                            lastDispatchedSummary = "[\(targetPasteAppName) · Copied Edit] \(preview)"
+                            phase = .copiedFallback(text: edited.text, reason: pasteRes.summary)
+                            scheduleOverlayDismiss(after: 12.0)
+                        } else if pasteRes.ok {
+                            VoiceChimePlayer.play(.send)
+                            let preview = edited.text.count > 64 ? String(edited.text.prefix(64)) + "…" : edited.text
+                            lastDispatchedSummary = "[\(targetPasteAppName) · Edit] \(preview)"
+                            phase = .sent("Edited (\(edited.elapsedMs)ms)")
+                            scheduleOverlayDismiss(after: pasteRes.needsAccessibilityHint ? 1.8 : 0.35)
+                        } else {
+                            phase = .error(pasteRes.summary)
+                            scheduleOverlayDismiss(after: 2.0)
+                        }
+                    } else {
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        pb.setString(edited.text, forType: .string)
+                        VoiceChimePlayer.play(.send)
+                        let preview = edited.text.count > 64 ? String(edited.text.prefix(64)) + "…" : edited.text
+                        lastDispatchedSummary = "[\(targetPasteAppName) · Copied] \(preview)"
+                        phase = .copiedFallback(text: edited.text, reason: "Read-only selection · Copied")
+                        scheduleOverlayDismiss(after: 12.0)
+                    }
+                    return
+                }
+            }
+
+            phase = .sending
+            liveTranscript = correctedText
+            let pasteRes = await MacSmartPasteService.pasteIntoFocusedApp(
+                text: correctedText,
+                targetApp: targetApp,
+                dictationId: dictationId
+            )
+            if pasteRes.copiedToClipboard && !pasteRes.pastedIntoField {
+                VoiceChimePlayer.play(.send)
+                let preview = correctedText.count > 64 ? String(correctedText.prefix(64)) + "…" : correctedText
+                lastDispatchedSummary = "[\(targetPasteAppName) · Copied] \(preview)"
+                phase = .copiedFallback(text: correctedText, reason: pasteRes.summary)
+                scheduleOverlayDismiss(after: 12.0)
+            } else if pasteRes.ok {
+                VoiceChimePlayer.play(.send)
+                let preview = correctedText.count > 64 ? String(correctedText.prefix(64)) + "…" : correctedText
+                let speedBadge = transcribeElapsedMs > 0 ? " (\(transcribeElapsedMs)ms\(didLongPolish ? " · clean" : ""))" : ""
+                lastDispatchedSummary = "[\(targetPasteAppName)] \(preview)"
+                phase = .sent("\(pasteRes.summary)\(speedBadge)")
+                scheduleOverlayDismiss(after: pasteRes.needsAccessibilityHint ? 1.8 : 0.22)
+            } else {
+                phase = .error(pasteRes.summary)
+                scheduleOverlayDismiss(after: 2.0)
+            }
+            return
+        }
+
+        let withoutWake = Self.matchWakeWord(in: correctedText, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? correctedText
         let parsed = Self.parseVoiceDirective(
-            rawText: rawCombined,
+            rawText: withoutWake,
             defaultProject: defaultDesktopProject,
             availableProjects: cachedProjects,
             checkTrailingStop: true
@@ -1242,7 +2059,9 @@ final class VoiceWakeManager: ObservableObject {
 
         switch parsed {
         case .cancel:
-            cancelSession(playSound: true, showCancelledBadge: true)
+            VoiceChimePlayer.play(.cancel)
+            phase = .cancelled
+            scheduleOverlayDismiss(after: 0.85)
             return
 
         case .openEmptyChat(let proj):
@@ -1265,7 +2084,8 @@ final class VoiceWakeManager: ObservableObject {
         case .sendPrompt(let proj, let promptText):
             let finalPrompt = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !finalPrompt.isEmpty else {
-                cancelSession(playSound: true)
+                VoiceChimePlayer.play(.cancel)
+                resetActiveSessionToStandby()
                 return
             }
 
@@ -1302,19 +2122,64 @@ final class VoiceWakeManager: ObservableObject {
         }
     }
 
-    private func scheduleOverlayDismiss(after seconds: TimeInterval) {
-        cooldownUntil = Date().addingTimeInterval(seconds + 0.35)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            guard let self else { return }
-            if case .listening = self.phase { return }
-            if case .sending = self.phase { return }
-            self.resetActiveSessionToStandby()
+    func copyFallbackText(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        VoiceChimePlayer.play(.send)
+        scheduleOverlayDismiss(after: 0.7)
+    }
+
+    func dismissFallbackOverlay() {
+        overlayDismissWorkItem?.cancel()
+        overlayDismissWorkItem = nil
+        isFallbackHovered = false
+        resetActiveSessionToStandby()
+    }
+
+    func setFallbackOverlayHovered(_ hovering: Bool) {
+        isFallbackHovered = hovering
+        if hovering {
+            overlayDismissWorkItem?.cancel()
+            overlayDismissWorkItem = nil
+        } else if case .copiedFallback = phase {
+            scheduleOverlayDismiss(after: 5.0)
         }
     }
 
+    private func scheduleOverlayDismiss(after seconds: TimeInterval) {
+        overlayDismissWorkItem?.cancel()
+        cooldownUntil = Date().addingTimeInterval(min(0.4, seconds))
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if case .listening = self.phase { return }
+            if case .sending = self.phase { return }
+            if case .copiedFallback = self.phase, self.isFallbackHovered { return }
+            self.resetActiveSessionToStandby()
+        }
+        overlayDismissWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
     private func resetActiveSessionToStandby() {
+        overlayDismissWorkItem?.cancel()
+        overlayDismissWorkItem = nil
+        isFallbackHovered = false
+        MacDirectMicRecorder.shared.cancelAndClear()
         tearDownRecognitionTask()
+        clearRecordedSessionBuffers()
         releaseMicIfOnDemand()
+        SystemAudioMuteGuard.shared.restoreAfterRecording()
+        if !HUDSettings.shared.voiceWakeEnabled {
+            endpointTimer?.invalidate()
+            endpointTimer = nil
+        }
+        isParakeetSessionActive = false
+        isHoldToTalkSession = false
+        capturedTargetApp = nil
+        selectionCaptureTask?.cancel()
+        selectionCaptureTask = nil
+        recordingElapsedSeconds = 0
         wakeMatchedTaskId = nil
         wakeConsumedWordCount = 0
         committedPromptPrefix = ""
