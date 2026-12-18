@@ -3,7 +3,7 @@
 Embedded Mobile & Desktop Web Dashboard HTML shell for `agy_linux_bridge.py`.
 
 Serves `GET /` and `GET /index.html` (`bridge.hq.solotounicorn.com`) using the
-HQ & SystemBlocks Architectural Design System (Graphite Dark + Architectural Light)
+Agent Social Studio & HQ Architectural Design System (Architectural Daylight + Graphite Carbon)
 so any mobile or desktop browser can connect with `?token=<BRIDGE_AUTH_TOKEN>`
 alongside the native iOS `AntigravityRemote` and watchOS `AntigravityWatch` apps.
 Strictly 100% English UI per project rules.
@@ -12,31 +12,72 @@ Strictly 100% English UI per project rules.
 from __future__ import annotations
 
 MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light" data-surface="app">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Antigravity Cloud">
-<meta name="theme-color" content="#0d0e11">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Cloud Bridge">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7f5">
 <script>
   try {
-    var savedTheme = localStorage.getItem('hq_theme') || localStorage.getItem('sysarch_theme');
-    var activeTheme = savedTheme === 'light' ? 'light' : 'dark';
+    var savedTheme = localStorage.getItem('studio_theme_v6') || localStorage.getItem('hq_theme') || localStorage.getItem('sysarch_theme');
+    var activeTheme = savedTheme === 'dark' ? 'dark' : 'light';
     document.documentElement.dataset.theme = activeTheme;
-    if (activeTheme === 'light') {
-      var metaTheme = document.querySelector('meta[name="theme-color"]');
-      if (metaTheme) metaTheme.setAttribute('content', '#f7f7f5');
-    }
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', activeTheme === 'dark' ? '#0d0e11' : '#f7f7f5');
   } catch (e) {}
 </script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%23111315'/%3E%3Cpath fill='%23FAF9F6' d='M55.5 21 H72.5 L86.72 56.76 L64 42.4 L41.5 104 H22.5 L55.5 21 Z M80.59 88.1 L95.96 80 L105.5 104 H86.5 L80.59 88.1 Z'/%3E%3Cpath fill='%2310B981' d='M60.8 53.2 C61.9 50.3 65.5 49.2 68.1 50.9 L94.8 68.1 C97.4 69.8 97.3 73.6 94.6 75.1 L55.6 96.2 C52.4 97.9 48.8 94.8 50.1 91.4 L60.8 53.2 Z'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<title>Cloud Bridge · Antigravity Cloud</title>
+<title>Cloud Bridge &middot; Studio Workspace</title>
 <style>
   :root,
+  [data-theme="light"] {
+    color-scheme: light;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --sb-bg: #f7f7f5;
+    --sb-panel: #ffffff;
+    --sb-topbar: rgba(255, 255, 255, 0.92);
+    --sb-surface: #ffffff;
+    --sb-surface-elevated: #f5f6f8;
+    --sb-surface-subtle: #f1f2f5;
+    --sb-border: rgba(17, 19, 24, 0.09);
+    --sb-border-strong: rgba(17, 19, 24, 0.18);
+    --sb-ink: #111318;
+    --sb-ink-secondary: #4b5262;
+    --sb-ink-muted: #717888;
+
+    --sb-primary-bg: #14161b;
+    --sb-primary-fg: #ffffff;
+    --sb-primary-hover: #272a34;
+
+    --sb-accent: #2563eb;
+    --sb-emerald: #059669;
+    --sb-emerald-ink: #047857;
+    --sb-amber: #d97706;
+    --sb-amber-ink: #b45309;
+    --sb-amber-soft: rgba(217, 119, 6, 0.09);
+    --sb-amber-border: rgba(217, 119, 6, 0.26);
+    --sb-crimson: #dc2626;
+    --sb-crimson-ink: #b91c1c;
+    --sb-crimson-soft: rgba(220, 38, 38, 0.08);
+    --sb-crimson-border: rgba(220, 38, 38, 0.24);
+    --sb-purple: #7c3aed;
+
+    --sb-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --sb-dialog-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
+    --sb-backdrop: rgba(15, 23, 42, 0.36);
+    --sb-scrollbar: #d4d7de;
+    --sb-scrollbar-hover: #b4b9c4;
+  }
+
   [data-theme="dark"] {
     color-scheme: dark;
     --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
@@ -59,10 +100,6 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     --sb-primary-hover: #ffffff;
 
     --sb-accent: #3b82f6;
-    --sb-accent-ink: #60a5fa;
-    --sb-accent-soft: rgba(59, 130, 246, 0.12);
-    --sb-accent-border: rgba(96, 165, 250, 0.28);
-
     --sb-emerald: #10b981;
     --sb-emerald-ink: #34d399;
     --sb-amber: #f59e0b;
@@ -82,71 +119,344 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     --sb-scrollbar-hover: #3a3e4a;
   }
 
-  [data-theme="light"] {
-    color-scheme: light;
-    --sb-bg: #f7f7f5;
-    --sb-panel: #ffffff;
-    --sb-topbar: rgba(255, 255, 255, 0.92);
-    --sb-surface: #ffffff;
-    --sb-surface-elevated: #f5f6f8;
-    --sb-surface-subtle: #f1f2f5;
-    --sb-border: rgba(17, 19, 24, 0.09);
-    --sb-border-strong: rgba(17, 19, 24, 0.18);
-    --sb-ink: #111318;
-    --sb-ink-secondary: #4b5262;
-    --sb-ink-muted: #717888;
-
-    --sb-primary-bg: #111318;
-    --sb-primary-fg: #ffffff;
-    --sb-primary-hover: #252934;
-
-    --sb-accent: #2563eb;
-    --sb-accent-ink: #1d4ed8;
-    --sb-accent-soft: rgba(37, 99, 235, 0.08);
-    --sb-accent-border: rgba(37, 99, 235, 0.24);
-
-    --sb-emerald: #059669;
-    --sb-emerald-ink: #047857;
-    --sb-amber: #d97706;
-    --sb-amber-ink: #b45309;
-    --sb-amber-soft: rgba(217, 119, 6, 0.09);
-    --sb-amber-border: rgba(217, 119, 6, 0.26);
-    --sb-crimson: #dc2626;
-    --sb-crimson-ink: #b91c1c;
-    --sb-crimson-soft: rgba(220, 38, 38, 0.08);
-    --sb-crimson-border: rgba(220, 38, 38, 0.24);
-    --sb-purple: #9333ea;
-
-    --sb-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    --sb-dialog-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
-    --sb-backdrop: rgba(15, 23, 42, 0.36);
-    --sb-scrollbar: #d4d7de;
-    --sb-scrollbar-hover: #b4b9c4;
-  }
-
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body {
     min-height: 100%;
     background-color: var(--sb-bg);
     color: var(--sb-ink);
     font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.48;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+  .cos-workspace-root {
+    background: var(--sb-bg);
+    color: var(--sb-ink);
+    min-height: 100dvh;
+    max-width: 100vw;
+    overflow-x: clip;
   }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--sb-scrollbar); border-radius: 9999px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--sb-scrollbar-hover); }
 
-  /* Sticky 54px HQ Topbar */
+  /* Studio 2-Column App Shell */
+  .app-shell {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    min-height: 100dvh;
+  }
+  .app-shell.sidebar-collapsed {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
+  .sidebar {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100dvh;
+    max-height: 100dvh;
+    background: var(--sb-panel);
+    border-right: 1px solid var(--sb-border);
+    display: flex;
+    flex-direction: column;
+    z-index: 50;
+  }
+  .sidebar-brand-row {
+    height: 52px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--sb-border);
+    flex-shrink: 0;
+  }
+  .topbar-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    text-decoration: none;
+    color: var(--sb-ink);
+  }
+  .brand-monogram-svg {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    border-radius: 5px;
+    display: block;
+  }
+  .brand-title {
+    font-weight: 600;
+    font-size: 14px;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    color: var(--sb-ink);
+  }
+  .brand-code {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--sb-surface-subtle);
+    border: 1px solid var(--sb-border);
+    color: var(--sb-ink-muted);
+  }
+  .sidebar-collapse-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--sb-ink-muted);
+    border-radius: 6px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .sidebar-collapse-btn:hover {
+    background: var(--sb-surface-subtle);
+    color: var(--sb-ink);
+  }
+
+  .sidebar-search-wrap {
+    padding: 10px 10px 2px;
+    flex-shrink: 0;
+  }
+  .sidebar-search-box {
+    width: 100%;
+    height: 32px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--sb-border);
+    background: var(--sb-surface);
+    color: var(--sb-ink);
+    font-size: 12.5px;
+    font-family: inherit;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sidebar-search-box:focus-within {
+    border-color: var(--sb-ink);
+  }
+  .sidebar-search-input {
+    flex: 1;
+    min-width: 0;
+    border: 0 !important;
+    background: transparent !important;
+    color: var(--sb-ink);
+    font-size: 12.5px !important;
+    padding: 0 !important;
+    height: 28px;
+    outline: none;
+  }
+
+  .sidebar-nav {
+    padding: 8px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+  }
+  .nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5px;
+  }
+  .nav-group-primary {
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--sb-border);
+  }
+  .nav-group-label {
+    font-size: 10.5px;
+    font-weight: 560;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--sb-ink-muted);
+    padding: 1px 8px 4px;
+    user-select: none;
+  }
+  .nav-tab {
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--sb-ink-secondary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 480;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    text-decoration: none;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .nav-tab:hover {
+    background: var(--sb-surface-subtle);
+    color: var(--sb-ink);
+  }
+  .nav-tab.active {
+    background: var(--sb-surface);
+    border-color: var(--sb-border);
+    color: var(--sb-ink);
+    font-weight: 580;
+    box-shadow: var(--sb-card-shadow);
+  }
+  [data-theme="dark"] .nav-tab.active {
+    background: var(--sb-surface-elevated);
+  }
+  .nav-tab-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .nav-icon-svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: var(--sb-ink-muted);
+    transition: color 0.12s ease;
+  }
+  .nav-tab:hover .nav-icon-svg,
+  .nav-tab.active .nav-icon-svg {
+    color: var(--sb-ink);
+  }
+  .nav-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tab-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 520;
+    color: var(--sb-ink-muted);
+    padding: 0 5.5px;
+    min-width: 19px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: var(--sb-surface-subtle);
+    flex-shrink: 0;
+  }
+  .nav-tab.active .tab-count { color: var(--sb-ink); }
+
+  /* Collapsed Sidebar */
+  .app-shell.sidebar-collapsed .brand-title,
+  .app-shell.sidebar-collapsed .brand-code,
+  .app-shell.sidebar-collapsed .sidebar-search-wrap,
+  .app-shell.sidebar-collapsed .nav-group-label,
+  .app-shell.sidebar-collapsed .nav-label,
+  .app-shell.sidebar-collapsed .tab-count,
+  .app-shell.sidebar-collapsed .sidebar-status-label,
+  .app-shell.sidebar-collapsed .sidebar-host-wrap {
+    display: none;
+  }
+  .app-shell.sidebar-collapsed .sidebar-brand-row { padding: 0 6px; justify-content: center; }
+  .app-shell.sidebar-collapsed .topbar-brand { display: none; }
+  .app-shell.sidebar-collapsed .nav-tab { justify-content: center; padding: 6px 4px; }
+  .app-shell.sidebar-collapsed .nav-icon-svg { width: 16.5px; height: 16.5px; }
+  .app-shell.sidebar-collapsed .nav-group + .nav-group { padding-top: 8px; border-top: 1px solid var(--sb-border); }
+  .app-shell.sidebar-collapsed .nav-group-primary { padding-bottom: 0; border-bottom: none; }
+
+  .sidebar-bottom-dock {
+    flex-shrink: 0;
+    border-top: 1px solid var(--sb-border);
+    background: var(--sb-panel);
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar-status-dock {
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sidebar-status-row {
+    width: 100%;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--sb-ink-secondary);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    text-align: left;
+    text-decoration: none;
+  }
+  .sidebar-status-row:hover {
+    background: var(--sb-surface-subtle);
+    color: var(--sb-ink);
+  }
+  .sidebar-status-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-shell.sidebar-collapsed .sidebar-status-row { justify-content: center; padding: 0; }
+  .sidebar-host-wrap {
+    padding: 8px 12px;
+    border-top: 1px solid var(--sb-border);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .host-badge {
+    font-size: 12px;
+    font-weight: 560;
+    color: var(--sb-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-tld {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--sb-ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Slim 52px Sticky Topbar */
+  .app-main-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+  }
   .navbar {
     position: sticky;
     top: 0;
     z-index: 40;
-    min-height: calc(54px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) 24px 0;
+    min-height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 18px 0;
     background: var(--sb-topbar);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
@@ -154,91 +464,91 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
   }
-  .nav-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
-  .brand-link {
-    display: flex; align-items: center; gap: 9px;
-    text-decoration: none; color: var(--sb-ink); flex-shrink: 0;
-  }
-  .brand-badge {
-    width: 26px; height: 26px;
+  .nav-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .mobile-menu-btn {
+    display: none;
+    width: 30px;
+    height: 30px;
     border-radius: 7px;
+    border: 1px solid var(--sb-border);
     background: var(--sb-surface);
-    border: 1px solid var(--sb-border-strong);
-    display: flex; align-items: center; justify-content: center;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
+    color: var(--sb-ink);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .breadcrumb-group {
+    font-size: 11px;
+    font-weight: 560;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--sb-ink-muted);
+    white-space: nowrap;
+  }
+  .breadcrumb-sep { color: var(--sb-ink-muted); opacity: 0.5; }
+  .breadcrumb-current {
+    font-size: 13.5px;
     font-weight: 600;
     color: var(--sb-ink);
-    letter-spacing: -0.03em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .brand-word {
-    display: flex; align-items: baseline;
-    font-size: 14.5px; font-weight: 600; letter-spacing: -0.025em;
-  }
-  .brand-tld {
-    font-family: var(--font-mono);
-    font-size: 11px; font-weight: 500;
-    color: var(--sb-ink-muted);
-    margin-left: 6px;
-  }
-  .nav-divider { width: 1px; height: 15px; background: var(--sb-border); flex-shrink: 0; }
   .nav-hq-link {
-    display: inline-flex; align-items: center; gap: 5px;
-    font-size: 12px; font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
     color: var(--sb-ink-secondary);
     text-decoration: none;
-    padding: 5px 9px;
-    border-radius: 6px;
-    border: 1px solid transparent;
-    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--sb-border);
+    background: var(--sb-surface);
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
     white-space: nowrap;
   }
   .nav-hq-link:hover {
     color: var(--sb-ink);
-    background: var(--sb-surface-elevated);
-    border-color: var(--sb-border);
-  }
-  .host-badge {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--sb-ink-muted);
     background: var(--sb-surface-subtle);
-    border: 1px solid var(--sb-border);
-    padding: 3px 8px;
-    border-radius: 6px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 200px;
+    border-color: var(--sb-border-strong);
   }
 
-  .nav-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .nav-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
   .nav-ctl {
-    display: inline-flex; align-items: center; gap: 7px;
-    padding: 6px 10px;
-    border-radius: 8px;
-    background: var(--sb-surface-subtle);
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--sb-surface);
     border: 1px solid var(--sb-border);
     color: var(--sb-ink-secondary);
     font-family: var(--font-sans);
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   }
   .nav-ctl:hover {
-    background: var(--sb-surface-elevated);
+    background: var(--sb-surface-subtle);
     border-color: var(--sb-border-strong);
     color: var(--sb-ink);
   }
   .pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 10px;
-    border-radius: 8px;
-    background: var(--sb-surface-subtle);
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--sb-surface);
     border: 1px solid var(--sb-border);
     font-family: var(--font-mono);
     font-size: 11.5px;
@@ -247,7 +557,8 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     white-space: nowrap;
   }
   .dot {
-    width: 6px; height: 6px;
+    width: 6px;
+    height: 6px;
     border-radius: 9999px;
     background: var(--sb-emerald);
     flex-shrink: 0;
@@ -256,30 +567,34 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
 
   /* Buttons */
   .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     background: var(--sb-primary-bg);
     color: var(--sb-primary-fg);
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 6px 12px;
+    border: 1px solid var(--sb-primary-bg);
+    border-radius: 7px;
+    padding: 0 11px;
     font-family: var(--font-sans);
-    font-size: 12.5px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 560;
     line-height: 1.25;
     cursor: pointer;
     white-space: nowrap;
     vertical-align: middle;
-    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   }
-  .btn:hover { background: var(--sb-primary-hover); }
+  .btn:hover { background: var(--sb-primary-hover); border-color: var(--sb-primary-hover); }
   .btn.sec-btn {
-    background: var(--sb-surface-subtle);
+    background: var(--sb-surface);
     color: var(--sb-ink);
     border-color: var(--sb-border);
     font-weight: 500;
   }
   .btn.sec-btn:hover {
-    background: var(--sb-surface-elevated);
+    background: var(--sb-surface-subtle);
     border-color: var(--sb-border-strong);
   }
   .btn.warn {
@@ -295,11 +610,12 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
   }
   .btn.danger:hover { border-color: var(--sb-crimson); }
 
-  /* Main Container & Toolbar */
+  /* Main Container & Filter Dock */
   .container {
-    max-width: 980px;
+    width: 100%;
+    max-width: 1120px;
     margin: 0 auto;
-    padding: 20px 24px calc(56px + env(safe-area-inset-bottom, 0px));
+    padding: 20px 22px calc(56px + env(safe-area-inset-bottom, 0px));
   }
   .toolbar {
     display: flex;
@@ -307,38 +623,8 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px;
-    margin-bottom: 16px;
+    margin-bottom: 14px;
   }
-  .tabs {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 3px;
-    border-radius: 9px;
-    background: var(--sb-surface-subtle);
-    border: 1px solid var(--sb-border);
-  }
-  .tab {
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--sb-ink-secondary);
-    font-family: var(--font-sans);
-    font-size: 12.5px;
-    font-weight: 500;
-    padding: 5px 13px;
-    border-radius: 6px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-  }
-  .tab:hover { color: var(--sb-ink); }
-  .tab.active {
-    background: var(--sb-surface);
-    color: var(--sb-ink);
-    border-color: var(--sb-border-strong);
-    box-shadow: var(--sb-card-shadow);
-  }
-
   .filters {
     display: flex;
     align-items: center;
@@ -360,18 +646,19 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     border-radius: 999px;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
   .chip:hover,
   .filter-pill:hover {
     color: var(--sb-ink);
     border-color: var(--sb-border-strong);
+    background: var(--sb-surface-subtle);
   }
   .chip.active,
   .filter-pill.active {
-    background: var(--sb-accent-soft);
-    color: var(--sb-accent-ink);
-    border-color: var(--sb-accent-border);
+    background: var(--sb-primary-bg);
+    color: var(--sb-primary-fg);
+    border-color: var(--sb-primary-bg);
   }
 
   /* Section Headers & Conversation Cards */
@@ -385,7 +672,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     justify-content: space-between;
     align-items: center;
   }
-  .sec:first-child { margin-top: 4px; }
+  .sec:first-child { margin-top: 2px; }
   .card {
     background: var(--sb-surface);
     border: 1px solid var(--sb-border);
@@ -394,7 +681,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     margin-bottom: 8px;
     box-shadow: var(--sb-card-shadow);
     cursor: pointer;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
   }
   .card:hover,
   .card:active {
@@ -408,11 +695,11 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     font-family: var(--font-mono);
     font-size: 11.5px;
     font-weight: 500;
-    margin-bottom: 5px;
+    margin-bottom: 4px;
     color: var(--sb-ink-muted);
   }
   .title {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 600;
     letter-spacing: -0.015em;
     line-height: 1.38;
@@ -420,7 +707,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     margin-bottom: 3px;
   }
   .act {
-    font-size: 12.8px;
+    font-size: 12.5px;
     line-height: 1.45;
     color: var(--sb-ink-secondary);
     white-space: nowrap;
@@ -428,8 +715,8 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     text-overflow: ellipsis;
   }
   .pulse {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 9999px;
     display: inline-block;
     flex-shrink: 0;
@@ -445,7 +732,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
   #newModal {
     position: fixed;
     inset: 0;
-    z-index: 60;
+    z-index: 95;
     display: none;
     flex-direction: column;
     background: var(--sb-bg);
@@ -477,7 +764,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     color: var(--sb-ink-muted);
   }
   .d-title {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 600;
     letter-spacing: -0.015em;
     color: var(--sb-ink);
@@ -501,8 +788,8 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     word-break: break-word;
   }
   .msg.user {
-    background: var(--sb-accent-soft);
-    border: 1px solid var(--sb-accent-border);
+    background: var(--sb-surface-subtle);
+    border: 1px solid var(--sb-border-strong);
     color: var(--sb-ink);
     margin-left: 32px;
   }
@@ -530,7 +817,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     border-top: 1px solid var(--sb-border);
     background: var(--sb-panel);
   }
-  .composer .btn { height: 40px; padding: 0 14px; }
+  .composer .btn { height: 38px; padding: 0 14px; }
 
   .form-body {
     padding: 18px 16px calc(env(safe-area-inset-bottom, 0px) + 20px);
@@ -551,28 +838,31 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     background: var(--sb-surface-subtle);
     color: var(--sb-ink);
     border: 1px solid var(--sb-border);
-    border-radius: 8px;
-    padding: 9px 12px;
+    border-radius: 7px;
+    padding: 8px 11px;
     font-size: 13.5px;
     font-family: var(--font-sans);
     outline: none;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
   }
   textarea::placeholder,
   input::placeholder { color: var(--sb-ink-muted); }
   textarea:focus,
   input:focus,
   select:focus {
-    border-color: var(--sb-accent-border);
+    border-color: var(--sb-ink);
     background: var(--sb-surface);
   }
   .composer textarea {
     flex: 1;
     resize: none;
-    min-height: 40px;
+    min-height: 38px;
     max-height: 128px;
     line-height: 1.4;
   }
+
+  .mobile-sidebar-backdrop,
+  .mobile-bottom-nav { display: none; }
 
   @media (min-width: 720px) {
     #detail,
@@ -606,55 +896,204 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     .form-body { padding-bottom: 18px; }
   }
 
-  @media (max-width: 860px) {
-    .hide-md { display: none; }
+  @media (max-width: 1024px) {
+    .app-shell,
+    .app-shell.sidebar-collapsed {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sidebar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: min(280px, 84vw);
+      height: 100dvh;
+      padding-top: env(safe-area-inset-top, 0px);
+      transform: translateX(-104%);
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 90;
+      box-shadow: var(--sb-dialog-shadow);
+    }
+    .sidebar.mobile-open { transform: translateX(0); }
+    .mobile-sidebar-backdrop.visible {
+      display: block;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.42);
+      z-index: 85;
+    }
+    .mobile-menu-btn { display: inline-flex; }
+    .sidebar-collapse-btn,
+    .breadcrumb-group,
+    .breadcrumb-sep { display: none; }
+    .container {
+      padding: 16px 14px calc(76px + env(safe-area-inset-bottom, 0px));
+    }
+    .mobile-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 80;
+      background: var(--sb-topbar);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-top: 1px solid var(--sb-border);
+      padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    }
+    .mobile-nav-item {
+      height: 42px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--sb-ink-muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 520;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .mobile-nav-item.active {
+      color: var(--sb-ink);
+      font-weight: 600;
+      background: var(--sb-surface-subtle);
+    }
   }
   @media (max-width: 640px) {
-    .navbar { padding-left: 14px; padding-right: 14px; gap: 8px; }
-    .container { padding: 16px 14px calc(52px + env(safe-area-inset-bottom, 0px)); }
-    .brand-tld, .hide-sm { display: none; }
+    .navbar { padding-left: 14px; padding-right: 14px; gap: 6px; }
+    .hide-sm { display: none; }
     .nav-right { gap: 6px; }
-    .pill { padding: 5px 8px; font-size: 11px; }
+    .pill { padding: 0 8px; font-size: 11px; }
     textarea, input, select { font-size: 16px; }
   }
 </style>
 </head>
 <body>
-<nav class="navbar">
-  <div class="nav-left">
-    <a href="https://hq.solotounicorn.com" class="brand-link" title="Back to HQ Boards">
-      <div class="brand-badge">BRG</div>
-      <div class="brand-word">
-        <span>Cloud Bridge</span>
-        <span class="brand-tld">bridge.hq.solotounicorn.com</span>
+<div class="cos-workspace-root">
+  <div class="mobile-sidebar-backdrop" id="mobileBackdrop"></div>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="appSidebar">
+      <div class="sidebar-brand-row">
+        <a href="https://hq.solotounicorn.com" class="topbar-brand" title="Cloud Bridge · Return to HQ">
+          <svg class="brand-monogram-svg" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <rect width="128" height="128" rx="28" fill="#111315"></rect>
+            <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"></rect>
+            <path fill="#FAF9F6" d="M55.5 21 H72.5 L86.72 56.76 L64 42.4 L41.5 104 H22.5 L55.5 21 Z M80.59 88.1 L95.96 80 L105.5 104 H86.5 L80.59 88.1 Z"></path>
+            <path fill="#10B981" d="M60.8 53.2 C61.9 50.3 65.5 49.2 68.1 50.9 L94.8 68.1 C97.4 69.8 97.3 73.6 94.6 75.1 L55.6 96.2 C52.4 97.9 48.8 94.8 50.1 91.4 L60.8 53.2 Z"></path>
+          </svg>
+          <span class="brand-title">Cloud Bridge</span>
+          <span class="brand-code">BRG</span>
+        </a>
+        <button type="button" class="sidebar-collapse-btn" id="btnCollapseSidebar" title="Toggle Sidebar (Cmd+B)" aria-label="Toggle Sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+        </button>
       </div>
-    </a>
-    <span class="nav-divider hide-sm" aria-hidden="true"></span>
-    <a href="https://hq.solotounicorn.com" class="nav-hq-link hide-sm" title="Return to HQ Command Center">&larr; HQ</a>
-    <span id="hostTitle" class="host-badge hide-md">Antigravity Cloud</span>
-  </div>
-  <div class="nav-right">
-    <span class="pill" title="Bridge connection status">
-      <span id="connDot" class="dot off"></span>
-      <span id="connLbl">Connecting</span>
-    </span>
-    <button type="button" class="btn" onclick="openNewChat()">+ New</button>
-    <button type="button" class="nav-ctl" id="themeToggleBtn" title="Toggle theme" aria-label="Toggle theme" onclick="toggleTheme()">
-      <span id="themeIcon" style="display:inline-flex"></span>
-      <span class="hide-sm" id="themeLabel">Light</span>
-    </button>
-  </div>
-</nav>
 
-<div class="container">
-  <div class="toolbar">
-    <div class="tabs" role="tablist">
-      <button type="button" class="tab active" id="tab-active" onclick="setTab('active')">Active</button>
-      <button type="button" class="tab" id="tab-projects" onclick="setTab('projects')">Projects</button>
+      <div class="sidebar-search-wrap">
+        <div class="sidebar-search-box">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.72;flex-shrink:0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="text" id="searchBox" class="sidebar-search-input" placeholder="Filter chats..." autocomplete="off" oninput="render()">
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Bridge sections">
+        <div class="nav-group nav-group-primary">
+          <button type="button" class="nav-tab active" id="tab-active" onclick="setTab('active')">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              <span class="nav-label">Active &amp; Recent</span>
+            </span>
+            <span class="tab-count" id="activeNavCnt">0</span>
+          </button>
+          <button type="button" class="nav-tab" id="tab-projects" onclick="setTab('projects')">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span class="nav-label">Projects</span>
+            </span>
+            <span class="tab-count" id="projNavCnt">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Actions</div>
+          <button type="button" class="nav-tab" onclick="openNewChat()">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+              <span class="nav-label">New Conversation</span>
+            </span>
+          </button>
+          <a class="nav-tab" href="https://hq.solotounicorn.com">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+              <span class="nav-label">All HQ Boards</span>
+            </span>
+          </a>
+        </div>
+
+        <div class="nav-group" id="sidebarProjGroup" style="display:none">
+          <div class="nav-group-label">Workspaces</div>
+          <div id="sidebarProjList"></div>
+        </div>
+      </nav>
+
+      <div class="sidebar-bottom-dock">
+        <div class="sidebar-status-dock">
+          <button type="button" class="sidebar-status-row" onclick="refreshStatus()" title="Click to refresh status">
+            <span class="dot off" id="sidebarConnDot"></span>
+            <span class="sidebar-status-label" id="sidebarConnLbl">Connecting</span>
+          </button>
+        </div>
+        <div class="sidebar-host-wrap">
+          <span id="hostTitle" class="host-badge">Antigravity Cloud</span>
+          <span class="brand-tld">bridge.hq.solotounicorn.com</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-main-col">
+      <nav class="navbar">
+        <div class="nav-left">
+          <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Open menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <span class="breadcrumb-group">Cloud Bridge</span>
+          <span class="breadcrumb-sep">/</span>
+          <span class="breadcrumb-current" id="breadcrumbCurrent">Active &amp; Recent</span>
+          <a href="https://hq.solotounicorn.com" class="nav-hq-link hide-sm" title="Return to HQ Command Center">&larr; HQ</a>
+        </div>
+        <div class="nav-right">
+          <span class="pill" title="Bridge connection status">
+            <span id="connDot" class="dot off"></span>
+            <span id="connLbl">Connecting</span>
+          </span>
+          <button type="button" class="nav-ctl" id="themeToggleBtn" title="Toggle theme" aria-label="Toggle theme" onclick="toggleTheme()">
+            <span id="themeIcon" style="display:inline-flex"></span>
+            <span class="hide-sm" id="themeLabel">Dark</span>
+          </button>
+          <button type="button" class="btn" onclick="openNewChat()">+ New</button>
+        </div>
+      </nav>
+
+      <div class="container">
+        <div class="toolbar">
+          <div class="filters" id="labelBar"></div>
+        </div>
+        <main id="content"></main>
+      </div>
     </div>
-    <div class="filters" id="labelBar"></div>
   </div>
-  <main id="content"></main>
+
+  <nav class="mobile-bottom-nav" aria-label="Quick tabs">
+    <button type="button" class="mobile-nav-item active" id="mob-tab-active" onclick="setTab('active')">Active</button>
+    <button type="button" class="mobile-nav-item" id="mob-tab-projects" onclick="setTab('projects')">Projects</button>
+    <button type="button" class="mobile-nav-item" onclick="openNewChat()">+ New</button>
+    <a class="mobile-nav-item" href="https://hq.solotounicorn.com">HQ</a>
+  </nav>
 </div>
 
 <div id="detail" onclick="if(event.target===this)closeChat()">
@@ -694,7 +1133,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
       </select>
       <label class="field-label" for="newPromptBox">Prompt</label>
       <textarea id="newPromptBox" rows="5" placeholder="Describe the task..."></textarea>
-      <button type="button" class="btn" style="padding:9px 14px" onclick="submitNewChat()">Start Agent</button>
+      <button type="button" class="btn" style="height:36px" onclick="submitNewChat()">Start Agent</button>
     </div>
   </div>
 </div>
@@ -714,8 +1153,31 @@ const LABEL_HEX = {
   pink: '#ec4899'
 };
 
+const SIDEBAR_COLLAPSED_KEY = 'bridge_sidebar_collapsed_v1';
+const appShell = document.getElementById('appShell');
+const appSidebar = document.getElementById('appSidebar');
+const mobileBackdrop = document.getElementById('mobileBackdrop');
+try {
+  if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') appShell.classList.add('sidebar-collapsed');
+} catch (e) {}
+
+function toggleSidebarCollapsed() {
+  const c = appShell.classList.toggle('sidebar-collapsed');
+  try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, c ? '1' : '0'); } catch (e) {}
+}
+function closeMobileSidebar() {
+  appSidebar.classList.remove('mobile-open');
+  mobileBackdrop.classList.remove('visible');
+}
+document.getElementById('btnCollapseSidebar').addEventListener('click', toggleSidebarCollapsed);
+document.getElementById('mobileMenuBtn').addEventListener('click', () => {
+  appSidebar.classList.toggle('mobile-open');
+  mobileBackdrop.classList.toggle('visible', appSidebar.classList.contains('mobile-open'));
+});
+mobileBackdrop.addEventListener('click', closeMobileSidebar);
+
 function syncThemeUI() {
-  const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  const cur = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   const iconEl = document.getElementById('themeIcon');
   const lblEl = document.getElementById('themeLabel');
   if (iconEl) iconEl.innerHTML = cur === 'light' ? THEME_ICONS.moon : THEME_ICONS.sun;
@@ -725,9 +1187,10 @@ function syncThemeUI() {
 }
 
 function toggleTheme() {
-  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
   try {
+    localStorage.setItem('studio_theme_v6', next);
     localStorage.setItem('hq_theme', next);
     localStorage.setItem('sysarch_theme', next);
   } catch (e) {}
@@ -736,7 +1199,7 @@ function toggleTheme() {
 syncThemeUI();
 
 window.addEventListener('storage', (e) => {
-  if (e && (e.key === 'hq_theme' || e.key === 'sysarch_theme') && (e.newValue === 'light' || e.newValue === 'dark')) {
+  if (e && (e.key === 'studio_theme_v6' || e.key === 'hq_theme' || e.key === 'sysarch_theme') && (e.newValue === 'light' || e.newValue === 'dark')) {
     document.documentElement.dataset.theme = e.newValue;
     syncThemeUI();
   }
@@ -771,24 +1234,42 @@ let recentOffset = 20;
 let hasMoreRecent = false;
 let loadingMore = false;
 let currentTab = 'active';
+let selectedProjFilter = '';
 let labelFilter = 'all';
 let openChatId = null;
 let openChatProj = '';
 let didInitialScroll = false;
 
 function setConn(ok, txt) {
+  const label = txt || (ok ? 'Live (24/7)' : 'Offline');
   document.getElementById('connDot').className = ok ? 'dot' : 'dot off';
-  document.getElementById('connLbl').textContent = txt || (ok ? 'Live (24/7)' : 'Offline');
+  document.getElementById('connLbl').textContent = label;
+  const sDot = document.getElementById('sidebarConnDot');
+  const sLbl = document.getElementById('sidebarConnLbl');
+  if (sDot) sDot.className = ok ? 'dot' : 'dot off';
+  if (sLbl) sLbl.textContent = label;
 }
-function setTab(t) {
+function setTab(t, projName) {
   currentTab = t;
-  document.getElementById('tab-active').className = 'tab' + (t === 'active' ? ' active' : '');
-  document.getElementById('tab-projects').className = 'tab' + (t === 'projects' ? ' active' : '');
+  selectedProjFilter = projName || '';
+  document.getElementById('tab-active').className = 'nav-tab' + (t === 'active' ? ' active' : '');
+  document.getElementById('tab-projects').className = 'nav-tab' + (t === 'projects' && !selectedProjFilter ? ' active' : '');
+  const mAct = document.getElementById('mob-tab-active');
+  const mPrj = document.getElementById('mob-tab-projects');
+  if (mAct) mAct.classList.toggle('active', t === 'active');
+  if (mPrj) mPrj.classList.toggle('active', t === 'projects');
+  document.getElementById('breadcrumbCurrent').textContent = selectedProjFilter || (t === 'projects' ? 'Projects' : 'Active & Recent');
+  closeMobileSidebar();
   render();
 }
 function setLabel(f) { labelFilter = f; render(); }
 function esc(s) {
   return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function matchesQuery(c, q) {
+  if (!q) return true;
+  const blob = ((c.title || '') + ' ' + (c.projectName || '') + ' ' + (c.currentAction || '')).toLowerCase();
+  return blob.includes(q);
 }
 function cardHTML(c) {
   const color = c.colorTag || (state.chatColors && state.chatColors[c.id]) || '';
@@ -796,10 +1277,35 @@ function cardHTML(c) {
   const colorDot = color ? `<span style="color:${swatch}">●</span> ` : '';
   const act = c.errorText ? ('Error: ' + c.errorText) : (c.currentAction || c.phase || 'Recent');
   return `<div class="card" onclick="openChat('${esc(c.id)}','${esc(c.projectId)}','${esc(c.projectName)}','${esc(c.title)}')">
-    <div class="meta"><span class="pulse p-${esc(c.phase || 'idle')}"></span><span>${colorDot}${esc(c.projectName || 'Global')}</span><span>· ${c.stepCount || 0} steps</span></div>
+    <div class="meta"><span class="pulse p-${esc(c.phase || 'idle')}"></span><span>${colorDot}${esc(c.projectName || 'Global')}</span><span>&middot; ${c.stepCount || 0} steps</span></div>
     <div class="title">${esc(c.title || 'Conversation')}</div>
     <div class="act">${esc(act)}</div>
   </div>`;
+}
+function renderSidebarMeta() {
+  const totalRecent = state.recentChatsTotal || ((state.recentChats || []).length + (state.chats || []).length);
+  const projs = state.projects || [];
+  const aCnt = document.getElementById('activeNavCnt');
+  const pCnt = document.getElementById('projNavCnt');
+  if (aCnt) aCnt.textContent = String(totalRecent);
+  if (pCnt) pCnt.textContent = String(projs.length);
+  const grp = document.getElementById('sidebarProjGroup');
+  const lst = document.getElementById('sidebarProjList');
+  if (grp && lst) {
+    if (!projs.length) {
+      grp.style.display = 'none';
+    } else {
+      grp.style.display = '';
+      lst.innerHTML = projs.slice(0, 10).map(p => {
+        const isAct = currentTab === 'projects' && selectedProjFilter === p.name;
+        const cnt = p.totalCount || (p.chats || []).length;
+        return `<button type="button" class="nav-tab ${isAct ? 'active' : ''}" onclick="setTab('projects','${esc(p.name)}')">
+          <span class="nav-tab-left"><span class="nav-label">${esc(p.name)}</span></span>
+          <span class="tab-count">${cnt}</span>
+        </button>`;
+      }).join('');
+    }
+  }
 }
 function renderLabels() {
   const bar = document.getElementById('labelBar');
@@ -820,38 +1326,45 @@ function renderLabels() {
   bar.innerHTML = html;
 }
 function render() {
+  renderSidebarMeta();
   renderLabels();
+  const q = ((document.getElementById('searchBox') || {}).value || '').trim().toLowerCase();
   const root = document.getElementById('content');
   if (currentTab === 'projects') {
     let html = '';
-    for (const p of (state.projects || [])) {
+    const projs = (state.projects || []).filter(p => !selectedProjFilter || p.name === selectedProjFilter);
+    for (const p of projs) {
+      const chats = (p.chats || []).filter(c => matchesQuery(c, q));
+      if (q && !chats.length) continue;
       html += `<div class="sec"><span>${esc(p.name)} (${p.totalCount || (p.chats||[]).length})</span></div>`;
-      for (const c of (p.chats || [])) html += cardHTML(c);
+      for (const c of chats) html += cardHTML(c);
     }
-    root.innerHTML = html || '<div class="sec">No configured projects</div>';
+    root.innerHTML = html || '<div class="sec">No matching conversations</div>';
     return;
   }
   if (labelFilter !== 'all') {
     const list = (state.labeledChats || []).filter(c => {
       const col = c.colorTag || (state.chatColors && state.chatColors[c.id]) || '';
-      return labelFilter === 'any' ? Boolean(col) : col === labelFilter;
+      const okCol = labelFilter === 'any' ? Boolean(col) : col === labelFilter;
+      return okCol && matchesQuery(c, q);
     });
     root.innerHTML = `<div class="sec">Labeled (${list.length})</div>` + list.map(cardHTML).join('');
     return;
   }
   let html = '';
-  if ((state.chats || []).length) {
-    html += `<div class="sec">Active (${state.chats.length})</div>` + state.chats.map(cardHTML).join('');
+  const activeChats = (state.chats || []).filter(c => matchesQuery(c, q));
+  if (activeChats.length) {
+    html += `<div class="sec">Active (${activeChats.length})</div>` + activeChats.map(cardHTML).join('');
   }
   const seen = new Set((state.chats || []).map(c => c.id));
   const mergedRecent = [...(state.recentChats || []), ...extraRecent].filter(c => {
     if (seen.has(c.id)) return false;
     seen.add(c.id);
-    return true;
+    return matchesQuery(c, q);
   });
-  html += `<div class="sec">Recent (${state.recentChatsTotal || mergedRecent.length})</div>` + mergedRecent.map(cardHTML).join('');
-  if (hasMoreRecent) {
-    html += `<button type="button" class="btn sec-btn" style="width:100%;margin-top:8px;padding:9px 14px" onclick="loadMoreRecent()">Load more chats</button>`;
+  html += `<div class="sec">Recent (${q ? mergedRecent.length : (state.recentChatsTotal || mergedRecent.length)})</div>` + mergedRecent.map(cardHTML).join('');
+  if (hasMoreRecent && !q) {
+    html += `<button type="button" class="btn sec-btn" style="width:100%;margin-top:8px;height:36px" onclick="loadMoreRecent()">Load more chats</button>`;
   }
   root.innerHTML = html;
 }
@@ -910,7 +1423,7 @@ async function pollChatMessages() {
     const data = await res.json();
     if (!data.ok) return;
     const chat = data.chat || {};
-    document.getElementById('stopBtn').style.display = (chat.phase === 'running' || chat.phase === 'backgroundTask') ? 'inline-block' : 'none';
+    document.getElementById('stopBtn').style.display = (chat.phase === 'running' || chat.phase === 'backgroundTask') ? 'inline-flex' : 'none';
     const box = document.getElementById('msgList');
     let html = '';
     for (const m of (data.messages || [])) {
@@ -957,6 +1470,7 @@ async function retryActiveChat() {
   await pollChatMessages();
 }
 function openNewChat() {
+  closeMobileSidebar();
   const sel = document.getElementById('newProjSelect');
   sel.innerHTML = (state.projects || []).map(p => `<option value="${esc(p.projectId)}">${esc(p.name)}</option>`).join('') || '<option value="">Default Workspace</option>';
   document.getElementById('newModal').classList.add('open');
@@ -980,6 +1494,11 @@ async function submitNewChat() {
   refreshStatus();
 }
 document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    toggleSidebarCollapsed();
+    return;
+  }
   if (e.key === 'Escape') {
     if (document.getElementById('newModal').classList.contains('open')) closeNewChat();
     else if (openChatId) closeChat();

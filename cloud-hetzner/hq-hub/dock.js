@@ -35,11 +35,11 @@
       if (docEl.classList.contains('dark')) return 'dark';
     }
     try {
-      const saved = localStorage.getItem('hq_theme') || localStorage.getItem('sysarch_theme');
+      const saved = localStorage.getItem('studio_theme_v6') || localStorage.getItem('hq_theme') || localStorage.getItem('sysarch_theme');
       if (saved === 'light') return 'light';
       if (saved === 'dark') return 'dark';
     } catch (e) {}
-    return 'dark';
+    return 'light';
   }
 
   const mount = document.createElement('div');
@@ -259,7 +259,7 @@
         color: var(--dk-ink-muted);
       }
     </style>
-    <div class="theme-root" id="themeRoot" data-theme="dark">
+    <div class="theme-root" id="themeRoot" data-theme="light">
       <div class="dock">
         <button class="pill" id="btn" type="button" title="Switch Board (Alt+H)">
           <span class="hq-box">HQ</span>
@@ -308,7 +308,7 @@
   }
 
   window.addEventListener('storage', (e) => {
-    if (!e || !e.key || e.key === 'hq_theme' || e.key === 'sysarch_theme') {
+    if (!e || !e.key || e.key === 'studio_theme_v6' || e.key === 'hq_theme' || e.key === 'sysarch_theme') {
       const next = (e && (e.newValue === 'light' || e.newValue === 'dark')) ? e.newValue : undefined;
       syncDockTheme(next);
     }
