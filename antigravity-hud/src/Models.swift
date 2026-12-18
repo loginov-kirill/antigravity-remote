@@ -349,12 +349,32 @@ final class HUDSettings: ObservableObject {
         didSet { defaults.set(useWhisperTranscription, forKey: "useWhisperTranscription") }
     }
 
+    /// Primary Mac hotkey speech engine ("parakeet_ultra" for 0.2s local CoreML Neural Engine, or "apple_speech")
+    @Published var voiceEngine: String {
+        didSet { defaults.set(voiceEngine, forKey: "voiceEngineV1") }
+    }
+
+    /// Default action when hotkey dictation finishes ("smart_paste" = paste at cursor in any app like Spokenly; "new_chat" = open new Antigravity chat)
+    @Published var voiceOutputMode: String {
+        didSet { defaults.set(voiceOutputMode, forKey: "voiceOutputModeV1") }
+    }
+
+    /// Automatically learn word replacements when the user manually edits misrecognized words after pasting
+    @Published var voiceAutoLearnCorrections: Bool {
+        didSet { defaults.set(voiceAutoLearnCorrections, forKey: "voiceAutoLearnCorrectionsV1") }
+    }
+
+    /// In tap-to-talk mode, automatically finish and paste on silence pause (off by default like Spokenly so thinking pauses never cut off speech)
+    @Published var voiceTapAutoFinishOnSilence: Bool {
+        didSet { defaults.set(voiceTapAutoFinishOnSilence, forKey: "voiceTapAutoFinishOnSilenceV1") }
+    }
+
     /// Enable continuous app-level wake-word mic listening (note: macOS displays the orange menu bar mic icon while active; keep off to use Siri / Vocal Shortcuts + Hotkey with 0% idle CPU and no orange icon)
     @Published var voiceWakeEnabled: Bool {
         didSet { defaults.set(voiceWakeEnabled, forKey: "voiceAlwaysOnWakeWordV2") }
     }
 
-    /// Global keyboard shortcut to summon the Siri-style voice prompt on demand ("opt_space", "opt_v", "ctrl_space", or "none")
+    /// Global keyboard shortcut to summon the Siri-style voice prompt on demand ("ctrl_opt", "ctrl_cmd", "opt_space", "opt_v", "ctrl_space", or "none")
     @Published var voiceHotkeyPreset: String {
         didSet { defaults.set(voiceHotkeyPreset, forKey: "voiceHotkeyPreset") }
     }
@@ -377,6 +397,36 @@ final class HUDSettings: ObservableObject {
     /// Bind wake-word listener to Mac's built-in microphone when lid is open so AirPods stay in full stereo A2DP and iPhone Continuity Mic is not triggered
     @Published var voicePreferBuiltInMic: Bool {
         didSet { defaults.set(voicePreferBuiltInMic, forKey: "voicePreferBuiltInMic") }
+    }
+
+    /// Automatically mute macOS output audio while actively dictating and restore previous mute/volume state immediately when speaking stops
+    @Published var voiceMuteSystemAudioWhileRecording: Bool {
+        didSet { defaults.set(voiceMuteSystemAudioWhileRecording, forKey: "voiceMuteSystemAudioWhileRecordingV1") }
+    }
+
+    /// Always output dictated text in lowercase (preserving URLs and file paths) with zero latency overhead
+    @Published var voiceAlwaysLowercase: Bool {
+        didSet { defaults.set(voiceAlwaysLowercase, forKey: "voiceAlwaysLowercaseV1") }
+    }
+
+    /// Deterministically strip English hesitation fillers and blacklisted words (uh, um, oh oh, erm, hmm) with 0 ms overhead
+    @Published var voiceStripFillerWords: Bool {
+        didSet { defaults.set(voiceStripFillerWords, forKey: "voiceStripFillerWordsV1") }
+    }
+
+    /// Comma-separated blacklisted filler words/phrases removed from dictated transcripts
+    @Published var voiceBlacklistedWords: String {
+        didSet { defaults.set(voiceBlacklistedWords, forKey: "voiceBlacklistedWordsV1") }
+    }
+
+    /// Smooth out stutters, verbal restarts, and punctuation on long dictated messages (>= 16 words) via fast local Ollama
+    @Published var voicePostProcessLongMessages: Bool {
+        didSet { defaults.set(voicePostProcessLongMessages, forKey: "voicePostProcessLongMessagesV1") }
+    }
+
+    /// When text is highlighted in the active app and you speak an edit/translate/reply command, transform the selection in place via local LLM
+    @Published var voiceEditSelectedTextEnabled: Bool {
+        didSet { defaults.set(voiceEditSelectedTextEnabled, forKey: "voiceEditSelectedTextEnabledV1") }
     }
 
     /// Play Siri-style subtle chimes on wake word trigger, send, and cancel
@@ -512,6 +562,18 @@ final class HUDSettings: ObservableObject {
         if defaults.object(forKey: "useWhisperTranscription") == nil {
             defaults.set(true, forKey: "useWhisperTranscription")
         }
+        if defaults.string(forKey: "voiceEngineV1") == nil {
+            defaults.set("parakeet_ultra", forKey: "voiceEngineV1")
+        }
+        if defaults.string(forKey: "voiceOutputModeV1") == nil {
+            defaults.set("smart_paste", forKey: "voiceOutputModeV1")
+        }
+        if defaults.object(forKey: "voiceAutoLearnCorrectionsV1") == nil {
+            defaults.set(true, forKey: "voiceAutoLearnCorrectionsV1")
+        }
+        if defaults.object(forKey: "voiceTapAutoFinishOnSilenceV1") == nil {
+            defaults.set(false, forKey: "voiceTapAutoFinishOnSilenceV1")
+        }
         if defaults.object(forKey: "voiceAlwaysOnWakeWordV2") == nil {
             defaults.set(false, forKey: "voiceAlwaysOnWakeWordV2")
         }
@@ -529,6 +591,24 @@ final class HUDSettings: ObservableObject {
         }
         if defaults.object(forKey: "voicePreferBuiltInMic") == nil {
             defaults.set(true, forKey: "voicePreferBuiltInMic")
+        }
+        if defaults.object(forKey: "voiceMuteSystemAudioWhileRecordingV1") == nil {
+            defaults.set(true, forKey: "voiceMuteSystemAudioWhileRecordingV1")
+        }
+        if defaults.object(forKey: "voiceAlwaysLowercaseV1") == nil {
+            defaults.set(true, forKey: "voiceAlwaysLowercaseV1")
+        }
+        if defaults.object(forKey: "voiceStripFillerWordsV1") == nil {
+            defaults.set(true, forKey: "voiceStripFillerWordsV1")
+        }
+        if defaults.string(forKey: "voiceBlacklistedWordsV1") == nil {
+            defaults.set("uh, uhh, uhhh, um, umm, ummm, erm, hmm, hmmm, oh oh", forKey: "voiceBlacklistedWordsV1")
+        }
+        if defaults.object(forKey: "voicePostProcessLongMessagesV1") == nil {
+            defaults.set(true, forKey: "voicePostProcessLongMessagesV1")
+        }
+        if defaults.object(forKey: "voiceEditSelectedTextEnabledV1") == nil {
+            defaults.set(true, forKey: "voiceEditSelectedTextEnabledV1")
         }
         if defaults.object(forKey: "voicePlayChime") == nil {
             defaults.set(true, forKey: "voicePlayChime")
@@ -572,6 +652,10 @@ final class HUDSettings: ObservableObject {
         self.preventSleepWhileActive = defaults.bool(forKey: "preventSleepWhileActive")
         self.keepAwakeForRemoteAccess = defaults.bool(forKey: "keepAwakeForRemoteAccess")
         self.useWhisperTranscription = defaults.bool(forKey: "useWhisperTranscription")
+        self.voiceEngine = defaults.string(forKey: "voiceEngineV1") ?? "parakeet_ultra"
+        self.voiceOutputMode = defaults.string(forKey: "voiceOutputModeV1") ?? "smart_paste"
+        self.voiceAutoLearnCorrections = defaults.bool(forKey: "voiceAutoLearnCorrectionsV1")
+        self.voiceTapAutoFinishOnSilence = defaults.bool(forKey: "voiceTapAutoFinishOnSilenceV1")
         self.voiceWakeEnabled = defaults.bool(forKey: "voiceAlwaysOnWakeWordV2")
         self.voiceHotkeyPreset = defaults.string(forKey: "voiceHotkeyPreset") ?? "opt_space"
         self.voiceWakeWord = defaults.string(forKey: "voiceWakeWord") ?? "Orbit"
@@ -579,6 +663,12 @@ final class HUDSettings: ObservableObject {
         let savedSilence = defaults.double(forKey: "voiceSilenceSeconds")
         self.voiceSilenceSeconds = savedSilence > 0.5 ? savedSilence : 1.8
         self.voicePreferBuiltInMic = defaults.bool(forKey: "voicePreferBuiltInMic")
+        self.voiceMuteSystemAudioWhileRecording = defaults.bool(forKey: "voiceMuteSystemAudioWhileRecordingV1")
+        self.voiceAlwaysLowercase = defaults.bool(forKey: "voiceAlwaysLowercaseV1")
+        self.voiceStripFillerWords = defaults.bool(forKey: "voiceStripFillerWordsV1")
+        self.voiceBlacklistedWords = defaults.string(forKey: "voiceBlacklistedWordsV1") ?? "uh, uhh, uhhh, um, umm, ummm, erm, hmm, hmmm, oh oh"
+        self.voicePostProcessLongMessages = defaults.bool(forKey: "voicePostProcessLongMessagesV1")
+        self.voiceEditSelectedTextEnabled = defaults.bool(forKey: "voiceEditSelectedTextEnabledV1")
         self.voicePlayChime = defaults.bool(forKey: "voicePlayChime")
         self.voiceBringAntigravityToFront = defaults.bool(forKey: "voiceBringAntigravityToFront")
         self.pushNtfyTopic = defaults.string(forKey: "pushNtfyTopic") ?? ""

@@ -165,7 +165,12 @@ private struct HUDSettingsWindowView: View {
     @ObservedObject var tunnel = RemoteTunnelManager.shared
     @ObservedObject var portsMonitor = LocalPortsMonitor.shared
     @ObservedObject var voice = VoiceWakeManager.shared
+    @ObservedObject var vocab = VoiceVocabularyManager.shared
     @ObservedObject var windowState = SettingsWindowState.shared
+    @State private var newRuleOriginal: String = ""
+    @State private var newRuleReplacement: String = ""
+    @State private var showAllVocabRules: Bool = false
+    @State private var axTrustedState: Bool = MacSmartPasteService.isAccessibilityTrusted
     @State private var launchAtLogin: Bool = AppDelegate.shared?.isLaunchAgentInstalled() ?? false
     @State private var copiedAddress = false
     @State private var showSystemPorts = false
@@ -1081,13 +1086,13 @@ private struct HUDSettingsWindowView: View {
                         .controlSize(.small)
                     }
 
-                    if !voice.micPermissionGranted || !voice.speechPermissionGranted {
+                    if !voice.micPermissionGranted || (!voice.isUsingParakeetUltra && !voice.speechPermissionGranted) {
                         cardDivider
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.orange)
-                            Text("Grant Microphone & Speech Recognition access so your Mac can hear \"\(wakeDisplay)\".")
+                            Text("Grant Microphone access so your Mac can hear you.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.white.opacity(0.78))
                             Spacer()
@@ -1098,7 +1103,7 @@ private struct HUDSettingsWindowView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
-                            if !voice.speechPermissionGranted {
+                            if !voice.isUsingParakeetUltra && !voice.speechPermissionGranted {
                                 Button("Speech Settings") {
                                     voice.openSpeechPrivacySettings()
                                 }
@@ -1110,6 +1115,206 @@ private struct HUDSettingsWindowView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                        }
+                    }
+
+                    cardDivider
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Speech Recognition Model")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                            Text(ParakeetUltraEngine.isAvailableOnDisk()
+                                 ? "Parakeet Ultra runs 100% locally on Apple Neural Engine (~0.17s, multilingual RU/EN)."
+                                 : "Parakeet Ultra CoreML weights not found on disk; falling back to Apple Speech.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                        Spacer()
+                        Picker("", selection: $settings.voiceEngine) {
+                            Text("Parakeet Ultra (Local · 0.2s)").tag("parakeet_ultra")
+                            Text("Apple Speech (Streaming)").tag("apple_speech")
+                        }
+                        .labelsHidden()
+                        .frame(width: 215)
+                    }
+
+                    cardDivider
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Hotkey Dictation Mode")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                            Text("Hold shortcut to talk & release to paste, or quick-tap to record hands-free.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                        Spacer()
+                        Picker("", selection: $settings.voiceOutputMode) {
+                            Text("Smart Paste at Cursor (Any App)").tag("smart_paste")
+                            Text("Open New Antigravity Chat").tag("new_chat")
+                        }
+                        .labelsHidden()
+                        .frame(width: 215)
+                    }
+
+                    if settings.voiceOutputMode == "smart_paste" {
+                        cardDivider
+                        HStack(spacing: 8) {
+                            Image(systemName: axTrustedState ? "checkmark.shield.fill" : "hand.raised.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(axTrustedState ? Color.green : Color.orange)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(axTrustedState
+                                     ? "Universal Smart Paste & Edit Watcher Active Across All Mac Apps"
+                                     : "Antigravity Paste Ready · Enable Accessibility Once for Telegram / Chrome / Notes")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.88))
+                                Text("Restores your clipboard automatically and watches manual edits for 18s to self-learn.")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.white.opacity(0.46))
+                            }
+                            Spacer()
+                            if !axTrustedState {
+                                Button("Enable Accessibility…") {
+                                    MacSmartPasteService.promptAccessibilityPermission()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                        axTrustedState = MacSmartPasteService.isAccessibilityTrusted
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            Button("Refresh") {
+                                axTrustedState = MacSmartPasteService.isAccessibilityTrusted
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                settingsCard {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("Self-Learning Dictionary (Lifelog + Spokenly 2-Way Sync)")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.94))
+                                Text("\(vocab.rules.count) rules (\(vocab.totalVariantCount) spoken variants, \(vocab.autoLearnedCount) auto-learned) · \(vocab.spokenlySyncStatus)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.white.opacity(0.50))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                let dir = DictationHistoryArchiver.shared.historyRootURL
+                                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(dir)
+                            } label: {
+                                Label("Audio Logs", systemImage: "waveform.badge.magnifyingglass")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Open permanent dictation WAV audio & transcript logs in Lifelog")
+
+                            Button {
+                                Task { await vocab.syncWithSpokenly() }
+                            } label: {
+                                Label("Sync Spokenly + iCloud", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        toggleRow("Auto-learn corrections when you edit misrecognized words", isOn: $settings.voiceAutoLearnCorrections)
+
+                        if !vocab.lastLearnedBanner.isEmpty {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Color.green)
+                                Text(vocab.lastLearnedBanner)
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(Color(red: 0.45, green: 0.90, blue: 0.65))
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        cardDivider
+
+                        HStack(spacing: 6) {
+                            TextField("Misheard (comma-separated)", text: $newRuleOriginal)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.45))
+                            TextField("Correct word", text: $newRuleReplacement)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11))
+                                .frame(width: 145)
+                            Button("Add") {
+                                let o = newRuleOriginal.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let r = newRuleReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !o.isEmpty, !r.isEmpty else { return }
+                                _ = vocab.upsertRule(original: o, replacement: r, source: "manual", pushToSpokenly: true)
+                                newRuleOriginal = ""
+                                newRuleReplacement = ""
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(newRuleOriginal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || newRuleReplacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+
+                        let displayedRules = showAllVocabRules ? vocab.rules : Array(vocab.rules.prefix(6))
+                        VStack(spacing: 4) {
+                            ForEach(displayedRules) { rule in
+                                HStack(spacing: 6) {
+                                    Text(rule.original)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.white.opacity(0.68))
+                                        .lineLimit(1)
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.35))
+                                    Text(rule.replacement)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Color(red: 0.55, green: 0.85, blue: 1.0))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(rule.source == "auto_learned" ? "auto" : (rule.source == "spokenly_sync" ? "sync" : (rule.source == "manual" ? "manual" : "seed")))
+                                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(rule.source == "auto_learned" ? Color.green : .white.opacity(0.45))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.white.opacity(0.06))
+                                        .clipShape(Capsule())
+                                    Button {
+                                        vocab.removeRule(id: rule.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.35))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.vertical, 1.5)
+                            }
+                        }
+
+                        if vocab.rules.count > 6 {
+                            Button(showAllVocabRules ? "Show fewer rules" : "Show all \(vocab.rules.count) rules…") {
+                                showAllVocabRules.toggle()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color(red: 0.48, green: 0.78, blue: 1.0))
                         }
                     }
                 }
@@ -1165,6 +1370,8 @@ private struct HUDSettingsWindowView: View {
                         }
                         Spacer()
                         Picker("", selection: $settings.voiceHotkeyPreset) {
+                            Text("Control + Option (⌃⌥)").tag("ctrl_opt")
+                            Text("Control + Command (⌃⌘)").tag("ctrl_cmd")
                             Text("Option + Space (⌥ Space)").tag("opt_space")
                             Text("Option + V (⌥ V)").tag("opt_v")
                             Text("Control + Space (⌃ Space)").tag("ctrl_space")
@@ -1243,6 +1450,30 @@ private struct HUDSettingsWindowView: View {
                 settingsCard {
                     toggleRow("Prefer Built-in Mac Microphone (keeps AirPods stereo audio)", isOn: $settings.voicePreferBuiltInMic)
                     cardDivider
+                    toggleRow("Mute system audio while recording (silences music while speaking)", isOn: $settings.voiceMuteSystemAudioWhileRecording)
+                    cardDivider
+                    toggleRow("Always lowercase dictated text (0 ms overhead, preserves URLs)", isOn: $settings.voiceAlwaysLowercase)
+                    cardDivider
+                    toggleRow("Strip filler words & blacklist (uh, um, oh oh, erm, hmm)", isOn: $settings.voiceStripFillerWords)
+                    if settings.voiceStripFillerWords {
+                        HStack(spacing: 8) {
+                            Text("Blacklist")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .frame(width: 60, alignment: .leading)
+                            TextField("uh, um, oh oh, erm, hmm", text: $settings.voiceBlacklistedWords)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11, design: .monospaced))
+                        }
+                        .padding(.top, 2)
+                    }
+                    cardDivider
+                    toggleRow("Auto-clean long dictated messages via local LLM (fixes stutters & punctuation)", isOn: $settings.voicePostProcessLongMessages)
+                    cardDivider
+                    toggleRow("Edit highlighted text by voice (rewrite, shorten, translate in place)", isOn: $settings.voiceEditSelectedTextEnabled)
+                    cardDivider
+                    toggleRow("Auto-finish on silence pause in tap mode (leave off to finish via shortcut/Enter)", isOn: $settings.voiceTapAutoFinishOnSilence)
+                    cardDivider
                     toggleRow("Bring Antigravity window to front on new voice chat", isOn: $settings.voiceBringAntigravityToFront)
                     cardDivider
                     toggleRow("Play Siri-style wake & confirmation chimes", isOn: $settings.voicePlayChime)
@@ -1282,6 +1513,8 @@ private struct HUDSettingsWindowView: View {
         }
         .onAppear {
             voice.refreshPermissionFlags()
+            axTrustedState = MacSmartPasteService.isAccessibilityTrusted
+            vocab.reloadIfNeeded()
         }
     }
 

@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 import Combine
+import QuartzCore
 
-private final class SiriFloatingPanel: NSPanel {
+private final class MinimalVoiceFloatingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -11,15 +12,15 @@ private final class SiriFloatingPanel: NSPanel {
 final class VoiceSiriPanelController {
     static let shared = VoiceSiriPanelController()
 
-    private let panel: SiriFloatingPanel
+    private let panel: MinimalVoiceFloatingPanel
     private var hostingView: FirstMouseHostingView<VoiceSiriOverlayView>!
     private var cancellables = Set<AnyCancellable>()
     private var globalKeyMonitor: Any?
     private var localKeyMonitor: Any?
 
     private init() {
-        self.panel = SiriFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 430, height: 84),
+        self.panel = MinimalVoiceFloatingPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 156, height: 40),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -44,9 +45,10 @@ final class VoiceSiriPanelController {
         panel.contentView = hv
 
         VoiceWakeManager.shared.$phase
-            .receive(on: RunLoop.main)
             .sink { [weak self] phase in
-                self?.handlePhaseChange(phase)
+                Task { @MainActor in
+                    self?.handlePhaseChange(phase)
+                }
             }
             .store(in: &cancellables)
 
@@ -63,12 +65,24 @@ final class VoiceSiriPanelController {
         }
     }
 
+    /// Synchronously presents the minimal bottom capsule on Frame 0 before CoreAudio spins up.
+    func presentImmediately() {
+        installKeyMonitorsIfNeeded()
+        recalculateFrame()
+        panel.alphaValue = 1.0
+        panel.orderFrontRegardless()
+        panel.displayIfNeeded()
+        CATransaction.flush()
+    }
+
     private func handlePhaseChange(_ phase: VoiceAssistantPhase) {
         if phase.isOverlayVisible {
             installKeyMonitorsIfNeeded()
             recalculateFrame()
             panel.alphaValue = 1.0
-            panel.orderFrontRegardless()
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
         } else {
             removeKeyMonitors()
             if panel.isVisible {
@@ -90,10 +104,20 @@ final class VoiceSiriPanelController {
         let fitting = hostingView.fittingSize
         let visible = screen.visibleFrame
 
-        let width = max(360, min(520, ceil(fitting.width)))
-        let height = max(64, min(220, ceil(fitting.height)))
+        let isFallbackCard: Bool
+        if case .copiedFallback = VoiceWakeManager.shared.phase {
+            isFallbackCard = true
+        } else {
+            isFallbackCard = false
+        }
+
+        let maxW: CGFloat = isFallbackCard ? 430 : 360
+        let maxH: CGFloat = isFallbackCard ? 180 : 72
+        let width = max(92, min(maxW, ceil(fitting.width)))
+        let height = max(36, min(maxH, ceil(fitting.height)))
         let originX = round(visible.midX - width / 2.0)
-        let originY = round(visible.maxY - height - 14.0)
+        // Float cleanly 30pt above the visible bottom edge / Dock so it never touches Dock icons
+        let originY = round(visible.minY + 30.0)
 
         let target = NSRect(x: originX, y: originY, width: width, height: height)
         if panel.frame != target {
@@ -135,15 +159,18 @@ final class VoiceSiriPanelController {
         let voice = VoiceWakeManager.shared
         guard voice.phase.isOverlayVisible else { return false }
 
-        // Escape (53) -> Cancel Siri session
+        // Escape (53) -> Cancel or dismiss fallback card immediately
         if event.keyCode == 53 {
-            voice.cancelSession(playSound: true)
+            if case .copiedFallback = voice.phase {
+                voice.dismissFallbackOverlay()
+            } else {
+                voice.cancelSession(playSound: true, showCancelledBadge: false)
+            }
             return true
         }
-        // Return (36) or Keypad Enter (76) -> Send immediately if transcript is non-empty
+        // Return (36) or Keypad Enter (76) -> Finish & paste immediately
         if (event.keyCode == 36 || event.keyCode == 76),
-           voice.phase == .listening,
-           !voice.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+           voice.canFinishRecordingNow {
             voice.sendNow()
             return true
         }
@@ -151,347 +178,242 @@ final class VoiceSiriPanelController {
     }
 }
 
-// MARK: - Siri-Style Floating Voice Overlay View
+// MARK: - Ultra-Minimalist Bottom Dictation Capsule (`#0D0E11` + `1px` Hairline, Zero Clutter)
 
 struct VoiceSiriOverlayView: View {
     @ObservedObject var voice: VoiceWakeManager
-    @ObservedObject var settings = HUDSettings.shared
     var onLayoutChanged: () -> Void
 
-    @State private var glowRotation: Double = 0
+    @State private var didTapCopyButton: Bool = false
+
+    private static let barWeights: [CGFloat] = [0.42, 0.72, 0.95, 1.0, 0.88, 0.64, 0.38]
+
+    // SystemBlocks / HQ minimal palette tokens
+    private let surfaceColor = Color(red: 0.051, green: 0.055, blue: 0.067).opacity(0.95) // #0D0E11
+    private let hairlineColor = Color.white.opacity(0.11)
+    private let inkPrimary = Color(red: 0.953, green: 0.957, blue: 0.965)   // #F3F4F6
+    private let inkMuted = Color(red: 0.631, green: 0.655, blue: 0.702)     // #A1A7B3
+    private let accentBlue = Color(red: 0.231, green: 0.510, blue: 0.965)   // #3B82F6
+    private let emeraldGreen = Color(red: 0.063, green: 0.725, blue: 0.506) // #10B981
+    private let amberOrange = Color(red: 0.961, green: 0.620, blue: 0.043)  // #F59E0B
 
     var body: some View {
-        if voice.phase.isOverlayVisible {
-            activeOverlayCard
+        if case .copiedFallback(let text, let reason) = voice.phase {
+            copiedFallbackCard(text: text, reason: reason)
+        } else if voice.phase.isOverlayVisible {
+            minimalCapsule
         } else {
             EmptyView()
         }
     }
 
-    private var activeOverlayCard: some View {
-        HStack(alignment: .center, spacing: 12) {
-            siriOrbView
+    private func copiedFallbackCard(text: String, reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: didTapCopyButton ? "checkmark.circle.fill" : "doc.on.clipboard")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(didTapCopyButton ? emeraldGreen : amberOrange)
 
-            VStack(alignment: .leading, spacing: 4) {
-                headerRow
-                transcriptBody
+                Text(didTapCopyButton ? "Copied to clipboard" : reason)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(inkMuted)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    didTapCopyButton = true
+                    voice.copyFallbackText(text)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: didTapCopyButton ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(didTapCopyButton ? "Copied" : "Copy")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(didTapCopyButton ? emeraldGreen : inkPrimary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(didTapCopyButton ? emeraldGreen.opacity(0.16) : Color.white.opacity(0.10))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(didTapCopyButton ? emeraldGreen.opacity(0.35) : Color.white.opacity(0.14), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Copy transcript to clipboard")
+
+                Button {
+                    voice.dismissFallbackOverlay()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close (Esc)")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
-            trailingControls
+            ScrollView(.vertical, showsIndicators: true) {
+                Text(text)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(inkPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 84)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .frame(width: 440)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .frame(width: 400)
         .background(
-            ZStack {
-                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.07, green: 0.08, blue: 0.14).opacity(0.84),
-                        Color(red: 0.04, green: 0.05, blue: 0.10).opacity(0.90)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(surfaceColor)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    AngularGradient(
-                        gradient: Gradient(colors: borderColors),
-                        center: .center,
-                        angle: .degrees(glowRotation)
-                    ),
-                    lineWidth: 1.4
-                )
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(hairlineColor, lineWidth: 1)
         )
-        .shadow(color: primaryAccentColor.opacity(0.28 + Double(voice.audioLevel) * 0.28), radius: 18, x: 0, y: 6)
-        .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 5)
-        .padding(10)
+        .shadow(color: Color.black.opacity(0.42), radius: 12, x: 0, y: 4)
+        .padding(6)
         .environment(\.colorScheme, .dark)
-        .onAppear {
-            glowRotation = 0
-            withAnimation(.linear(duration: 4.2).repeatForever(autoreverses: false)) {
-                glowRotation = 360
-            }
+        .onHover { hovering in
+            voice.setFallbackOverlayHovered(hovering)
         }
-        .onChange(of: voice.liveTranscript) { _, _ in
+        .onAppear {
+            didTapCopyButton = false
             DispatchQueue.main.async { onLayoutChanged() }
         }
+        .onChange(of: voice.phase) { _, _ in
+            didTapCopyButton = false
+            DispatchQueue.main.async { onLayoutChanged() }
+        }
+    }
+
+    private var minimalCapsule: some View {
+        HStack(spacing: 9) {
+            statusIndicator
+
+            switch voice.phase {
+            case .listening:
+                Button {
+                    if voice.canFinishRecordingNow {
+                        voice.sendNow()
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        minimalWaveformBars(active: true)
+                        Text(String(format: "%d:%02d", voice.recordingElapsedSeconds / 60, voice.recordingElapsedSeconds % 60))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(inkMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Click or press Enter to paste")
+
+                Button {
+                    voice.cancelSession(playSound: true, showCancelledBadge: false)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.38))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Cancel (Esc)")
+
+            case .sending:
+                minimalWaveformBars(active: false)
+
+            case .sent:
+                EmptyView()
+
+            case .copiedFallback:
+                EmptyView()
+
+            case .cancelled:
+                EmptyView()
+
+            case .error(let err):
+                Text(err)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(inkPrimary)
+                    .lineLimit(1)
+
+            case .idle:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(minHeight: 30)
+        .background(
+            Capsule(style: .continuous)
+                .fill(surfaceColor)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(hairlineColor, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.36), radius: 8, x: 0, y: 3)
+        .padding(5)
+        .environment(\.colorScheme, .dark)
         .onChange(of: voice.phase) { _, _ in
             DispatchQueue.main.async { onLayoutChanged() }
         }
     }
 
-    // MARK: - Subviews
-
-    private var siriOrbView: some View {
-        let boost = CGFloat(voice.audioLevel)
-        return ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            primaryAccentColor.opacity(0.55 + Double(boost) * 0.35),
-                            Color(red: 0.62, green: 0.30, blue: 1.0).opacity(0.32),
-                            Color.clear
-                        ],
-                        center: .center,
-                        startRadius: 2,
-                        endRadius: 22 + boost * 8
-                    )
-                )
-                .frame(width: 42, height: 42)
-                .scaleEffect(1.0 + boost * 0.24)
-                .animation(.easeOut(duration: 0.09), value: boost)
-
-            Circle()
-                .fill(
-                    AngularGradient(
-                        gradient: Gradient(colors: [
-                            Color(red: 0.24, green: 0.78, blue: 1.0),
-                            Color(red: 0.56, green: 0.38, blue: 1.0),
-                            Color(red: 0.96, green: 0.36, blue: 0.78),
-                            Color(red: 0.22, green: 0.88, blue: 0.74),
-                            Color(red: 0.24, green: 0.78, blue: 1.0)
-                        ]),
-                        center: .center,
-                        angle: .degrees(glowRotation)
-                    )
-                )
-                .frame(width: 30, height: 30)
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.42), lineWidth: 0.8)
-                )
-
-            orbCenterSymbol(boost: boost)
-        }
-        .frame(width: 40, height: 40)
-    }
-
     @ViewBuilder
-    private func orbCenterSymbol(boost: CGFloat) -> some View {
-        switch voice.phase {
-        case .sending:
-            OrbitalSpinner(color: .white, size: 14)
-        case .sent:
-            Image(systemName: "checkmark")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-        case .cancelled:
-            Image(systemName: "stop.fill")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-        case .error:
-            Image(systemName: "exclamationmark")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-        case .idle, .listening:
-            HStack(spacing: 2) {
-                ForEach(0..<4, id: \.self) { i in
-                    let factor: CGFloat = (i == 1 || i == 2) ? 1.0 : 0.62
-                    let barHeight = max(4.0, min(15.0, 4.5 + boost * 13.0 * factor))
-                    Capsule()
-                        .fill(Color.white.opacity(0.95))
-                        .frame(width: 2.2, height: barHeight)
-                        .animation(.easeOut(duration: 0.08), value: boost)
-                }
-            }
-        }
-    }
-
-    private var headerRow: some View {
-        HStack(spacing: 6) {
-            Text(statusTitle)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundStyle(statusTitleColor)
-
-            HStack(spacing: 3.5) {
-                Image(systemName: voice.targetProjectId.isEmpty ? "globe" : "folder.fill")
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(voice.targetProjectName.isEmpty ? "Global" : voice.targetProjectName)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(Color(red: 0.62, green: 0.82, blue: 1.0))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(Color(red: 0.35, green: 0.68, blue: 1.0).opacity(0.18))
-            .clipShape(Capsule())
-
-            Spacer(minLength: 2)
-        }
-    }
-
-    @ViewBuilder
-    private var transcriptBody: some View {
+    private var statusIndicator: some View {
         switch voice.phase {
         case .listening:
-            if voice.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Speak your prompt to open a new Antigravity chat…")
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.50))
-                    .lineLimit(2)
-            } else {
-                Text(voice.liveTranscript)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.96))
-                    .lineLimit(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Circle()
+                .fill(accentBlue)
+                .frame(width: 6, height: 6)
         case .sending:
-            Text(voice.liveTranscript)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.82))
-                .lineLimit(3)
-        case .sent(let msg):
-            Text(msg)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.58))
-                .lineLimit(2)
+            OrbitalSpinner(color: inkPrimary.opacity(0.85), size: 11)
+        case .sent:
+            Image(systemName: "checkmark")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(emeraldGreen)
+        case .copiedFallback:
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(amberOrange)
         case .cancelled:
-            Text("Stopped — message was not sent")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.75))
-                .lineLimit(2)
-        case .error(let err):
-            Text(err)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.orange)
-                .lineLimit(2)
+            Circle()
+                .fill(inkMuted)
+                .frame(width: 6, height: 6)
+        case .error:
+            Circle()
+                .fill(amberOrange)
+                .frame(width: 6, height: 6)
         case .idle:
             EmptyView()
         }
     }
 
-    @ViewBuilder
-    private var trailingControls: some View {
-        if voice.phase == .listening {
-            HStack(spacing: 6) {
-                let hasText = !voice.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-                Button {
-                    voice.sendNow()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white.opacity(0.14), lineWidth: 2.2)
-                            .frame(width: 26, height: 26)
-
-                        if voice.silenceProgress > 0.02 && hasText {
-                            Circle()
-                                .trim(from: 0, to: CGFloat(voice.silenceProgress))
-                                .stroke(
-                                    Color(red: 0.34, green: 0.82, blue: 1.0),
-                                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                                )
-                                .rotationEffect(.degrees(-90))
-                                .frame(width: 26, height: 26)
-                        }
-
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(hasText ? .white : .white.opacity(0.32))
-                    }
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Circle().fill(
-                            hasText
-                                ? Color(red: 0.28, green: 0.62, blue: 1.0).opacity(0.45)
-                                : Color.white.opacity(0.05)
-                        )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!hasText)
-                .help("Send now (Enter)")
-
-                Button {
-                    voice.cancelSession(playSound: true)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.white.opacity(0.09)))
-                }
-                .buttonStyle(.plain)
-                .help("Cancel (Esc)")
+    private func minimalWaveformBars(active: Bool) -> some View {
+        let level = active ? min(1.0, max(0.0, CGFloat(voice.audioLevel))) : 0.12
+        return HStack(spacing: 2.2) {
+            ForEach(0..<Self.barWeights.count, id: \.self) { idx in
+                let w = Self.barWeights[idx]
+                let h = max(3.5, min(14.5, 3.5 + level * 12.5 * w))
+                Capsule(style: .continuous)
+                    .fill(active ? inkPrimary.opacity(0.88) : inkMuted.opacity(0.40))
+                    .frame(width: 2, height: h)
+                    .animation(.easeOut(duration: 0.07), value: level)
             }
         }
-    }
-
-    private var statusTitle: String {
-        let wakeName = settings.voiceWakeWord.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = wakeName.isEmpty ? "Orbit" : wakeName
-        switch voice.phase {
-        case .idle:
-            return label
-        case .listening:
-            return "\(label) · Listening…"
-        case .sending:
-            return "Opening New Chat…"
-        case .sent:
-            return "Sent ✓"
-        case .cancelled:
-            return "Stopped"
-        case .error:
-            return "Voice Error"
-        }
-    }
-
-    private var statusTitleColor: Color {
-        switch voice.phase {
-        case .sent:
-            return Color(red: 0.30, green: 0.90, blue: 0.58)
-        case .cancelled:
-            return Color.orange.opacity(0.95)
-        case .error:
-            return Color.orange
-        default:
-            return Color.white.opacity(0.90)
-        }
-    }
-
-    private var primaryAccentColor: Color {
-        switch voice.phase {
-        case .sent:
-            return Color(red: 0.25, green: 0.85, blue: 0.56)
-        case .cancelled:
-            return Color.orange
-        case .error:
-            return Color.orange
-        default:
-            return Color(red: 0.38, green: 0.68, blue: 1.0)
-        }
-    }
-
-    private var borderColors: [Color] {
-        switch voice.phase {
-        case .sent:
-            return [
-                Color(red: 0.25, green: 0.88, blue: 0.56).opacity(0.75),
-                Color(red: 0.22, green: 0.72, blue: 0.96).opacity(0.55),
-                Color(red: 0.25, green: 0.88, blue: 0.56).opacity(0.75)
-            ]
-        case .cancelled, .error:
-            return [
-                Color.orange.opacity(0.75),
-                Color.red.opacity(0.55),
-                Color.orange.opacity(0.75)
-            ]
-        default:
-            return [
-                Color(red: 0.28, green: 0.78, blue: 1.0).opacity(0.78),
-                Color(red: 0.62, green: 0.38, blue: 1.0).opacity(0.72),
-                Color(red: 0.96, green: 0.38, blue: 0.78).opacity(0.68),
-                Color(red: 0.22, green: 0.88, blue: 0.76).opacity(0.72),
-                Color(red: 0.28, green: 0.78, blue: 1.0).opacity(0.78)
-            ]
-        }
+        .frame(height: 15)
     }
 }
