@@ -1211,19 +1211,29 @@ if (qs.get('token')) {
   history.replaceState({}, '', location.pathname);
 }
 function getToken() {
-  let t = localStorage.getItem('agy_bridge_token') || '';
-  if (!t) {
-    t = prompt('Enter Antigravity Bridge Bearer Token:') || '';
-    if (t) localStorage.setItem('agy_bridge_token', t.trim());
-  }
-  return t.trim();
+  return (localStorage.getItem('agy_bridge_token') || '').trim();
+}
+function saveTokenInput() {
+  const el = document.getElementById('tokenPairInput');
+  const val = ((el && el.value) || '').trim();
+  if (!val) return;
+  localStorage.setItem('agy_bridge_token', val);
+  refreshStatus();
+  connectSSE();
 }
 async function api(path, opts = {}) {
-  const headers = Object.assign({'Authorization': 'Bearer ' + getToken()}, opts.headers || {});
+  const tok = getToken();
+  if (!tok) {
+    setConn(false, 'Pair Token');
+    render();
+    throw new Error('MissingToken');
+  }
+  const headers = Object.assign({'Authorization': 'Bearer ' + tok}, opts.headers || {});
   const res = await fetch(path, Object.assign({}, opts, {headers}));
   if (res.status === 401) {
     localStorage.removeItem('agy_bridge_token');
     setConn(false, 'Auth Required');
+    render();
     throw new Error('Unauthorized');
   }
   return res;
@@ -1328,8 +1338,21 @@ function renderLabels() {
 function render() {
   renderSidebarMeta();
   renderLabels();
-  const q = ((document.getElementById('searchBox') || {}).value || '').trim().toLowerCase();
   const root = document.getElementById('content');
+  if (!getToken()) {
+    document.getElementById('labelBar').style.display = 'none';
+    root.innerHTML = `<div class="card" style="cursor:default;max-width:520px;padding:18px">
+      <div class="meta"><span class="pulse p-waitingForUser"></span><span>PAIRING REQUIRED</span></div>
+      <div class="title" style="margin-bottom:6px">Connect Cloud Agent Bridge</div>
+      <div class="act" style="white-space:normal;margin-bottom:12px">Paste your Bridge bearer token or open this board via your paired QR / ?token= link to stream live 24/7 cloud conversations.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input type="password" id="tokenPairInput" placeholder="Enter Bridge Bearer Token..." style="flex:1;min-width:220px" onkeydown="if(event.key==='Enter')saveTokenInput()">
+        <button type="button" class="btn" style="height:36px" onclick="saveTokenInput()">Connect</button>
+      </div>
+    </div>`;
+    return;
+  }
+  const q = ((document.getElementById('searchBox') || {}).value || '').trim().toLowerCase();
   if (currentTab === 'projects') {
     let html = '';
     const projs = (state.projects || []).filter(p => !selectedProjFilter || p.name === selectedProjFilter);
@@ -1396,9 +1419,14 @@ async function refreshStatus() {
     applyStatus(await res.json());
   } catch (e) { setConn(false); }
 }
+let activeSSE = null;
 function connectSSE() {
-  const tok = encodeURIComponent(getToken());
+  const rawTok = getToken();
+  if (!rawTok) return;
+  if (activeSSE) { try { activeSSE.close(); } catch (_) {} }
+  const tok = encodeURIComponent(rawTok);
   const es = new EventSource(`/api/stream?token=${tok}`);
+  activeSSE = es;
   es.addEventListener('status', ev => {
     try { applyStatus(JSON.parse(ev.data)); } catch (_) {}
   });
