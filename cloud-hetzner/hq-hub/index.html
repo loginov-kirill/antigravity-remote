@@ -1,0 +1,2344 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-surface="app">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="HQ">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7f5">
+<script>
+  try {
+    var savedTheme = localStorage.getItem('studio_theme_v6') || localStorage.getItem('hq_theme') || localStorage.getItem('sysarch_theme');
+    var activeTheme = savedTheme === 'dark' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = activeTheme;
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', activeTheme === 'dark' ? '#0d0e11' : '#f7f7f5');
+  } catch (e) {}
+</script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%23111315'/%3E%3Cpath fill='%23FAF9F6' d='M55.5 21 H72.5 L86.72 56.76 L64 42.4 L41.5 104 H22.5 L55.5 21 Z M80.59 88.1 L95.96 80 L105.5 104 H86.5 L80.59 88.1 Z'/%3E%3Cpath fill='%2310B981' d='M60.8 53.2 C61.9 50.3 65.5 49.2 68.1 50.9 L94.8 68.1 C97.4 69.8 97.3 73.6 94.6 75.1 L55.6 96.2 C52.4 97.9 48.8 94.8 50.1 91.4 L60.8 53.2 Z'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<title>HQ &middot; Studio Command Center</title>
+<style>
+  :root,
+  [data-theme="light"] {
+    color-scheme: light;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --sb-bg: #f7f7f5;
+    --sb-panel: #ffffff;
+    --sb-topbar: rgba(255, 255, 255, 0.92);
+    --sb-surface: #ffffff;
+    --sb-surface-elevated: #f5f6f8;
+    --sb-surface-subtle: #f1f2f5;
+    --sb-border: rgba(17, 19, 24, 0.09);
+    --sb-border-strong: rgba(17, 19, 24, 0.18);
+    --sb-ink: #111318;
+    --sb-ink-secondary: #4b5262;
+    --sb-ink-muted: #717888;
+    --sb-primary-bg: #14161b;
+    --sb-primary-fg: #ffffff;
+    --sb-primary-hover: #272a34;
+    --sb-emerald: #059669;
+    --sb-emerald-ink: #047857;
+    --sb-amber: #d97706;
+    --sb-crimson: #dc2626;
+    --sb-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --sb-dialog-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
+    --sb-scrollbar: #d4d7de;
+    --sb-scrollbar-hover: #b4b9c4;
+
+    --bg: #f7f7f5;
+    --card: #ffffff;
+    --surface: #ffffff;
+    --surface-elevated: #f5f6f8;
+    --surface-subtle: #f1f2f5;
+    --sidebar-bg: #ffffff;
+    --topbar-bg: rgba(255, 255, 255, 0.92);
+    --ink: #111318;
+    --ink-secondary: #4b5262;
+    --muted: #717888;
+    --line: rgba(17, 19, 24, 0.09);
+    --line-strong: rgba(17, 19, 24, 0.18);
+    --primary: #14161b;
+    --primary-fg: #ffffff;
+    --primary-hover: #272a34;
+    --radius-sm: 7px;
+    --radius: 10px;
+    --radius-lg: 12px;
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-lg: 0 24px 64px rgba(15, 23, 42, 0.16);
+  }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --sb-bg: #0d0e11;
+    --sb-panel: #14161b;
+    --sb-topbar: rgba(20, 22, 27, 0.92);
+    --sb-surface: #181b21;
+    --sb-surface-elevated: #1f232b;
+    --sb-surface-subtle: #111317;
+    --sb-border: rgba(255, 255, 255, 0.08);
+    --sb-border-strong: rgba(255, 255, 255, 0.16);
+    --sb-ink: #f3f4f6;
+    --sb-ink-secondary: #a1a7b3;
+    --sb-ink-muted: #6e7582;
+    --sb-primary-bg: #f3f4f6;
+    --sb-primary-fg: #0d0e11;
+    --sb-primary-hover: #ffffff;
+    --sb-emerald: #10b981;
+    --sb-emerald-ink: #34d399;
+    --sb-amber: #f59e0b;
+    --sb-crimson: #ef4444;
+    --sb-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --sb-dialog-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+    --sb-scrollbar: #272a33;
+    --sb-scrollbar-hover: #3a3e4a;
+
+    --bg: #0d0e11;
+    --card: #181b21;
+    --surface: #181b21;
+    --surface-elevated: #1f232b;
+    --surface-subtle: #111317;
+    --sidebar-bg: #14161b;
+    --topbar-bg: rgba(20, 22, 27, 0.92);
+    --ink: #f3f4f6;
+    --ink-secondary: #a1a7b3;
+    --muted: #6e7582;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --primary: #f3f4f6;
+    --primary-fg: #0d0e11;
+    --primary-hover: #ffffff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.6);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    min-height: 100%;
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.48;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  .cos-workspace-root {
+    background: var(--bg);
+    color: var(--ink);
+    min-height: 100dvh;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--sb-scrollbar); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--sb-scrollbar-hover); }
+
+  /* 6px Architectural Status Dots */
+  .status-dot,
+  .dot-ok,
+  .dot-warn,
+  .dot-err {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .status-dot.ok, .dot-ok { background: var(--sb-emerald); }
+  .status-dot.warn, .dot-warn { background: var(--sb-amber); }
+  .status-dot.err, .dot-err { background: var(--sb-crimson); }
+
+  /* =========================================================================
+     STUDIO 2-COLUMN APP SHELL: 224px SIDEBAR + 52px STICKY TOPBAR
+     ========================================================================= */
+  .app-shell {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    min-height: 100dvh;
+  }
+  .app-shell.sidebar-collapsed {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
+  .sidebar {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100dvh;
+    max-height: 100dvh;
+    background: var(--sidebar-bg);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    z-index: 50;
+  }
+  .sidebar-brand-row {
+    height: 52px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .topbar-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--ink);
+    text-decoration: none;
+    font-family: inherit;
+  }
+  .brand-monogram-svg {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    border-radius: 5px;
+    display: block;
+  }
+  .brand-title {
+    font-weight: 600;
+    font-size: 14px;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+  .sidebar-collapse-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    border-radius: 6px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .sidebar-collapse-btn:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+
+  .sidebar-cmdk-wrap {
+    padding: 10px 10px 2px;
+    flex-shrink: 0;
+  }
+  .sidebar-cmdk-btn {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font-size: 12.5px;
+    font-family: inherit;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    transition: border-color 0.12s ease, color 0.12s ease;
+  }
+  .sidebar-cmdk-btn:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+  .kbd-hint,
+  kbd.chip {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    line-height: 1.35;
+  }
+
+  .sidebar-nav {
+    padding: 8px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+  }
+  .nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5px;
+  }
+  .nav-group-primary {
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--line);
+  }
+  .nav-group-label {
+    font-size: 10.5px;
+    font-weight: 560;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding: 1px 8px 4px;
+    user-select: none;
+  }
+  .nav-tab {
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 480;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    text-decoration: none;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .nav-tab:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+  .nav-tab.active {
+    background: var(--card);
+    border-color: var(--line);
+    color: var(--ink);
+    font-weight: 580;
+    box-shadow: var(--shadow);
+  }
+  [data-theme="dark"] .nav-tab.active {
+    background: var(--surface-elevated);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .nav-tab-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .nav-icon-svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: var(--muted);
+    transition: color 0.12s ease;
+  }
+  .nav-tab:hover .nav-icon-svg,
+  .nav-tab.active .nav-icon-svg {
+    color: var(--ink);
+  }
+  .nav-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tab-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 520;
+    color: var(--muted);
+    padding: 0 5.5px;
+    min-width: 19px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    flex-shrink: 0;
+  }
+  .nav-tab.active .tab-count {
+    color: var(--ink);
+  }
+
+  /* Collapsed Sidebar */
+  .app-shell.sidebar-collapsed .brand-title,
+  .app-shell.sidebar-collapsed .sidebar-cmdk-text,
+  .app-shell.sidebar-collapsed .sidebar-cmdk-btn .kbd-hint,
+  .app-shell.sidebar-collapsed .nav-group-label,
+  .app-shell.sidebar-collapsed .nav-label,
+  .app-shell.sidebar-collapsed .tab-count,
+  .app-shell.sidebar-collapsed .sidebar-status-label,
+  .app-shell.sidebar-collapsed .sidebar-account-details {
+    display: none;
+  }
+  .app-shell.sidebar-collapsed .sidebar-brand-row {
+    padding: 0 6px;
+    justify-content: center;
+  }
+  .app-shell.sidebar-collapsed .topbar-brand { display: none; }
+  .app-shell.sidebar-collapsed .sidebar-cmdk-wrap { padding: 8px 6px 2px; }
+  .app-shell.sidebar-collapsed .sidebar-cmdk-btn { justify-content: center; padding: 0; }
+  .app-shell.sidebar-collapsed .nav-tab { justify-content: center; padding: 6px 4px; }
+  .app-shell.sidebar-collapsed .nav-icon-svg { width: 16.5px; height: 16.5px; }
+  .app-shell.sidebar-collapsed .nav-group + .nav-group { padding-top: 8px; border-top: 1px solid var(--line); }
+  .app-shell.sidebar-collapsed .nav-group-primary { padding-bottom: 0; border-bottom: none; }
+
+  /* Sidebar Bottom Status Dock */
+  .sidebar-bottom-dock {
+    flex-shrink: 0;
+    border-top: 1px solid var(--line);
+    background: var(--sidebar-bg);
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar-status-dock {
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sidebar-status-row {
+    width: 100%;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .sidebar-status-row:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+  .sidebar-status-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-shell.sidebar-collapsed .sidebar-status-dock { padding: 6px 4px; }
+  .app-shell.sidebar-collapsed .sidebar-status-row { justify-content: center; padding: 0; }
+
+  .sidebar-account-wrap {
+    padding: 8px 10px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .app-shell.sidebar-collapsed .sidebar-account-wrap {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  .account-avatar {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: var(--primary-fg);
+    font-size: 10.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .sidebar-account-details {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar-account-name {
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sidebar-account-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Main Column & Slim 52px Sticky Topbar */
+  .app-main-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+  }
+  .navbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 18px 0;
+    background: var(--topbar-bg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .mobile-menu-btn {
+    display: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .breadcrumb-group {
+    font-size: 11px;
+    font-weight: 560;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .breadcrumb-sep {
+    color: var(--muted);
+    opacity: 0.5;
+  }
+  .breadcrumb-current {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-right {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  .nav-ctl {
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--ink-secondary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .nav-ctl:hover {
+    background: var(--surface-subtle);
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+  .nav-ctl.primary {
+    background: var(--primary);
+    color: var(--primary-fg);
+    border-color: var(--primary);
+    font-weight: 560;
+  }
+  .nav-ctl.primary:hover {
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
+    color: var(--primary-fg);
+  }
+  .nav-counter {
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+
+  /* Main Workspace Stage */
+  .container {
+    width: 100%;
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 20px 22px calc(52px + env(safe-area-inset-bottom, 0px));
+  }
+  .page-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 18px;
+    flex-wrap: wrap;
+  }
+  .page-head h1 {
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .page-subcopy {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    margin: 24px 0 11px;
+    gap: 10px;
+  }
+  .section-bar.first { margin-top: 0; }
+  .section-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .section-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+  }
+  .section-hint {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .filter-pills {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .filter-pill {
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--ink-secondary);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .filter-pill:hover {
+    color: var(--ink);
+    border-color: var(--line-strong);
+    background: var(--surface-subtle);
+  }
+  .filter-pill.active {
+    background: var(--primary);
+    color: var(--primary-fg);
+    border-color: var(--primary);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 10px;
+  }
+  .sb-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    text-decoration: none;
+    color: inherit;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px;
+    box-shadow: var(--shadow);
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+  .sb-card:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-elevated);
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 11px;
+    gap: 10px;
+  }
+  .icon-box {
+    width: 32px;
+    height: 32px;
+    border-radius: 7px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-secondary);
+    flex-shrink: 0;
+    transition: color 0.12s ease, border-color 0.12s ease;
+  }
+  .sb-card:hover .icon-box {
+    color: var(--ink);
+    border-color: var(--line-strong);
+  }
+  .card-badges { display: flex; align-items: center; gap: 6px; }
+  .tag-pill {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--surface-subtle);
+    color: var(--ink-secondary);
+    border: 1px solid var(--line);
+  }
+  .arrow-icon {
+    color: var(--muted);
+    transition: transform 0.12s ease, color 0.12s ease;
+  }
+  .sb-card:hover .arrow-icon {
+    color: var(--ink);
+    transform: translate(2px, -2px);
+  }
+  .card-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    margin-bottom: 2px;
+  }
+  .card-host {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-desc {
+    font-size: 12.8px;
+    line-height: 1.48;
+    color: var(--ink-secondary);
+    margin-bottom: 13px;
+  }
+  .card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .card-projects {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 72%;
+  }
+  .ping-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ping-state.online { color: var(--sb-emerald-ink); }
+  .ping-state.offline { color: var(--sb-crimson); }
+
+  /* Studio Hairline Personal Operating Rules Strip */
+  .rules-section { margin-bottom: 22px; }
+  .rules-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .rules-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--ink-secondary);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 0 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .rules-btn:hover {
+    color: var(--ink);
+    border-color: var(--line-strong);
+    background: var(--surface-subtle);
+  }
+  .rules-btn.primary {
+    background: var(--primary);
+    color: var(--primary-fg);
+    border-color: var(--primary);
+  }
+  .rules-btn.primary:hover {
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
+    color: var(--primary-fg);
+  }
+  .rules-add-bar {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    background: var(--card);
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    padding: 8px 10px;
+    box-shadow: var(--shadow);
+  }
+  .rules-add-bar.open { display: flex; }
+  .rules-add-input {
+    flex: 1;
+    min-width: 0;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    padding: 6px 10px;
+    outline: none;
+  }
+  .rules-add-input:focus {
+    border-color: var(--ink);
+    background: var(--card);
+  }
+  .rules-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 8px;
+  }
+  .rule-item {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 10px 12px;
+    box-shadow: var(--shadow);
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+  .rule-item:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-elevated);
+  }
+  .rule-main { display: flex; align-items: flex-start; gap: 9px; min-width: 0; flex: 1; cursor: pointer; }
+  .rule-idx {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted);
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .rule-text { min-width: 0; flex: 1; }
+  .rule-title { font-size: 13px; font-weight: 600; color: var(--ink); letter-spacing: -0.01em; line-height: 1.35; }
+  .rule-sub { font-size: 11.8px; color: var(--ink-secondary); margin-top: 2px; line-height: 1.38; }
+  .rule-del {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 5px;
+    opacity: 0.55;
+    flex-shrink: 0;
+  }
+  .rule-item:hover .rule-del { opacity: 1; }
+  .rule-del:hover { color: var(--ink); background: var(--surface-subtle); }
+  .rule-edit-wrap { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+
+  /* Command Palette Modal */
+  .palette-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 110;
+    background: rgba(15, 23, 42, 0.42);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 12vh 16px 20px;
+  }
+  .palette-backdrop.open { display: flex; }
+  .palette-dialog {
+    width: 100%;
+    max-width: 560px;
+    background: var(--card);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow-lg);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .palette-hdr {
+    display: flex;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    gap: 10px;
+  }
+  .palette-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+  }
+  .palette-input::placeholder { color: var(--muted); }
+  .palette-esc {
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+  }
+  .palette-list {
+    max-height: 52vh;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .palette-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-secondary);
+    text-align: left;
+    cursor: pointer;
+    font-family: var(--font-sans);
+  }
+  .palette-item.selected,
+  .palette-item:hover {
+    background: var(--surface-subtle);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .palette-item-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .palette-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--ink-secondary);
+  }
+  .palette-name { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .palette-meta { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+  .palette-ftr {
+    padding: 8px 16px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .mobile-sidebar-backdrop,
+  .mobile-bottom-nav { display: none; }
+
+  @media (max-width: 1024px) {
+    .app-shell,
+    .app-shell.sidebar-collapsed {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sidebar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: min(280px, 84vw);
+      height: 100dvh;
+      padding-top: env(safe-area-inset-top, 0px);
+      transform: translateX(-104%);
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 90;
+      box-shadow: var(--shadow-lg);
+    }
+    .sidebar.mobile-open { transform: translateX(0); }
+    .mobile-sidebar-backdrop.visible {
+      display: block;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.42);
+      z-index: 85;
+    }
+    .mobile-menu-btn { display: inline-flex; }
+    .sidebar-collapse-btn,
+    .breadcrumb-group,
+    .breadcrumb-sep { display: none; }
+    .container {
+      padding: 16px 14px calc(76px + env(safe-area-inset-bottom, 0px));
+    }
+    .mobile-bottom-nav {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 80;
+      background: var(--topbar-bg);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-top: 1px solid var(--line);
+      padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    }
+    .mobile-nav-item {
+      height: 42px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 520;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .mobile-nav-item.active {
+      color: var(--ink);
+      font-weight: 600;
+      background: var(--surface-subtle);
+    }
+  }
+  @media (max-width: 640px) {
+    .navbar { padding-left: 14px; padding-right: 14px; }
+    .grid, .rules-grid { grid-template-columns: 1fr; }
+    .hide-sm { display: none; }
+    .rules-add-input, .palette-input { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="cos-workspace-root">
+  <div class="mobile-sidebar-backdrop" id="mobileBackdrop"></div>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="appSidebar">
+      <div class="sidebar-brand-row">
+        <a href="https://hq.solotounicorn.com" class="topbar-brand" title="HQ Command Center">
+          <svg class="brand-monogram-svg" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <rect width="128" height="128" rx="28" fill="#111315"></rect>
+            <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"></rect>
+            <path fill="#FAF9F6" d="M55.5 21 H72.5 L86.72 56.76 L64 42.4 L41.5 104 H22.5 L55.5 21 Z M80.59 88.1 L95.96 80 L105.5 104 H86.5 L80.59 88.1 Z"></path>
+            <path fill="#10B981" d="M60.8 53.2 C61.9 50.3 65.5 49.2 68.1 50.9 L94.8 68.1 C97.4 69.8 97.3 73.6 94.6 75.1 L55.6 96.2 C52.4 97.9 48.8 94.8 50.1 91.4 L60.8 53.2 Z"></path>
+          </svg>
+          <span class="brand-title">HQ Boards</span>
+        </a>
+        <button type="button" class="sidebar-collapse-btn" id="btnCollapseSidebar" title="Toggle Sidebar (Cmd+B)" aria-label="Toggle Sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-cmdk-wrap">
+        <button type="button" class="sidebar-cmdk-btn" id="openPaletteBtn" aria-label="Search HQ">
+          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.72;flex-shrink:0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span class="sidebar-cmdk-text">Search &amp; jump...</span>
+          </span>
+          <kbd class="kbd-hint">&#8984;K</kbd>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="HQ sections">
+        <div class="nav-group nav-group-primary">
+          <button type="button" class="nav-tab active" data-cat="all" data-label="All Boards &amp; Services">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+              <span class="nav-label">All Overview</span>
+            </span>
+            <span class="tab-count">37</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">HQ &amp; Operations</div>
+          <button type="button" class="nav-tab" data-cat="exec" data-label="Personal &amp; Strategy Boards">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span class="nav-label">Strategy Boards</span>
+            </span>
+            <span class="tab-count">7</span>
+          </button>
+          <button type="button" class="nav-tab" data-cat="ops" data-label="Server &amp; Operations">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+              <span class="nav-label">Server &amp; Infra</span>
+            </span>
+            <span class="tab-count">5</span>
+          </button>
+          <button type="button" class="nav-tab" data-cat="rules" data-label="Operating Rules">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              <span class="nav-label">Operating Rules</span>
+            </span>
+            <span class="tab-count" id="rulesSidebarCount">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Integrations</div>
+          <button type="button" class="nav-tab" data-cat="integrations" data-igroup="all" data-label="All Integrations">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span class="nav-label">All Integrations</span>
+            </span>
+            <span class="tab-count">25</span>
+          </button>
+          <button type="button" class="nav-tab" data-cat="integrations" data-igroup="cloud" data-label="Cloud &amp; Hosting">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+              <span class="nav-label">Cloud &amp; Hosting</span>
+            </span>
+            <span class="tab-count">6</span>
+          </button>
+          <button type="button" class="nav-tab" data-cat="integrations" data-igroup="billing" data-label="Email &amp; Revenue">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+              <span class="nav-label">Email &amp; Revenue</span>
+            </span>
+            <span class="tab-count">6</span>
+          </button>
+          <button type="button" class="nav-tab" data-cat="integrations" data-igroup="analytics" data-label="Analytics &amp; AI">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+              <span class="nav-label">Analytics &amp; AI</span>
+            </span>
+            <span class="tab-count">9</span>
+          </button>
+          <button type="button" class="nav-tab" data-cat="integrations" data-igroup="apps" data-label="Productivity &amp; Health">
+            <span class="nav-tab-left">
+              <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              <span class="nav-label">Apps &amp; Health</span>
+            </span>
+            <span class="tab-count">4</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-bottom-dock">
+        <div class="sidebar-status-dock">
+          <button type="button" class="sidebar-status-row" id="reprobeBtn" title="Click to re-check live board endpoints">
+            <span class="status-dot ok" id="sidebarProbeDot"></span>
+            <span class="sidebar-status-label" id="sidebarProbeLabel">12/12 Boards Online</span>
+          </button>
+          <a class="sidebar-status-row" href="https://studio.hq.solotounicorn.com" style="text-decoration:none">
+            <span class="status-dot ok"></span>
+            <span class="sidebar-status-label">Agent Social Studio</span>
+          </a>
+        </div>
+        <div class="sidebar-account-wrap">
+          <span class="account-avatar">KL</span>
+          <div class="sidebar-account-details">
+            <span class="sidebar-account-name">Kirill Login</span>
+            <span class="sidebar-account-sub">hq.solotounicorn.com</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-main-col">
+      <header class="navbar">
+        <div class="topbar-left">
+          <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Open navigation">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <span class="breadcrumb-group">HQ Command</span>
+          <span class="breadcrumb-sep">/</span>
+          <span class="breadcrumb-current" id="breadcrumbCurrent">All Boards &amp; Services</span>
+        </div>
+
+        <div class="nav-right">
+          <div class="nav-counter" title="Online services">
+            <span class="dot-ok"></span>
+            <span id="onlineCounter">12/12</span>
+          </div>
+
+          <button type="button" class="nav-ctl" id="themeToggleBtn" title="Toggle theme">
+            <span id="themeIcon" style="display:inline-flex"></span>
+            <span class="hide-sm" id="themeLabel">Dark</span>
+          </button>
+
+          <button type="button" class="nav-ctl primary" id="topbarAddRuleBtn">+ Add Rule</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <section class="rules-section" id="rulesSection">
+          <div class="section-bar first" style="margin-bottom:10px">
+            <div class="section-label">
+              <span>Operating Rules</span>
+              <span class="section-count" id="rulesCount">0</span>
+            </div>
+            <div class="rules-actions">
+              <button type="button" class="rules-btn primary" id="toggleAddRuleBtn">+ Add Rule</button>
+              <a class="rules-btn" href="https://rules.hq.solotounicorn.com">Full View &#8599;</a>
+              <button type="button" class="rules-btn" id="collapseRulesBtn" title="Collapse or expand rules">Hide</button>
+            </div>
+          </div>
+          <form class="rules-add-bar" id="rulesAddForm">
+            <input type="text" class="rules-add-input" id="rulesAddInput" placeholder="Type or dictate a short rule (Title: optional 1-line detail) and press Enter..." autocomplete="off">
+            <button type="submit" class="rules-btn primary">Save</button>
+            <button type="button" class="rules-btn" id="cancelAddRuleBtn">Cancel</button>
+          </form>
+          <div class="rules-grid" id="rulesGrid"></div>
+        </section>
+
+        <div id="execSection">
+          <div class="section-bar" id="execBar">
+            <div class="section-label">
+              <span>Personal &amp; Strategy Boards</span>
+              <span class="section-count">7</span>
+            </div>
+            <span class="section-hint">Keys 1 - 5, C, E</span>
+          </div>
+          <div class="grid" id="execGrid"></div>
+        </div>
+
+        <div id="opsSection">
+          <div class="section-bar" id="opsBar">
+            <div class="section-label">
+              <span>Server &amp; Operations</span>
+              <span class="section-count">5</span>
+            </div>
+            <span class="section-hint">Keys 6 - 0</span>
+          </div>
+          <div class="grid" id="opsGrid"></div>
+        </div>
+
+        <div id="integrationsSection">
+          <div class="section-bar" id="integrationsBar">
+            <div class="section-label">
+              <span>Active Third-Party Integrations</span>
+              <span class="section-count" id="integrationsCount">25</span>
+            </div>
+            <div class="filter-pills" id="integrationFilters" role="tablist" aria-label="Filter integrations">
+              <button type="button" class="filter-pill active" data-igroup="all">All</button>
+              <button type="button" class="filter-pill" data-igroup="cloud">Cloud &amp; Hosting</button>
+              <button type="button" class="filter-pill" data-igroup="billing">Email &amp; Revenue</button>
+              <button type="button" class="filter-pill" data-igroup="analytics">Analytics &amp; AI</button>
+              <button type="button" class="filter-pill" data-igroup="apps">Productivity &amp; Health</button>
+            </div>
+          </div>
+          <div class="grid" id="integrationsGrid"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <nav class="mobile-bottom-nav" aria-label="Quick sections">
+    <button type="button" class="mobile-nav-item active" data-mcat="all">All</button>
+    <button type="button" class="mobile-nav-item" data-mcat="exec">Boards</button>
+    <button type="button" class="mobile-nav-item" data-mcat="ops">Infra</button>
+    <button type="button" class="mobile-nav-item" data-mcat="integrations">Tools</button>
+    <button type="button" class="mobile-nav-item" id="mobileSearchBtn">Search</button>
+  </nav>
+</div>
+
+<div class="palette-backdrop" id="paletteBackdrop" role="dialog" aria-modal="true" aria-label="Switch board or service">
+  <div class="palette-dialog">
+    <div class="palette-hdr">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="text" class="palette-input" id="paletteInput" placeholder="Search boards &amp; integrations... (Resend, Cloudflare, Sentry, Finance)" autocomplete="off">
+      <button type="button" class="palette-esc" id="closePaletteBtn">ESC</button>
+    </div>
+    <div class="palette-list" id="paletteList"></div>
+    <div class="palette-ftr">
+      <span>&#8593;&#8595; navigate &middot; &#8629; open &middot; 1-0 quick keys</span>
+      <span id="paletteCount">37 items</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const ICONS = {
+  cfo: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
+  network: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
+  studio: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>',
+  relocation: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
+  bridge: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+  copilot: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+  calendar: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+  dagu: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+  vault: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  uptime: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+  monitor: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>',
+  search: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+  cloud: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>',
+  mail: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>',
+  billing: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
+  analytics: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>',
+  ai: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4Z"/><path d="M6 10v2a6 6 0 0 0 12 0v-2"/><line x1="12" y1="18" x2="12" y2="22"/></svg>',
+  apps: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>',
+  arrowUpRight: '<svg class="arrow-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>',
+  sun: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+  moon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>'
+};
+
+const BOARDS = [
+  {
+    id: 'copilot',
+    key: 'c',
+    group: 'exec',
+    title: 'Day Copilot & Rules',
+    url: 'https://copilot.hq.solotounicorn.com',
+    host: 'copilot.hq.solotounicorn.com',
+    alias: 'rules.hq',
+    tag: 'Daily OS',
+    desc: 'Personal operating rules, morning launchpad, today calendar, active tasks, and agent chat tails.'
+  },
+  {
+    id: 'calendar',
+    key: 'e',
+    group: 'exec',
+    title: 'HCMC Events Calendar',
+    url: 'https://calendar.hq.solotounicorn.com',
+    host: 'calendar.hq.solotounicorn.com',
+    alias: 'events.hq',
+    tag: 'Saigon Events',
+    desc: '38 Ho Chi Minh City events across Telegram, Facebook, Reclub, Meetup & Luma with 1-tap Interested / Not Interested triage and Apple Calendar (.ics) feed.'
+  },
+  {
+    id: 'cfo',
+    key: '1',
+    group: 'exec',
+    title: 'Finance & Personal CFO',
+    url: 'https://cfo.hq.solotounicorn.com',
+    host: 'cfo.hq.solotounicorn.com',
+    alias: 'finance.hq',
+    tag: 'Finance',
+    desc: 'Cashflow, 12-month scenario runway, 4-quadrant advisor, active subscriptions, and tax vault.'
+  },
+  {
+    id: 'network',
+    key: '2',
+    group: 'exec',
+    title: 'Network Health & ROI',
+    url: 'https://network.hq.solotounicorn.com',
+    host: 'network.hq.solotounicorn.com',
+    alias: '',
+    tag: 'Contacts',
+    desc: 'Relationship radar across 711 contacts, overdue reconnects, ROI tiers, and touch or snooze actions.'
+  },
+  {
+    id: 'studio',
+    key: '3',
+    group: 'exec',
+    title: 'Agent Social Studio',
+    url: 'https://studio.hq.solotounicorn.com',
+    host: 'studio.hq.solotounicorn.com',
+    alias: '',
+    tag: 'Content',
+    desc: 'Reels Workbench, outlier scout, storyboards, cover decks, and content scheduling.'
+  },
+  {
+    id: 'relocation',
+    key: '4',
+    group: 'exec',
+    title: 'Relocation & Visas',
+    url: 'https://relocation.hq.solotounicorn.com',
+    host: 'relocation.hq.solotounicorn.com',
+    alias: 'visa.hq',
+    tag: '2026 / 2027',
+    desc: 'Residency and nomad visa tracks, document apostille readiness, and cross-border banking steps.'
+  },
+  {
+    id: 'bridge',
+    key: '5',
+    group: 'exec',
+    title: 'Cloud Agent Bridge',
+    url: 'https://bridge.hq.solotounicorn.com',
+    host: 'bridge.hq.solotounicorn.com',
+    alias: 'agy.solotounicorn.com',
+    tag: '24/7 Cloud',
+    desc: 'Remote agent web dashboard synced with iPhone and Apple Watch when MacBook is closed.'
+  },
+  {
+    id: 'dagu',
+    key: '6',
+    group: 'ops',
+    title: 'Pipelines & Cron (Dagu)',
+    url: 'https://dagu.hq.solotounicorn.com',
+    host: 'dagu.hq.solotounicorn.com',
+    alias: 'cron.hq',
+    tag: 'Scheduler',
+    desc: 'Visual cron pipelines, execution logs, automated CFO sync jobs, and manual triggers.'
+  },
+  {
+    id: 'vault',
+    key: '7',
+    group: 'ops',
+    title: 'Password Vault',
+    url: 'https://vault.hq.solotounicorn.com',
+    host: 'vault.hq.solotounicorn.com',
+    alias: '',
+    tag: 'Vaultwarden',
+    desc: 'Self-hosted Bitwarden password server over private network HTTPS.'
+  },
+  {
+    id: 'uptime',
+    key: '8',
+    group: 'ops',
+    title: 'Uptime & Status',
+    url: 'https://uptime.hq.solotounicorn.com',
+    host: 'uptime.hq.solotounicorn.com',
+    alias: '',
+    tag: 'Uptime Kuma',
+    desc: 'Endpoint health checks, SSL certificate expiry alerts, and response-time graphs.'
+  },
+  {
+    id: 'monitor',
+    key: '9',
+    group: 'ops',
+    title: 'Server Telemetry',
+    url: 'https://monitor.hq.solotounicorn.com',
+    host: 'monitor.hq.solotounicorn.com',
+    alias: '',
+    tag: 'Beszel',
+    desc: 'CPU, 47 GB RAM, 387 GB NVMe disk, and container load on the Germany server.'
+  },
+  {
+    id: 'search',
+    key: '0',
+    group: 'ops',
+    title: 'Private Search',
+    url: 'https://search.hq.solotounicorn.com',
+    host: 'search.hq.solotounicorn.com',
+    alias: '',
+    tag: 'SearXNG',
+    desc: 'Zero-tracking meta-search engine hosted directly on the Germany server.'
+  }
+];
+
+const INTEGRATIONS = [
+  {
+    id: 'cloudflare',
+    igroup: 'cloud',
+    icon: 'cloud',
+    title: 'Cloudflare',
+    url: 'https://dash.cloudflare.com',
+    host: 'dash.cloudflare.com',
+    tag: 'DNS & Edge',
+    projects: 'solotounicorn.com · agentsocialstudio.com · hq',
+    desc: 'DNS, Cloudflare Workers, D1 databases, R2 object storage, and edge routing across all domains.'
+  },
+  {
+    id: 'hetzner',
+    igroup: 'cloud',
+    icon: 'monitor',
+    title: 'Hetzner Cloud',
+    url: 'https://console.hetzner.cloud',
+    host: 'console.hetzner.cloud',
+    tag: 'VPS',
+    projects: 'hq.solotounicorn.com · Cloud Bridge',
+    desc: '24/7 Germany server hosting HQ boards, Dagu pipelines, Vaultwarden, Uptime Kuma, and Beszel.'
+  },
+  {
+    id: 'aws',
+    igroup: 'cloud',
+    icon: 'cloud',
+    title: 'AWS Console',
+    url: 'https://console.aws.amazon.com',
+    host: 'console.aws.amazon.com',
+    tag: 'Cloud',
+    projects: 'agentsocialstudio.com · vocaai.app',
+    desc: 'Lambda backends, Cognito auth, RDS Postgres, S3 media buckets, and Pulumi-managed infrastructure.'
+  },
+  {
+    id: 'vercel',
+    igroup: 'cloud',
+    icon: 'cloud',
+    title: 'Vercel',
+    url: 'https://vercel.com/dashboard',
+    host: 'vercel.com/dashboard',
+    tag: 'Hosting',
+    projects: 'systemblocks.dev · vocaai.app',
+    desc: 'Frontend deployments, preview builds, custom domains, and edge web delivery.'
+  },
+  {
+    id: 'tailscale',
+    igroup: 'cloud',
+    icon: 'vault',
+    title: 'Tailscale',
+    url: 'https://login.tailscale.com/admin/machines',
+    host: 'login.tailscale.com',
+    tag: 'Mesh VPN',
+    projects: 'MacBook · iPhone · Hetzner',
+    desc: 'Private WireGuard mesh securing HQ dashboards, SSH access, and remote MacBook bridge.'
+  },
+  {
+    id: 'github',
+    igroup: 'cloud',
+    icon: 'bridge',
+    title: 'GitHub',
+    url: 'https://github.com/loginov-kirill',
+    host: 'github.com/loginov-kirill',
+    tag: 'Code & CI',
+    projects: 'All founder repositories',
+    desc: 'Source repositories, Actions workflows, releases, and private OS backups.'
+  },
+  {
+    id: 'resend',
+    igroup: 'billing',
+    icon: 'mail',
+    title: 'Resend',
+    url: 'https://resend.com/domains',
+    host: 'resend.com/domains',
+    tag: 'Email API',
+    projects: 'solotounicorn.com',
+    desc: 'Verified sending domain and automated 3-step welcome email sequence for website leads.'
+  },
+  {
+    id: 'skool',
+    igroup: 'billing',
+    icon: 'billing',
+    title: 'Skool',
+    url: 'https://www.skool.com',
+    host: 'skool.com',
+    tag: 'Courses',
+    projects: 'solotounicorn.com',
+    desc: 'Paid community, Wave 1 ($39/mo) and Annual VIP ($299/yr) courses and downloadable vaults.'
+  },
+  {
+    id: 'paddle',
+    igroup: 'billing',
+    icon: 'billing',
+    title: 'Paddle',
+    url: 'https://vendors.paddle.com',
+    host: 'vendors.paddle.com',
+    tag: 'Web Billing',
+    projects: 'Web SaaS subscriptions',
+    desc: 'Merchant-of-record web billing, MRR tracking, trials, invoices, and global tax handling.'
+  },
+  {
+    id: 'revenuecat',
+    igroup: 'billing',
+    icon: 'billing',
+    title: 'RevenueCat',
+    url: 'https://app.revenuecat.com',
+    host: 'app.revenuecat.com',
+    tag: 'Mobile IAP',
+    projects: 'vocaai.app',
+    desc: 'iOS and Android subscription entitlements, paywall metrics, and store webhook sync.'
+  },
+  {
+    id: 'appstoreconnect',
+    igroup: 'billing',
+    icon: 'apps',
+    title: 'App Store Connect',
+    url: 'https://appstoreconnect.apple.com',
+    host: 'appstoreconnect.apple.com',
+    tag: 'iOS Store',
+    projects: 'vocaai.app · Lifelog · Antigravity Remote',
+    desc: 'iOS and Watch TestFlight builds, App Store releases, user reviews, and crash diagnostics.'
+  },
+  {
+    id: 'googleplay',
+    igroup: 'billing',
+    icon: 'apps',
+    title: 'Google Play Console',
+    url: 'https://play.google.com/console',
+    host: 'play.google.com/console',
+    tag: 'Android Store',
+    projects: 'vocaai.app',
+    desc: 'Android release tracks, subscription catalog, Play Vitals, and store metadata.'
+  },
+  {
+    id: 'amplitude',
+    igroup: 'analytics',
+    icon: 'analytics',
+    title: 'Amplitude',
+    url: 'https://app.amplitude.com',
+    host: 'app.amplitude.com',
+    tag: 'Analytics',
+    projects: 'solotounicorn.com · vocaai.app · systemblocks.dev · studio',
+    desc: 'Product funnels, drop-off analysis, and conversion event tracking across web and mobile apps.'
+  },
+  {
+    id: 'sentry',
+    igroup: 'analytics',
+    icon: 'uptime',
+    title: 'Sentry',
+    url: 'https://sentry.io',
+    host: 'sentry.io',
+    tag: 'Error Tracking',
+    projects: 'solotounicorn.com · vocaai.app · systemblocks.dev · studio',
+    desc: 'Real-time exception monitoring, source-mapped stack traces, and frontend/backend error alerts.'
+  },
+  {
+    id: 'gsc',
+    igroup: 'analytics',
+    icon: 'search',
+    title: 'Google Search Console',
+    url: 'https://search.google.com/search-console',
+    host: 'search.google.com/search-console',
+    tag: 'SEO',
+    projects: 'solotounicorn.com · systemblocks.dev · vocaai.app',
+    desc: 'Organic search clicks, impressions, indexing health, sitemaps, and SEO quick wins.'
+  },
+  {
+    id: 'langfuse',
+    igroup: 'analytics',
+    icon: 'analytics',
+    title: 'Langfuse',
+    url: 'https://cloud.langfuse.com',
+    host: 'cloud.langfuse.com',
+    tag: 'LLM Traces',
+    projects: 'vocaai.app',
+    desc: 'Voice agent call transcripts, LLM latency metrics, token cost tracking, and trace scoring.'
+  },
+  {
+    id: 'livekit',
+    igroup: 'analytics',
+    icon: 'ai',
+    title: 'LiveKit Cloud',
+    url: 'https://cloud.livekit.io',
+    host: 'cloud.livekit.io',
+    tag: 'Realtime Voice',
+    projects: 'vocaai.app',
+    desc: 'Low-latency WebRTC audio rooms and real-time voice agent session infrastructure.'
+  },
+  {
+    id: 'elevenlabs',
+    igroup: 'analytics',
+    icon: 'ai',
+    title: 'ElevenLabs',
+    url: 'https://elevenlabs.io/app',
+    host: 'elevenlabs.io/app',
+    tag: 'Voice AI',
+    projects: 'Reels & Shorts Studio',
+    desc: 'Speech-to-speech voice cloning and English narration generation for video production.'
+  },
+  {
+    id: 'openai',
+    igroup: 'analytics',
+    icon: 'ai',
+    title: 'OpenAI Platform',
+    url: 'https://platform.openai.com',
+    host: 'platform.openai.com',
+    tag: 'LLM API',
+    projects: 'vocaai.app · Agent OS',
+    desc: 'Realtime voice and LLM API keys, usage limits, and billing dashboard.'
+  },
+  {
+    id: 'aistudio',
+    igroup: 'analytics',
+    icon: 'ai',
+    title: 'Google AI Studio',
+    url: 'https://aistudio.google.com',
+    host: 'aistudio.google.com',
+    tag: 'Gemini API',
+    projects: 'Agent OS · Media Pipelines',
+    desc: 'Gemini API keys, quotas, and model access for automation and media workflows.'
+  },
+  {
+    id: 'googleflow',
+    igroup: 'analytics',
+    icon: 'studio',
+    title: 'Google Flow',
+    url: 'https://labs.google/fx/tools/flow',
+    host: 'labs.google/fx/tools/flow',
+    tag: 'Video AI',
+    projects: 'Reels & Shorts Studio',
+    desc: 'AI video scene generation and image assets for Instagram Reels and YouTube Shorts.'
+  },
+  {
+    id: 'gworkspace',
+    igroup: 'apps',
+    icon: 'mail',
+    title: 'Google Workspace',
+    url: 'https://mail.google.com',
+    host: 'mail.google.com',
+    tag: 'Mail & Drive',
+    projects: 'Agent MCP Hub',
+    desc: 'Gmail, Google Calendar, Drive, Docs, and Sheets integrated into daily agent workflows.'
+  },
+  {
+    id: 'todoist',
+    igroup: 'apps',
+    icon: 'apps',
+    title: 'Todoist',
+    url: 'https://app.todoist.com',
+    host: 'app.todoist.com',
+    tag: 'Tasks',
+    projects: 'Agent MCP Hub',
+    desc: 'Personal task inbox, recurring schedules, and agent-synced action items.'
+  },
+  {
+    id: 'whoop',
+    igroup: 'apps',
+    icon: 'uptime',
+    title: 'WHOOP',
+    url: 'https://app.whoop.com',
+    host: 'app.whoop.com',
+    tag: 'Biometrics',
+    projects: 'health-hub · Lifelog',
+    desc: 'Recovery score, sleep stages, HRV, and strain telemetry synced to local health tracking.'
+  },
+  {
+    id: 'hevy',
+    igroup: 'apps',
+    icon: 'uptime',
+    title: 'Hevy',
+    url: 'https://hevy.com',
+    host: 'hevy.com',
+    tag: 'Workouts',
+    projects: 'health-hub · Lifelog',
+    desc: 'Strength training logs and exercise progression synced via Hevy API.'
+  }
+];
+
+let activeCategory = 'all';
+let activeIntegrationGroup = 'all';
+const pingResults = {};
+const SIDEBAR_COLLAPSED_KEY = 'hq_sidebar_collapsed_v1';
+
+/* Sidebar Collapse & Mobile Drawer */
+const appShell = document.getElementById('appShell');
+const appSidebar = document.getElementById('appSidebar');
+const mobileBackdrop = document.getElementById('mobileBackdrop');
+
+try {
+  if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
+    appShell.classList.add('sidebar-collapsed');
+  }
+} catch (e) {}
+
+function toggleSidebarCollapsed() {
+  const collapsed = appShell.classList.toggle('sidebar-collapsed');
+  try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (e) {}
+}
+
+function closeMobileSidebar() {
+  appSidebar.classList.remove('mobile-open');
+  mobileBackdrop.classList.remove('visible');
+}
+
+document.getElementById('btnCollapseSidebar').addEventListener('click', toggleSidebarCollapsed);
+document.getElementById('mobileMenuBtn').addEventListener('click', () => {
+  appSidebar.classList.toggle('mobile-open');
+  mobileBackdrop.classList.toggle('visible', appSidebar.classList.contains('mobile-open'));
+});
+mobileBackdrop.addEventListener('click', closeMobileSidebar);
+
+/* Cross-Board Studio Theme Sync */
+function syncThemeUI() {
+  const cur = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  document.getElementById('themeIcon').innerHTML = cur === 'light' ? ICONS.moon : ICONS.sun;
+  document.getElementById('themeLabel').textContent = cur === 'light' ? 'Dark' : 'Light';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', cur === 'light' ? '#f7f7f5' : '#0d0e11');
+}
+
+document.getElementById('themeToggleBtn').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem('studio_theme_v6', next);
+    localStorage.setItem('hq_theme', next);
+    localStorage.setItem('sysarch_theme', next);
+  } catch (e) {}
+  syncThemeUI();
+});
+window.addEventListener('storage', (e) => {
+  if (e && (e.key === 'studio_theme_v6' || e.key === 'hq_theme' || e.key === 'sysarch_theme') && (e.newValue === 'light' || e.newValue === 'dark')) {
+    document.documentElement.dataset.theme = e.newValue;
+    syncThemeUI();
+  }
+});
+syncThemeUI();
+
+function renderGrid() {
+  const execGrid = document.getElementById('execGrid');
+  const opsGrid = document.getElementById('opsGrid');
+  const integrationsGrid = document.getElementById('integrationsGrid');
+  execGrid.innerHTML = '';
+  opsGrid.innerHTML = '';
+  integrationsGrid.innerHTML = '';
+
+  const showRules = (activeCategory === 'all' || activeCategory === 'exec' || activeCategory === 'rules');
+  const showExec = (activeCategory === 'all' || activeCategory === 'exec');
+  const showOps = (activeCategory === 'all' || activeCategory === 'ops');
+  const showIntegrations = (activeCategory === 'all' || activeCategory === 'integrations');
+
+  document.getElementById('rulesSection').style.display = showRules ? '' : 'none';
+  document.getElementById('execSection').style.display = showExec ? '' : 'none';
+  document.getElementById('opsSection').style.display = showOps ? '' : 'none';
+  document.getElementById('integrationsSection').style.display = showIntegrations ? '' : 'none';
+  document.getElementById('opsBar').classList.toggle('first', !showRules && !showExec && showOps);
+  document.getElementById('integrationsBar').classList.toggle('first', !showRules && !showExec && !showOps && showIntegrations);
+
+  BOARDS.forEach(b => {
+    const p = pingResults[b.id];
+    let pingHtml = '<span class="ping-state"><span class="dot-warn"></span>Checking...</span>';
+    if (p) {
+      pingHtml = p.ok
+        ? `<span class="ping-state online"><span class="dot-ok"></span>Online &middot; ${p.ms} ms</span>`
+        : `<span class="ping-state offline"><span class="dot-err"></span>Offline</span>`;
+    }
+
+    const card = document.createElement('a');
+    card.className = 'sb-card';
+    card.href = b.url;
+    card.innerHTML = `
+      <div>
+        <div class="card-head">
+          <div class="icon-box">${ICONS[b.id]}</div>
+          <div class="card-badges">
+            <span class="tag-pill">${b.tag}</span>
+            <kbd class="chip">${b.key}</kbd>
+            ${ICONS.arrowUpRight}
+          </div>
+        </div>
+        <div class="card-title">${b.title}</div>
+        <div class="card-host">${b.host}${b.alias ? ' · ' + b.alias : ''}</div>
+        <div class="card-desc">${b.desc}</div>
+      </div>
+      <div class="card-foot">
+        <span id="ping-${b.id}">${pingHtml}</span>
+        <span>Open</span>
+      </div>
+    `;
+    (b.group === 'exec' ? execGrid : opsGrid).appendChild(card);
+  });
+
+  const visibleIntegrations = INTEGRATIONS.filter(
+    item => activeIntegrationGroup === 'all' || item.igroup === activeIntegrationGroup
+  );
+  document.getElementById('integrationsCount').textContent = String(visibleIntegrations.length);
+
+  visibleIntegrations.forEach(item => {
+    const card = document.createElement('a');
+    card.className = 'sb-card';
+    card.href = item.url;
+    card.target = '_blank';
+    card.rel = 'noopener noreferrer';
+    card.innerHTML = `
+      <div>
+        <div class="card-head">
+          <div class="icon-box">${ICONS[item.icon] || ICONS.cloud}</div>
+          <div class="card-badges">
+            <span class="tag-pill">${item.tag}</span>
+            ${ICONS.arrowUpRight}
+          </div>
+        </div>
+        <div class="card-title">${item.title}</div>
+        <div class="card-host">${item.host}</div>
+        <div class="card-desc">${item.desc}</div>
+      </div>
+      <div class="card-foot">
+        <span class="card-projects" title="${item.projects}">${item.projects}</span>
+        <span>Dashboard</span>
+      </div>
+    `;
+    integrationsGrid.appendChild(card);
+  });
+}
+
+function selectCategory(cat, igroup, labelText) {
+  activeCategory = cat;
+  if (igroup) {
+    activeIntegrationGroup = igroup;
+    document.querySelectorAll('#integrationFilters .filter-pill').forEach(x => {
+      x.classList.toggle('active', x.dataset.igroup === igroup);
+    });
+  }
+  document.querySelectorAll('.sidebar-nav .nav-tab').forEach(btn => {
+    const matchCat = btn.dataset.cat === cat;
+    const matchGroup = btn.dataset.igroup ? btn.dataset.igroup === activeIntegrationGroup : true;
+    btn.classList.toggle('active', matchCat && matchGroup);
+  });
+  document.querySelectorAll('.mobile-bottom-nav .mobile-nav-item[data-mcat]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mcat === cat);
+  });
+  if (cat === 'rules') {
+    try { localStorage.setItem('hq_rules_collapsed_v1', '0'); } catch (e) {}
+    syncRulesCollapseUI();
+  }
+  if (labelText) {
+    document.getElementById('breadcrumbCurrent').textContent = labelText;
+  }
+  closeMobileSidebar();
+  renderGrid();
+}
+
+document.querySelectorAll('.sidebar-nav .nav-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    selectCategory(btn.dataset.cat, btn.dataset.igroup || (btn.dataset.cat === 'all' ? 'all' : null), btn.dataset.label);
+  });
+});
+
+document.querySelectorAll('.mobile-bottom-nav .mobile-nav-item[data-mcat]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const labels = {
+      all: 'All Boards & Services',
+      exec: 'Personal & Strategy Boards',
+      ops: 'Server & Operations',
+      integrations: 'All Integrations'
+    };
+    selectCategory(btn.dataset.mcat, 'all', labels[btn.dataset.mcat]);
+  });
+});
+
+document.querySelectorAll('#integrationFilters .filter-pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#integrationFilters .filter-pill').forEach(x => x.classList.remove('active'));
+    btn.classList.add('active');
+    activeIntegrationGroup = btn.dataset.igroup;
+    if (activeCategory === 'integrations') {
+      document.querySelectorAll('.sidebar-nav .nav-tab').forEach(n => {
+        n.classList.toggle('active', n.dataset.cat === 'integrations' && n.dataset.igroup === activeIntegrationGroup);
+      });
+    }
+    renderGrid();
+  });
+});
+
+async function probeAll() {
+  let online = 0;
+  await Promise.all(BOARDS.map(async b => {
+    const t0 = performance.now();
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      await fetch(b.url + '/?hq_probe=' + Date.now(), { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      pingResults[b.id] = { ok: true, ms };
+      online += 1;
+    } catch (_) {
+      pingResults[b.id] = { ok: false, ms: 0 };
+    }
+    const slot = document.getElementById('ping-' + b.id);
+    if (slot) {
+      const p = pingResults[b.id];
+      slot.innerHTML = p.ok
+        ? `<span class="ping-state online"><span class="dot-ok"></span>Online &middot; ${p.ms} ms</span>`
+        : `<span class="ping-state offline"><span class="dot-err"></span>Offline</span>`;
+    }
+  }));
+  const txt = `${online}/${BOARDS.length}`;
+  document.getElementById('onlineCounter').textContent = txt;
+  document.getElementById('sidebarProbeLabel').textContent = `${txt} Boards Online`;
+  document.getElementById('sidebarProbeDot').className = online === BOARDS.length ? 'status-dot ok' : 'status-dot warn';
+}
+document.getElementById('reprobeBtn').addEventListener('click', probeAll);
+
+/* Command Palette Logic */
+const backdrop = document.getElementById('paletteBackdrop');
+const paletteInput = document.getElementById('paletteInput');
+const paletteList = document.getElementById('paletteList');
+let paletteIdx = 0;
+const ALL_PALETTE_ITEMS = [
+  ...BOARDS.map(b => ({ ...b, external: false, iconKey: b.id, searchMeta: b.alias || '' })),
+  ...INTEGRATIONS.map(i => ({ ...i, external: true, key: '↗', iconKey: i.icon, searchMeta: i.projects || '' }))
+];
+let filteredPalette = ALL_PALETTE_ITEMS.slice();
+
+function openPaletteTarget(item) {
+  if (!item) return;
+  if (item.external) {
+    window.open(item.url, '_blank', 'noopener,noreferrer');
+    closePalette();
+  } else {
+    window.location.href = item.url;
+  }
+}
+
+function renderPalette() {
+  const q = paletteInput.value.trim().toLowerCase();
+  filteredPalette = ALL_PALETTE_ITEMS.filter(b =>
+    !q || (b.title + ' ' + b.host + ' ' + b.searchMeta + ' ' + b.tag + ' ' + b.desc).toLowerCase().includes(q)
+  );
+  if (paletteIdx >= filteredPalette.length) paletteIdx = 0;
+  document.getElementById('paletteCount').textContent = `${filteredPalette.length} shown`;
+
+  if (!filteredPalette.length) {
+    paletteList.innerHTML = `<div style="padding:32px 16px;text-align:center;color:var(--muted);font-size:13px">No items matching "${q.replace(/[<>"']/g, '')}"</div>`;
+    return;
+  }
+
+  paletteList.innerHTML = filteredPalette.map((b, idx) => `
+    <button type="button" class="palette-item ${idx === paletteIdx ? 'selected' : ''}" data-idx="${idx}">
+      <div class="palette-item-left">
+        <div class="palette-icon">${ICONS[b.iconKey] || ICONS.cloud}</div>
+        <div style="min-width:0">
+          <div class="palette-name">${b.title}</div>
+          <div class="palette-meta">${b.host} &middot; ${b.tag}${b.external && b.projects ? ' · ' + b.projects : ''}</div>
+        </div>
+      </div>
+      <kbd class="chip">${b.key}</kbd>
+    </button>
+  `).join('');
+
+  paletteList.querySelectorAll('.palette-item').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      paletteIdx = Number(el.dataset.idx);
+      paletteList.querySelectorAll('.palette-item').forEach((n, i) => n.classList.toggle('selected', i === paletteIdx));
+    });
+    el.addEventListener('click', () => {
+      openPaletteTarget(filteredPalette[Number(el.dataset.idx)]);
+    });
+  });
+}
+
+function openPalette() {
+  backdrop.classList.add('open');
+  paletteInput.value = '';
+  paletteIdx = 0;
+  renderPalette();
+  setTimeout(() => paletteInput.focus(), 15);
+}
+
+function closePalette() {
+  backdrop.classList.remove('open');
+}
+
+document.getElementById('openPaletteBtn').addEventListener('click', openPalette);
+document.getElementById('mobileSearchBtn').addEventListener('click', openPalette);
+document.getElementById('closePaletteBtn').addEventListener('click', closePalette);
+backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closePalette(); });
+paletteInput.addEventListener('input', () => { paletteIdx = 0; renderPalette(); });
+
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    toggleSidebarCollapsed();
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    backdrop.classList.contains('open') ? closePalette() : openPalette();
+    return;
+  }
+  if (e.altKey && e.key.toLowerCase() === 'h') {
+    e.preventDefault();
+    backdrop.classList.contains('open') ? closePalette() : openPalette();
+    return;
+  }
+  if (backdrop.classList.contains('open')) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePalette();
+    } else if (e.key === 'ArrowDown' && filteredPalette.length) {
+      e.preventDefault();
+      paletteIdx = (paletteIdx + 1) % filteredPalette.length;
+      renderPalette();
+    } else if (e.key === 'ArrowUp' && filteredPalette.length) {
+      e.preventDefault();
+      paletteIdx = (paletteIdx - 1 + filteredPalette.length) % filteredPalette.length;
+      renderPalette();
+    } else if (e.key === 'Enter' && filteredPalette[paletteIdx]) {
+      e.preventDefault();
+      openPaletteTarget(filteredPalette[paletteIdx]);
+    }
+    return;
+  }
+  if (e.key === '/' && document.activeElement === document.body) {
+    e.preventDefault();
+    openPalette();
+    return;
+  }
+  if (!e.metaKey && !e.ctrlKey && !e.altKey && document.activeElement === document.body) {
+    const hit = BOARDS.find(b => b.key === e.key.toLowerCase());
+    if (hit) window.location.href = hit.url;
+  }
+});
+
+/* Live Personal Operating Rules Strip (Mac + iPhone Sync) */
+const RULES_CACHE_KEY = 'hq_personal_rules_v1';
+const RULES_COLLAPSED_KEY = 'hq_rules_collapsed_v1';
+let rulesState = { rules: [] };
+let editingRuleId = null;
+
+function escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function syncRulesCollapseUI() {
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(RULES_COLLAPSED_KEY) === '1'; } catch (e) {}
+  document.getElementById('rulesGrid').style.display = collapsed ? 'none' : '';
+  document.getElementById('collapseRulesBtn').textContent = collapsed ? 'Show' : 'Hide';
+  if (collapsed) document.getElementById('rulesAddForm').classList.remove('open');
+}
+
+function renderRulesStrip() {
+  const grid = document.getElementById('rulesGrid');
+  const allRules = (rulesState && Array.isArray(rulesState.rules)) ? rulesState.rules : [];
+  const pinned = allRules.filter(r => r.pinned);
+  const shown = (pinned.length ? pinned : allRules).slice(0, 10);
+  document.getElementById('rulesCount').textContent = String(allRules.length);
+  document.getElementById('rulesSidebarCount').textContent = String(allRules.length);
+
+  if (!shown.length) {
+    grid.innerHTML = '<div class="rule-item"><div class="rule-sub">Loading personal rules...</div></div>';
+    return;
+  }
+
+  grid.innerHTML = shown.map((r, idx) => {
+    if (editingRuleId === r.id) {
+      return `
+        <div class="rule-item">
+          <div class="rule-edit-wrap">
+            <input class="rules-add-input" id="hq-edit-title-${r.id}" value="${escHtml(r.title)}" placeholder="Short rule headline">
+            <input class="rules-add-input" id="hq-edit-body-${r.id}" value="${escHtml(r.body)}" placeholder="Optional 1-line detail">
+            <div style="display:flex;gap:6px">
+              <button type="button" class="rules-btn primary" data-save-rule="${r.id}">Save</button>
+              <button type="button" class="rules-btn" data-cancel-rule="1">Cancel</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="rule-item">
+        <div class="rule-main" data-edit-rule="${r.id}" title="Click to edit">
+          <span class="rule-idx">${idx + 1}</span>
+          <div class="rule-text">
+            <div class="rule-title">${escHtml(r.title)}</div>
+            ${r.body ? `<div class="rule-sub">${escHtml(r.body)}</div>` : ''}
+          </div>
+        </div>
+        <button type="button" class="rule-del" data-del-rule="${r.id}" title="Archive rule">&times;</button>
+      </div>
+    `;
+  }).join('');
+
+  grid.querySelectorAll('[data-edit-rule]').forEach(el => {
+    el.addEventListener('click', () => {
+      editingRuleId = Number(el.dataset.editRule);
+      renderRulesStrip();
+      const inp = document.getElementById('hq-edit-title-' + editingRuleId);
+      if (inp) inp.focus();
+    });
+  });
+  grid.querySelectorAll('[data-cancel-rule]').forEach(el => {
+    el.addEventListener('click', () => {
+      editingRuleId = null;
+      renderRulesStrip();
+    });
+  });
+  grid.querySelectorAll('[data-save-rule]').forEach(el => {
+    el.addEventListener('click', async () => {
+      const id = Number(el.dataset.saveRule);
+      const title = (document.getElementById('hq-edit-title-' + id).value || '').trim();
+      const body = (document.getElementById('hq-edit-body-' + id).value || '').trim();
+      if (!title) return;
+      editingRuleId = null;
+      await mutateRules({ action: 'update', id, title, body });
+    });
+  });
+  grid.querySelectorAll('[data-del-rule]').forEach(el => {
+    el.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const id = Number(el.dataset.delRule);
+      await mutateRules({ action: 'archive', id });
+    });
+  });
+}
+
+async function fetchLiveRules() {
+  try {
+    const cached = localStorage.getItem(RULES_CACHE_KEY);
+    if (cached) {
+      rulesState = JSON.parse(cached);
+      renderRulesStrip();
+    }
+  } catch (e) {}
+  try {
+    const r = await fetch('/api/v1/personal-rules', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d && d.ok && Array.isArray(d.rules)) {
+      rulesState = d;
+      try { localStorage.setItem(RULES_CACHE_KEY, JSON.stringify(d)); } catch (e) {}
+      renderRulesStrip();
+    }
+  } catch (e) {}
+}
+
+async function mutateRules(payload) {
+  try {
+    const r = await fetch('/api/v1/personal-rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (d && d.snapshot) {
+      rulesState = d.snapshot;
+      try { localStorage.setItem(RULES_CACHE_KEY, JSON.stringify(rulesState)); } catch (e) {}
+      renderRulesStrip();
+    }
+    return d;
+  } catch (e) {
+    return { ok: false };
+  }
+}
+
+function openAddRuleComposer() {
+  if (activeCategory !== 'all' && activeCategory !== 'exec' && activeCategory !== 'rules') {
+    selectCategory('all', 'all', 'All Boards & Services');
+  }
+  try { localStorage.setItem(RULES_COLLAPSED_KEY, '0'); } catch (e) {}
+  syncRulesCollapseUI();
+  const form = document.getElementById('rulesAddForm');
+  form.classList.add('open');
+  document.getElementById('rulesAddInput').focus();
+}
+
+document.getElementById('toggleAddRuleBtn').addEventListener('click', () => {
+  try { localStorage.setItem(RULES_COLLAPSED_KEY, '0'); } catch (e) {}
+  syncRulesCollapseUI();
+  const form = document.getElementById('rulesAddForm');
+  const isOpen = form.classList.toggle('open');
+  if (isOpen) document.getElementById('rulesAddInput').focus();
+});
+document.getElementById('topbarAddRuleBtn').addEventListener('click', openAddRuleComposer);
+
+document.getElementById('cancelAddRuleBtn').addEventListener('click', () => {
+  document.getElementById('rulesAddForm').classList.remove('open');
+});
+
+document.getElementById('collapseRulesBtn').addEventListener('click', () => {
+  let cur = false;
+  try { cur = localStorage.getItem(RULES_COLLAPSED_KEY) === '1'; } catch (e) {}
+  try { localStorage.setItem(RULES_COLLAPSED_KEY, cur ? '0' : '1'); } catch (e) {}
+  syncRulesCollapseUI();
+});
+
+document.getElementById('rulesAddForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById('rulesAddInput');
+  const text = (inp.value || '').trim();
+  if (!text) return;
+  inp.disabled = true;
+  try {
+    const d = await mutateRules({ action: 'add', text });
+    if (d && d.ok) {
+      inp.value = '';
+      document.getElementById('rulesAddForm').classList.remove('open');
+    }
+  } finally {
+    inp.disabled = false;
+  }
+});
+
+syncRulesCollapseUI();
+renderGrid();
+fetchLiveRules();
+probeAll();
+</script>
+</body>
+</html>
