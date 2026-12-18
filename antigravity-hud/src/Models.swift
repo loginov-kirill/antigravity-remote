@@ -81,6 +81,34 @@ enum ChatPhase: Equatable {
     }
 }
 
+enum ChatRuntimeSource: String, Codable, Equatable {
+    case mac = "mac"
+    case cloud = "cloud"
+
+    var badgeLabel: String {
+        switch self {
+        case .mac:   return "Mac"
+        case .cloud: return "Cloud"
+        }
+    }
+}
+
+enum HUDFleetScope: String, CaseIterable, Codable, Identifiable {
+    case all = "all"
+    case mac = "mac"
+    case cloud = "cloud"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .all:   return "All"
+        case .mac:   return "Mac"
+        case .cloud: return "Cloud 24/7"
+        }
+    }
+}
+
 struct ChatActivity: Identifiable, Equatable {
     let id: String
     var title: String
@@ -103,6 +131,19 @@ struct ChatActivity: Identifiable, Equatable {
     var isPinned: Bool = false
     var colorTag: String? = nil
     var isDone: Bool = false
+    var runtimeSource: ChatRuntimeSource = .mac
+    var remoteConversationId: String? = nil
+
+    var isCloud: Bool {
+        runtimeSource == .cloud
+    }
+
+    var backendConversationId: String {
+        if let remoteConversationId, !remoteConversationId.isEmpty {
+            return remoteConversationId
+        }
+        return id
+    }
 
     var hasError: Bool {
         guard let errorText else { return false }
@@ -353,6 +394,21 @@ final class HUDSettings: ObservableObject {
         didSet { defaults.set(pushNtfyTopic, forKey: "pushNtfyTopic") }
     }
 
+    /// Show live 24/7 Cloud Bridge agents alongside local Mac agents inside the desktop HUD widget
+    @Published var showCloudAgentsInHUD: Bool {
+        didSet { defaults.set(showCloudAgentsInHUD, forKey: "hudShowCloudAgentsV1") }
+    }
+
+    /// Active runtime filter inside the HUD drawer ("all", "mac", or "cloud")
+    @Published var hudFleetScope: HUDFleetScope {
+        didSet { defaults.set(hudFleetScope.rawValue, forKey: "hudFleetScopeV1") }
+    }
+
+    /// Show the quiet model quota remaining & burn-rate bar at the top of the expanded HUD drawer
+    @Published var showQuotaBarInHUD: Bool {
+        didSet { defaults.set(showQuotaBarInHUD, forKey: "hudShowQuotaBarV1") }
+    }
+
     var savedTopRightX: Double? {
         get { defaults.object(forKey: "savedTopRightX") as? Double }
         set {
@@ -480,6 +536,15 @@ final class HUDSettings: ObservableObject {
         if defaults.object(forKey: "voiceBringAntigravityToFront") == nil {
             defaults.set(true, forKey: "voiceBringAntigravityToFront")
         }
+        if defaults.object(forKey: "hudShowCloudAgentsV1") == nil {
+            defaults.set(true, forKey: "hudShowCloudAgentsV1")
+        }
+        if defaults.string(forKey: "hudFleetScopeV1") == nil {
+            defaults.set(HUDFleetScope.all.rawValue, forKey: "hudFleetScopeV1")
+        }
+        if defaults.object(forKey: "hudShowQuotaBarV1") == nil {
+            defaults.set(true, forKey: "hudShowQuotaBarV1")
+        }
 
         self.isHUDVisible = defaults.bool(forKey: "isHUDVisible")
         let rawDock = defaults.string(forKey: "hudDockPositionV1") ?? HUDDockPosition.top.rawValue
@@ -517,5 +582,9 @@ final class HUDSettings: ObservableObject {
         self.voicePlayChime = defaults.bool(forKey: "voicePlayChime")
         self.voiceBringAntigravityToFront = defaults.bool(forKey: "voiceBringAntigravityToFront")
         self.pushNtfyTopic = defaults.string(forKey: "pushNtfyTopic") ?? ""
+        self.showCloudAgentsInHUD = defaults.bool(forKey: "hudShowCloudAgentsV1")
+        let rawScope = defaults.string(forKey: "hudFleetScopeV1") ?? HUDFleetScope.all.rawValue
+        self.hudFleetScope = HUDFleetScope(rawValue: rawScope) ?? .all
+        self.showQuotaBarInHUD = defaults.bool(forKey: "hudShowQuotaBarV1")
     }
 }

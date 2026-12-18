@@ -693,6 +693,26 @@ class AgyWorkspaceCatalog:
 
     def __init__(self, cfg: BridgeConfig) -> None:
         self.cfg = cfg
+        self._projects_cache: Optional[Tuple[float, int, Dict[str, ProjectEntry], Dict[str, ProjectEntry]]] = None
+        self._uri_remap_cache: Dict[str, Tuple[Optional[Path], str]] = {}
+
+    def remap_uri_cached(self, raw_uri: str) -> Tuple[Optional[Path], str]:
+        uri = (raw_uri or "").strip()
+        if not uri:
+            return (None, "")
+        cached = self._uri_remap_cache.get(uri)
+        if cached is not None:
+            return cached
+        mapped = self._remap_uri_to_local_path(uri)
+        if mapped is None:
+            res = (None, "")
+        else:
+            key_str = str(mapped.resolve()) if mapped.exists() else str(mapped)
+            res = (mapped, key_str)
+        if len(self._uri_remap_cache) > 4096:
+            self._uri_remap_cache.clear()
+        self._uri_remap_cache[uri] = res
+        return res
 
     def _remap_uri_to_local_path(self, raw_uri: str) -> Optional[Path]:
         uri = (raw_uri or "").strip()
@@ -721,6 +741,19 @@ class AgyWorkspaceCatalog:
 
     def load_projects(self) -> Tuple[Dict[str, ProjectEntry], Dict[str, ProjectEntry]]:
         """Return `(projects_by_id, projects_by_workspace_str)`."""
+        projects_dir = self.cfg.gemini_config_dir / "projects"
+        pdir_mtime_ns = 0
+        try:
+            if projects_dir.is_dir():
+                pdir_mtime_ns = projects_dir.stat().st_mtime_ns
+        except OSError:
+            pdir_mtime_ns = 0
+        now_mono = time.monotonic()
+        if self._projects_cache is not None:
+            cached_mono, cached_mtime_ns, cached_by_id, cached_by_ws = self._projects_cache
+            if pdir_mtime_ns == cached_mtime_ns and (now_mono - cached_mono) < 3.0:
+                return cached_by_id, cached_by_ws
+
         sidecar_pids: Set[str] = set()
         sidecar_names: Set[str] = set()
         cfg_json_path = self.cfg.gemini_config_dir / "config.json"
@@ -819,6 +852,7 @@ class AgyWorkspaceCatalog:
                     by_ws[resolved_str] = entry
                     by_name_lower[child.name.lower()] = entry
 
+        self._projects_cache = (now_mono, pdir_mtime_ns, by_id, by_ws)
         return by_id, by_ws
 
     def resolve_project(self, project_id_or_name: str) -> ProjectEntry:
@@ -891,6 +925,93 @@ class AgyTranscriptInspector:
         self.cfg = cfg
         self.catalog = catalog
         self._analytics_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+        self._db_rows_cache: Dict[str, Tuple[Tuple[int, int], Dict[str, Dict[str, Any]]]] = {}
+        self._outcome_cache: Dict[str, Tuple[int, int, str, str]] = {}
+
+    @staticmethod
+    def _clean_outcome_line(raw: str) -> str:
+        s = (raw or "").strip()
+        s = s.replace("\\$", "$")
+        s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+        s = re.sub(r"`([^`]+)`", r"\1", s)
+        s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+        s = re.sub(r"(?<!\w)/(?:Users|home|var|etc|srv|tmp)/[^\s,;)]+", "", s)
+        s = re.sub(r"\b\d+/\d+\s*(?:tests?|тест\w*)\b[^.,;]*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s{2,}", " ", s).strip(" -–—:;,")
+        return s.strip()
+
+    def resolve_outcome_summary(
+        self,
+        chat_id: str,
+        app_data_dir: str,
+        mod_ts: float,
+        step_count: int,
+    ) -> Tuple[str, str]:
+        """Fast O(1) 32 KB tail extractor for `TL;DR` and `Action` / `От тебя` callouts (Lesson #32)."""
+        mod_sec = int(mod_ts)
+        cached = self._outcome_cache.get(chat_id)
+        if cached is not None and cached[0] == mod_sec and cached[1] == step_count:
+            return cached[2], cached[3]
+
+        summary_text = ""
+        action_text = ""
+        t_path = self.find_transcript_path(chat_id, app_data_dir)
+        if t_path and t_path.is_file():
+            try:
+                size = t_path.stat().st_size
+                read_len = min(size, 32768)
+                with t_path.open("rb") as fh:
+                    if size > read_len:
+                        fh.seek(size - read_len)
+                        chunk = fh.read(read_len)
+                        nl = chunk.find(b"\n")
+                        if nl >= 0:
+                            chunk = chunk[nl + 1 :]
+                    else:
+                        chunk = fh.read()
+                last_assistant = ""
+                for raw_line in reversed(chunk.splitlines()):
+                    if not raw_line.strip():
+                        continue
+                    try:
+                        obj = json.loads(raw_line.decode("utf-8", errors="replace"))
+                    except Exception:
+                        continue
+                    if str(obj.get("type") or "") == "PLANNER_RESPONSE":
+                        content = str(obj.get("content") or "").strip()
+                        if content:
+                            last_assistant = content
+                            break
+                if last_assistant:
+                    first_substantive = ""
+                    for line in last_assistant.splitlines():
+                        s = line.strip()
+                        if not s or s.startswith("```") or s.startswith("#"):
+                            continue
+                        s_unbullet = re.sub(r"^[-*•]\s+", "", s).strip()
+                        m_tldr = re.match(r"^(?:\*\*)?TL;DR:?(?:\*\*)?:?\s*(.+)$", s_unbullet, re.IGNORECASE)
+                        if m_tldr and not summary_text:
+                            summary_text = self._clean_outcome_line(m_tldr.group(1))
+                            continue
+                        m_act = re.match(
+                            r"^(?:\*\*)?(?:От тебя|Action(?:\s+needed)?):?(?:\*\*)?:?\s*(.+)$",
+                            s_unbullet,
+                            re.IGNORECASE,
+                        )
+                        if m_act and not action_text:
+                            action_text = self._clean_outcome_line(m_act.group(1))
+                            continue
+                        if not first_substantive and len(s_unbullet) >= 12:
+                            first_substantive = self._clean_outcome_line(s_unbullet)
+                    if not summary_text and first_substantive:
+                        summary_text = first_substantive[:220]
+            except OSError:
+                pass
+
+        if len(self._outcome_cache) > 1024:
+            self._outcome_cache.clear()
+        self._outcome_cache[chat_id] = (mod_sec, step_count, summary_text, action_text)
+        return summary_text, action_text
 
     def _candidate_db_paths(self) -> List[Path]:
         out: List[Path] = []
@@ -930,55 +1051,81 @@ class AgyTranscriptInspector:
         return None
 
     def load_db_conversations(self) -> Dict[str, Dict[str, Any]]:
-        """Read root (`nesting_depth == 0`) rows from `conversation_summaries.db` with busy retries."""
+        """Read root (`nesting_depth == 0`) rows from `conversation_summaries.db` with WAL mtime caching."""
         merged: Dict[str, Dict[str, Any]] = {}
+        cli_dir_resolved = str(self.cfg.agy_cli_dir.resolve()) if self.cfg.agy_cli_dir.exists() else str(self.cfg.agy_cli_dir)
         for db_path in reversed(self._candidate_db_paths()):  # CLI overrides older Desktop snapshot on duplicate ID
-            uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
-            for attempt in range(3):
-                conn: Optional[sqlite3.Connection] = None
-                try:
-                    conn = sqlite3.connect(uri, uri=True, timeout=2.0)
-                    conn.row_factory = sqlite3.Row
-                    rows = conn.execute(
-                        """
-                        SELECT conversation_id, title, preview, step_count, last_modified_time,
-                               workspace_uris, status, project_id, parent_conversation_id,
-                               nesting_depth, not_fully_idle, killed, last_user_input_time, app_data_dir
-                        FROM conversation_summaries
-                        WHERE nesting_depth = 0 AND killed = 0
-                        ORDER BY last_modified_time DESC
-                        """
-                    ).fetchall()
-                    for r in rows:
-                        cid = str(r["conversation_id"])
-                        mod_ts = parse_iso_timestamp(str(r["last_modified_time"]))
-                        prev = merged.get(cid)
-                        if prev and prev["last_modified_ts"] > mod_ts:
-                            continue
-                        merged[cid] = {
-                            "chat_id": cid,
-                            "title": str(r["title"] or "").strip(),
-                            "preview": str(r["preview"] or "").strip(),
-                            "step_count": int(r["step_count"] or 0),
-                            "last_modified_ts": mod_ts or time.time(),
-                            "workspace_uris": str(r["workspace_uris"] or ""),
-                            "status": str(r["status"] or ""),
-                            "project_id": str(r["project_id"] or ""),
-                            "not_fully_idle": bool(r["not_fully_idle"]),
-                            "last_user_input_ts": parse_iso_timestamp(str(r["last_user_input_time"])),
-                            "app_data_dir": str(r["app_data_dir"] or str(db_path.parent)),
-                        }
-                    break
-                except sqlite3.OperationalError:
-                    time.sleep(0.08 * (attempt + 1))
-                except Exception:
-                    break
-                finally:
-                    if conn is not None:
-                        try:
-                            conn.close()
-                        except Exception:
-                            pass
+            db_key = str(db_path)
+            is_cli_db = (
+                db_path.parent.name == "antigravity-cli"
+                or (db_path.parent.exists() and str(db_path.parent.resolve()) == cli_dir_resolved)
+            )
+            sig = (0, 0)
+            try:
+                st_main = db_path.stat().st_mtime_ns
+                wal_path = Path(f"{db_key}-wal")
+                st_wal = wal_path.stat().st_mtime_ns if wal_path.exists() else 0
+                sig = (st_main, st_wal)
+            except OSError:
+                sig = (0, 0)
+
+            cached_entry = self._db_rows_cache.get(db_key)
+            if cached_entry is not None and sig != (0, 0) and cached_entry[0] == sig:
+                per_db_rows = cached_entry[1]
+            else:
+                per_db_rows = {}
+                uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
+                for attempt in range(3):
+                    conn: Optional[sqlite3.Connection] = None
+                    try:
+                        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+                        conn.row_factory = sqlite3.Row
+                        rows = conn.execute(
+                            """
+                            SELECT conversation_id, title, preview, step_count, last_modified_time,
+                                   workspace_uris, status, project_id, parent_conversation_id,
+                                   nesting_depth, not_fully_idle, killed, last_user_input_time, app_data_dir
+                            FROM conversation_summaries
+                            WHERE nesting_depth = 0 AND killed = 0
+                            ORDER BY last_modified_time DESC
+                            """
+                        ).fetchall()
+                        for r in rows:
+                            cid = str(r["conversation_id"])
+                            mod_ts = parse_iso_timestamp(str(r["last_modified_time"]))
+                            per_db_rows[cid] = {
+                                "chat_id": cid,
+                                "title": str(r["title"] or "").strip(),
+                                "preview": str(r["preview"] or "").strip(),
+                                "step_count": int(r["step_count"] or 0),
+                                "last_modified_ts": mod_ts or time.time(),
+                                "workspace_uris": str(r["workspace_uris"] or ""),
+                                "status": str(r["status"] or ""),
+                                "project_id": str(r["project_id"] or ""),
+                                "not_fully_idle": bool(r["not_fully_idle"]),
+                                "last_user_input_ts": parse_iso_timestamp(str(r["last_user_input_time"])),
+                                "app_data_dir": str(r["app_data_dir"] or str(db_path.parent)),
+                                "is_cli_db": is_cli_db,
+                            }
+                        if sig != (0, 0):
+                            self._db_rows_cache[db_key] = (sig, per_db_rows)
+                        break
+                    except sqlite3.OperationalError:
+                        time.sleep(0.08 * (attempt + 1))
+                    except Exception:
+                        break
+                    finally:
+                        if conn is not None:
+                            try:
+                                conn.close()
+                            except Exception:
+                                pass
+
+            for cid, row_dict in per_db_rows.items():
+                prev = merged.get(cid)
+                if prev and prev["last_modified_ts"] > row_dict["last_modified_ts"]:
+                    continue
+                merged[cid] = row_dict
         return merged
 
     def _build_media_item(self, chat_id: str, raw_target: str, label: str = "") -> Optional[Dict[str, str]]:
@@ -2689,8 +2836,14 @@ class LinuxDevTunnelManager:
     def __init__(self, reserved_port: int = 17389) -> None:
         self.reserved_port = reserved_port
         self.tunnels: Dict[int, Tuple[str, asyncio.subprocess.Process]] = {}
+        self._ports_cache: Dict[bool, Tuple[float, List[Dict[str, Any]]]] = {}
 
-    def list_ports(self, include_system: bool = False) -> List[Dict[str, Any]]:
+    def list_ports(self, include_system: bool = False, force: bool = False) -> List[Dict[str, Any]]:
+        now_mono = time.monotonic()
+        if not force:
+            cached = self._ports_cache.get(include_system)
+            if cached is not None and (now_mono - cached[0]) < 12.0:
+                return cached[1]
         ports: List[Dict[str, Any]] = []
         seen: Set[int] = set()
         try:
@@ -2739,6 +2892,7 @@ class LinuxDevTunnelManager:
         except Exception:
             pass
         ports.sort(key=lambda x: x["port"])
+        self._ports_cache[include_system] = (now_mono, ports)
         return ports
 
     def active_tunnels(self) -> List[Dict[str, Any]]:
@@ -2873,6 +3027,7 @@ class AntigravityLinuxBridge:
         all_ids = set(db_convos.keys()) | set(local_convos.keys()) | set(self.sessions.sessions.keys())
         non_archived: List[Dict[str, Any]] = []
         archived_list: List[Dict[str, Any]] = []
+        now_ts = time.time()
 
         for cid in all_ids:
             if cid.startswith("pending-") or cid in deleted_ids:
@@ -2893,9 +3048,9 @@ class AntigravityLinuxBridge:
                     or str(loc_r.get("workspace_path") or "")
                     or str(db_r.get("workspace_uris") or "").split(",")[0].strip()
                 )
-                mapped = self.catalog._remap_uri_to_local_path(ws_cand)
-                if mapped:
-                    proj_entry = by_ws.get(str(mapped.resolve()) if mapped.exists() else str(mapped))
+                _, key_str = self.catalog.remap_uri_cached(ws_cand)
+                if key_str:
+                    proj_entry = by_ws.get(key_str)
             if proj_entry:
                 pid = proj_entry.project_id
                 pname = proj_entry.name
@@ -2922,7 +3077,7 @@ class AntigravityLinuxBridge:
                     sess.last_modified_ts if sess else 0.0,
                     sess.started_at_ts if sess else 0.0,
                 )
-                or time.time()
+                or now_ts
             )
             started_ts = float(
                 (sess.started_at_ts if sess else 0.0)
@@ -2936,6 +3091,7 @@ class AntigravityLinuxBridge:
             action_icon = "bubble.left"
             active_subagents = 0
             pending_q_text = ""
+            pending_q_options: List[str] = []
             error_text = ""
 
             if sess and sess.turn_active:
@@ -2944,7 +3100,9 @@ class AntigravityLinuxBridge:
                 action_icon = sess.action_icon
                 active_subagents = sess.active_subagents
                 if sess.pending_questions:
-                    pending_q_text = str(sess.pending_questions[0].get("question") or "")
+                    q0 = sess.pending_questions[0]
+                    pending_q_text = str(q0.get("question") or "")
+                    pending_q_options = [str(o) for o in (q0.get("options") or [])]
             elif sess and sess.agent_error:
                 phase = "waitingForUser"
                 error_text = str(sess.agent_error.get("message") or "Agent terminated due to error")
@@ -2952,7 +3110,9 @@ class AntigravityLinuxBridge:
                 action_icon = "exclamationmark.triangle.fill"
             elif sess and sess.pending_questions:
                 phase = "waitingForUser"
-                pending_q_text = str(sess.pending_questions[0].get("question") or "")
+                q0 = sess.pending_questions[0]
+                pending_q_text = str(q0.get("question") or "")
+                pending_q_options = [str(o) for o in (q0.get("options") or [])]
                 current_action = "Waiting for reply"
                 action_icon = "questionmark.circle.fill"
             elif sess and sess.phase == "completed":
@@ -2963,12 +3123,20 @@ class AntigravityLinuxBridge:
                     action_icon = "checkmark.circle.fill"
                 else:
                     phase = "idle"
-            elif str(db_r.get("status") or "").endswith("_RUNNING"):
+            elif str(db_r.get("status") or "").endswith("_RUNNING") and (now_ts - mod_ts) < 900.0:
                 phase = "running"
                 current_action = "Working..."
                 action_icon = "sparkles"
+            elif (
+                (cid in local_convos or bool(db_r.get("is_cli_db")))
+                and (now_ts - mod_ts) < 7200.0
+                and mod_ts > seen_completed_ts.get(cid, 0.0)
+            ):
+                phase = "completed"
+                current_action = "Response ready"
+                action_icon = "checkmark.circle.fill"
 
-            item = {
+            item: Dict[str, Any] = {
                 "id": cid,
                 "title": title,
                 "projectName": pname,
@@ -2981,6 +3149,7 @@ class AntigravityLinuxBridge:
                 "startedAt": utc_now_iso(started_ts) if started_ts > 0 else "",
                 "lastModifiedAt": utc_now_iso(mod_ts),
                 "pendingQuestionText": pending_q_text,
+                "pendingQuestionOptions": pending_q_options,
                 "errorText": error_text,
                 "isPinned": cid in pinned_ids,
                 "colorTag": colors.get(cid, ""),
@@ -3012,6 +3181,35 @@ class AntigravityLinuxBridge:
         active_chats_raw.sort(key=lambda c: (phase_rank.get(c["phase"], 9), -c["_mod_ts"], c["id"]))
 
         idle_chats_raw = [c for c in non_archived if c["phase"] == "idle"]
+
+        # Enrich visible active/completed + top 20 recent chats with O(1) cached TL;DR & Action outcome summaries
+        for ch in active_chats_raw:
+            if ch["phase"] == "completed":
+                sum_txt, act_txt = self.inspector.resolve_outcome_summary(
+                    ch["id"],
+                    str(ch.get("_app_data_dir") or ""),
+                    float(ch.get("_mod_ts") or 0.0),
+                    int(ch.get("stepCount") or 1),
+                )
+                if sum_txt:
+                    ch["summaryText"] = sum_txt
+                if act_txt:
+                    ch["actionNeededText"] = act_txt
+                    ch["currentAction"] = "Action needed"
+                elif sum_txt:
+                    ch["currentAction"] = "TL;DR ready"
+        for ch in idle_chats_raw[:20]:
+            sum_txt, act_txt = self.inspector.resolve_outcome_summary(
+                ch["id"],
+                str(ch.get("_app_data_dir") or ""),
+                float(ch.get("_mod_ts") or 0.0),
+                int(ch.get("stepCount") or 1),
+            )
+            if sum_txt:
+                ch["summaryText"] = sum_txt
+            if act_txt:
+                ch["actionNeededText"] = act_txt
+
         today_prefix = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         today_idle = [self._strip_internal_fields(c) for c in idle_chats_raw if c["lastModifiedAt"].startswith(today_prefix)]
         pinned_chats = [self._strip_internal_fields(c) for c in non_archived if c["isPinned"]]
@@ -3635,6 +3833,10 @@ class AntigravityLinuxBridge:
         # POST /api/chats/read-all
         if method == "POST" and path == "/api/chats/read-all":
             now = time.time()
+            non_archived, _, _ = self._collect_all_chats()
+            for ch in non_archived:
+                if ch.get("phase") == "completed":
+                    self.store.mark_seen_completed(str(ch["id"]), now)
             for cid, sess in self.sessions.sessions.items():
                 if sess.phase == "completed":
                     sess.phase = "idle"

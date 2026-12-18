@@ -424,9 +424,10 @@ final class HUDPanelController {
         }
 
         let hiddenByFullscreen = !settings.isPinnedOnTop && !settings.dockPosition.isDocked && isFullscreenWindowActive(on: screen)
+        let hasCloudItems = settings.showCloudAgentsInHUD && !CloudFleetMonitor.shared.activeItems.isEmpty
         let shouldShow = settings.isHUDVisible
             && !hiddenByFullscreen
-            && (!monitor.items.isEmpty || settings.alwaysShowWhenIdle || isComposingInline || settings.isDrawerPinnedOpen)
+            && (!monitor.items.isEmpty || hasCloudItems || settings.alwaysShowWhenIdle || isComposingInline || settings.isDrawerPinnedOpen)
         if shouldShow {
             recalculateSizeAndPosition()
             panel.alphaValue = 1.0
@@ -653,6 +654,27 @@ final class HUDPanelController {
             }
             .store(in: &cancellables)
 
+        CloudFleetMonitor.shared.$activeItems
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateVisibilityAndPosition()
+            }
+            .store(in: &cancellables)
+
+        CloudFleetMonitor.shared.$recentItems
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.recalculateSizeAndPosition()
+            }
+            .store(in: &cancellables)
+
+        QuotaBurnMonitor.shared.$primaryBucket
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.recalculateSizeAndPosition()
+            }
+            .store(in: &cancellables)
+
         Publishers.MergeMany(
             settings.$isHUDVisible.map { _ in () }.eraseToAnyPublisher(),
             settings.$alwaysShowWhenIdle.map { _ in () }.eraseToAnyPublisher(),
@@ -660,7 +682,10 @@ final class HUDPanelController {
             settings.$isCollapsedToPill.map { _ in () }.eraseToAnyPublisher(),
             settings.$isListExpanded.map { _ in () }.eraseToAnyPublisher(),
             settings.$isDrawerPinnedOpen.map { _ in () }.eraseToAnyPublisher(),
-            settings.$expandDockedOnHover.map { _ in () }.eraseToAnyPublisher()
+            settings.$expandDockedOnHover.map { _ in () }.eraseToAnyPublisher(),
+            settings.$showCloudAgentsInHUD.map { _ in () }.eraseToAnyPublisher(),
+            settings.$hudFleetScope.map { _ in () }.eraseToAnyPublisher(),
+            settings.$showQuotaBarInHUD.map { _ in () }.eraseToAnyPublisher()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
