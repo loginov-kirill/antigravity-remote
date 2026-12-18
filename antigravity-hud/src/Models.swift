@@ -605,7 +605,7 @@ final class HUDSettings: ObservableObject {
             defaults.set("uh, uhh, uhhh, um, umm, ummm, erm, hmm, hmmm, oh oh", forKey: "voiceBlacklistedWordsV1")
         }
         if defaults.object(forKey: "voicePostProcessLongMessagesV1") == nil {
-            defaults.set(true, forKey: "voicePostProcessLongMessagesV1")
+            defaults.set(false, forKey: "voicePostProcessLongMessagesV1")
         }
         if defaults.object(forKey: "voiceEditSelectedTextEnabledV1") == nil {
             defaults.set(true, forKey: "voiceEditSelectedTextEnabledV1")
