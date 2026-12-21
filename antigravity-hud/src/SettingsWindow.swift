@@ -897,6 +897,28 @@ private struct HUDSettingsWindowView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 10) {
                 settingsCard {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Agent App")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                            Text("The widget shows this app's chats, and the new-chat hotkey opens a chat there.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                        Spacer()
+                        Picker("", selection: $settings.agentProvider) {
+                            ForEach(HUDAgentProvider.allCases) { provider in
+                                Text(provider.label).tag(provider)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
+                }
+
+                settingsCard {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("Widget Dock Position")
@@ -1154,7 +1176,7 @@ private struct HUDSettingsWindowView: View {
                         Spacer()
                         Picker("", selection: $settings.voiceOutputMode) {
                             Text("Smart Paste at Cursor (Any App)").tag("smart_paste")
-                            Text("Open New Antigravity Chat").tag("new_chat")
+                            Text(settings.isClaudeCodeMode ? "Open New Claude Code Chat" : "Open New Antigravity Chat").tag("new_chat")
                         }
                         .labelsHidden()
                         .frame(width: 215)

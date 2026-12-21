@@ -424,10 +424,12 @@ final class HUDPanelController {
         }
 
         let hiddenByFullscreen = !settings.isPinnedOnTop && !settings.dockPosition.isDocked && isFullscreenWindowActive(on: screen)
-        let hasCloudItems = settings.showCloudAgentsInHUD && !CloudFleetMonitor.shared.activeItems.isEmpty
+        let isClaudeMode = settings.isClaudeCodeMode
+        let hasCloudItems = !isClaudeMode && settings.showCloudAgentsInHUD && !CloudFleetMonitor.shared.activeItems.isEmpty
+        let hasProviderItems = isClaudeMode ? !ClaudeCodeMonitor.shared.items.isEmpty : !monitor.items.isEmpty
         let shouldShow = settings.isHUDVisible
             && !hiddenByFullscreen
-            && (!monitor.items.isEmpty || hasCloudItems || settings.alwaysShowWhenIdle || isComposingInline || settings.isDrawerPinnedOpen)
+            && (hasProviderItems || hasCloudItems || settings.alwaysShowWhenIdle || isComposingInline || settings.isDrawerPinnedOpen)
         if shouldShow {
             recalculateSizeAndPosition()
             panel.alphaValue = 1.0
@@ -658,6 +660,20 @@ final class HUDPanelController {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateVisibilityAndPosition()
+            }
+            .store(in: &cancellables)
+
+        ClaudeCodeMonitor.shared.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateVisibilityAndPosition()
+            }
+            .store(in: &cancellables)
+
+        settings.$agentProvider
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateVisibilityAndPosition() }
             }
             .store(in: &cancellables)
 
