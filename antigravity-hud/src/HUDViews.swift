@@ -131,6 +131,7 @@ struct HUDRootView: View {
     @ObservedObject var portsMonitor = LocalPortsMonitor.shared
     @ObservedObject var voice = VoiceWakeManager.shared
     @ObservedObject var cloudMonitor = CloudFleetMonitor.shared
+    @ObservedObject var claudeMonitor = ClaudeCodeMonitor.shared
     @ObservedObject var quotaMonitor = QuotaBurnMonitor.shared
     var onLayoutChanged: () -> Void
     var onRequestKeyboardFocus: () -> Void
@@ -157,8 +158,12 @@ struct HUDRootView: View {
     @State private var lastStatusCycleId: String? = nil
     @FocusState private var isNewChatFieldFocused: Bool
 
+    private var isClaudeMode: Bool {
+        settings.agentProvider == .claudeCode
+    }
+
     private var isCloudActiveInUI: Bool {
-        settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
+        !isClaudeMode && settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
     }
 
     private var effectiveScope: HUDFleetScope {
@@ -166,15 +171,18 @@ struct HUDRootView: View {
     }
 
     private var combinedRunningCount: Int {
-        monitor.runningCount + (isCloudActiveInUI ? cloudMonitor.runningCount : 0)
+        if isClaudeMode { return claudeMonitor.runningCount }
+        return monitor.runningCount + (isCloudActiveInUI ? cloudMonitor.runningCount : 0)
     }
 
     private var combinedWaitingCount: Int {
-        monitor.waitingCount + (isCloudActiveInUI ? cloudMonitor.waitingCount : 0)
+        if isClaudeMode { return claudeMonitor.waitingCount }
+        return monitor.waitingCount + (isCloudActiveInUI ? cloudMonitor.waitingCount : 0)
     }
 
     private var combinedCompletedCount: Int {
-        monitor.completedCount + (isCloudActiveInUI ? cloudMonitor.completedCount : 0)
+        if isClaudeMode { return claudeMonitor.completedCount }
+        return monitor.completedCount + (isCloudActiveInUI ? cloudMonitor.completedCount : 0)
     }
 
     private var combinedActiveCount: Int {
@@ -191,6 +199,7 @@ struct HUDRootView: View {
     }
 
     private var unifiedActiveItems: [ChatActivity] {
+        if isClaudeMode { return claudeMonitor.items }
         guard isCloudActiveInUI && !cloudMonitor.activeItems.isEmpty else {
             return monitor.items
         }
@@ -209,6 +218,7 @@ struct HUDRootView: View {
     }
 
     private var scopedActiveItems: [ChatActivity] {
+        if isClaudeMode { return claudeMonitor.items }
         switch effectiveScope {
         case .all:
             return unifiedActiveItems
@@ -379,7 +389,12 @@ struct HUDRootView: View {
         }
         lastStatusCycleId = chosen.id
 
-        if chosen.isCloud {
+        if chosen.isClaudeCode {
+            claudeMonitor.activateConversation(chosen)
+            if !settings.isDrawerPinnedOpen {
+                onCollapseHoverAfterAction()
+            }
+        } else if chosen.isCloud {
             if isCloudActiveInUI && settings.hudFleetScope == .mac {
                 settings.hudFleetScope = .all
             }
@@ -399,6 +414,7 @@ struct HUDRootView: View {
         DockedStatusStripView(
             monitor: monitor,
             cloudMonitor: cloudMonitor,
+            claudeMonitor: claudeMonitor,
             settings: settings,
             dockPosition: settings.dockPosition,
             vertical: vertical,
@@ -415,6 +431,10 @@ struct HUDRootView: View {
                 }
             },
             onClearAllCompleted: {
+                if isClaudeMode {
+                    _ = claudeMonitor.clearAllCompleted()
+                    return
+                }
                 _ = monitor.clearAllCompleted()
                 if isCloudActiveInUI {
                     _ = cloudMonitor.clearAllCompleted()
@@ -555,13 +575,19 @@ struct HUDRootView: View {
                     holdSeconds: settings.completionHoldSeconds,
                     autoExpandTriggerId: $autoExpandCardId,
                     onSelect: {
-                        monitor.activateConversation(chat)
+                        if chat.isClaudeCode {
+                            claudeMonitor.activateConversation(chat)
+                        } else {
+                            monitor.activateConversation(chat)
+                        }
                         if settings.dockPosition.isDocked && !settings.isDrawerPinnedOpen {
                             onCollapseHoverAfterAction()
                         }
                     },
                     onDismiss: {
-                        if chat.isCloud {
+                        if chat.isClaudeCode {
+                            claudeMonitor.dismissChat(chat.id)
+                        } else if chat.isCloud {
                             cloudMonitor.dismissCloudChat(chat)
                         } else {
                             monitor.dismissChat(chat.id)
@@ -1306,10 +1332,15 @@ struct HUDRootView: View {
         newChatError = nil
         let targetProjectId = selectedProjectId
         let dispatchToCloud = (newChatTargetRuntime == .cloud && isCloudActiveInUI)
+        let dispatchToClaude = isClaudeMode
         Task {
             let ok: Bool
             let errMsg: String?
-            if dispatchToCloud {
+            if dispatchToClaude {
+                let cRes = claudeMonitor.openNewSession(prompt: text)
+                ok = cRes.ok
+                errMsg = cRes.error
+            } else if dispatchToCloud {
                 let cRes = await cloudMonitor.createNewConversation(projectId: targetProjectId, text: text)
                 ok = cRes.ok
                 errMsg = cRes.error
@@ -1883,6 +1914,7 @@ struct StatusChipHitOverlay: NSViewRepresentable {
 struct DockedStatusStripView: View {
     @ObservedObject var monitor: AntigravityMonitor
     @ObservedObject var cloudMonitor: CloudFleetMonitor
+    @ObservedObject var claudeMonitor: ClaudeCodeMonitor
     @ObservedObject var settings: HUDSettings
     let dockPosition: HUDDockPosition
     let vertical: Bool
@@ -1900,20 +1932,27 @@ struct DockedStatusStripView: View {
     private let waitingColor = Color(red: 1.0, green: 0.60, blue: 0.08)
     private let completedColor = Color(red: 0.19, green: 0.82, blue: 0.35)
 
+    private var isClaudeMode: Bool {
+        settings.agentProvider == .claudeCode
+    }
+
     private var includeCloud: Bool {
-        settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
+        !isClaudeMode && settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
     }
 
     private var runningTotal: Int {
-        monitor.runningCount + (includeCloud ? cloudMonitor.runningCount : 0)
+        if isClaudeMode { return claudeMonitor.runningCount }
+        return monitor.runningCount + (includeCloud ? cloudMonitor.runningCount : 0)
     }
 
     private var waitingTotal: Int {
-        monitor.waitingCount + (includeCloud ? cloudMonitor.waitingCount : 0)
+        if isClaudeMode { return claudeMonitor.waitingCount }
+        return monitor.waitingCount + (includeCloud ? cloudMonitor.waitingCount : 0)
     }
 
     private var completedTotal: Int {
-        monitor.completedCount + (includeCloud ? cloudMonitor.completedCount : 0)
+        if isClaudeMode { return claudeMonitor.completedCount }
+        return monitor.completedCount + (includeCloud ? cloudMonitor.completedCount : 0)
     }
 
     var body: some View {
@@ -1956,11 +1995,28 @@ struct DockedStatusStripView: View {
                 }
             }
 
-            if !monitor.items.isEmpty || (includeCloud && !cloudMonitor.activeItems.isEmpty) {
+            if !monitor.items.isEmpty || (includeCloud && !cloudMonitor.activeItems.isEmpty) || (isClaudeMode && !claudeMonitor.items.isEmpty) {
                 Divider()
             }
 
-            if cloudMonitor.isConfigured {
+            Menu("Agent App") {
+                ForEach(HUDAgentProvider.allCases) { provider in
+                    Button {
+                        settings.agentProvider = provider
+                    } label: {
+                        HStack {
+                            Label(provider.label, systemImage: provider.icon)
+                            if settings.agentProvider == provider {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            if cloudMonitor.isConfigured && !isClaudeMode {
                 Button {
                     settings.showCloudAgentsInHUD.toggle()
                 } label: {
@@ -2034,6 +2090,10 @@ struct DockedStatusStripView: View {
         let cellHeight: CGFloat = targetHeight >= 24 ? 22.0 : 20.0
 
         return HStack(spacing: isTopBar ? 2 : 0) {
+            if isClaudeMode {
+                claudeModeBadge
+            }
+
             statusSegment(
                 category: .running,
                 count: runningTotal,
@@ -2237,7 +2297,23 @@ struct DockedStatusStripView: View {
         .frame(width: 10, height: 10)
     }
 
+    /// Small marker on the strip so it is obvious the widget shows Claude Code sessions.
+    private var claudeModeBadge: some View {
+        Image(systemName: HUDAgentProvider.claudeCode.icon)
+            .font(.system(size: 8.5, weight: .bold))
+            .foregroundStyle(Color(red: 0.85, green: 0.47, blue: 0.34))
+            .frame(width: 14, height: 14)
+            .help("Showing Claude Code sessions. Right-click to switch the agent app.")
+    }
+
     private func statusTooltip(for category: AntigravityMonitor.QuickStatusCategory, count: Int) -> String {
+        if isClaudeMode {
+            switch category {
+            case .running:   return count > 0 ? "\(count) Claude Code sessions working, click to open" : "No Claude Code sessions working"
+            case .waiting:   return count > 0 ? "\(count) Claude Code sessions waiting for you, click to open" : "No Claude Code sessions waiting"
+            case .completed: return count > 0 ? "\(count) finished Claude Code sessions you haven't opened, click to open" : "No unread Claude Code results"
+            }
+        }
         switch category {
         case .running:
             guard count > 0 else { return "0 running agents" }
@@ -2318,7 +2394,9 @@ struct ChatCardView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             withAnimation(.easeOut(duration: 0.1)) { isPressed = false }
         }
-        if chat.isCloud {
+        if chat.isClaudeCode {
+            onSelect()
+        } else if chat.isCloud {
             if chat.phase == .waitingForUser {
                 toggleReplyDrawer()
             } else {
@@ -2362,7 +2440,16 @@ struct ChatCardView: View {
 
                     // Line 2: Cloud 24/7 badge (if remote) + Project tag · Current live step + Subagents
                     HStack(spacing: 4.5) {
-                        if chat.isCloud {
+                        if chat.isClaudeCode {
+                            Text("Claude")
+                                .font(.system(size: 9, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color(red: 0.98, green: 0.66, blue: 0.52))
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(Color(red: 0.85, green: 0.47, blue: 0.34).opacity(0.22))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .fixedSize()
+                        } else if chat.isCloud {
                             HStack(spacing: 2.5) {
                                 Image(systemName: "icloud.fill")
                                     .font(.system(size: 7.5, weight: .semibold))
@@ -2433,7 +2520,11 @@ struct ChatCardView: View {
 
                 // Inline Question Preview + Quick Reply for waitingForUser cards
                 if chat.phase == .waitingForUser {
-                    waitingQuestionSection
+                    if chat.isClaudeCode {
+                        claudeWaitingSection
+                    } else {
+                        waitingQuestionSection
+                    }
                 }
 
                 // Automatic 2-line TL;DR & Action Needed highlight for completed cards
@@ -2484,8 +2575,10 @@ struct ChatCardView: View {
             // Top-right contextual action buttons (Color Tag + Stop / Preview / Quick Reply + Dismiss)
             if showsActionButtons {
                 HStack(spacing: 4) {
-                    colorTagMenuButton
-                    contextualSecondaryButton
+                    if !chat.isClaudeCode {
+                        colorTagMenuButton
+                        contextualSecondaryButton
+                    }
 
                     if isHovered {
                         Button(action: onDismiss) {
@@ -2664,6 +2757,26 @@ struct ChatCardView: View {
     }
 
     // MARK: - Waiting-for-User Question Preview & Inline Quick Reply
+
+    /// Claude Code sessions are answered in the Claude app itself: show the ask, tap opens the session.
+    @ViewBuilder
+    private var claudeWaitingSection: some View {
+        if let question = chat.pendingQuestionText, !question.isEmpty {
+            HStack(alignment: .top, spacing: 5) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.orange.opacity(0.75))
+                    .frame(width: 2)
+                Text(question)
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 2)
+            .contentShape(Rectangle())
+            .onTapGesture { onSelect() }
+        }
+    }
 
     @ViewBuilder
     private var waitingQuestionSection: some View {
@@ -3121,6 +3234,10 @@ struct ChatCardView: View {
     }
 
     private func togglePreview() {
+        if chat.isClaudeCode {
+            onSelect()
+            return
+        }
         let opening = !isPreviewExpanded
         cloudFollowUpError = nil
         withAnimation(.easeOut(duration: 0.16)) {
@@ -3189,6 +3306,10 @@ struct ChatCardView: View {
     }
 
     private func toggleReplyDrawer() {
+        if chat.isClaudeCode {
+            onSelect()
+            return
+        }
         let opening = !isReplyOpen
         replyError = nil
         withAnimation(.easeOut(duration: 0.16)) {

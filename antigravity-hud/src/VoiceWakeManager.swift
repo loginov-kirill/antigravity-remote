@@ -568,6 +568,20 @@ final class VoiceWakeManager: ObservableObject {
 
     /// Processes already-transcribed text (e.g. from POST /api/voice/new-chat) using smart project routing and opens a new Antigravity chat.
     func dispatchExternalVoiceText(_ rawText: String) async -> (ok: Bool, projectName: String, prompt: String, error: String?) {
+        if HUDSettings.shared.isClaudeCodeMode {
+            let corrected = VoiceVocabularyManager.shared.apply(to: rawText)
+            let withoutWake = Self.matchWakeWord(in: corrected, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? corrected
+            let prompt = withoutWake.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isStandaloneCancelPhrase(prompt) {
+                return (false, "Claude Code", "", "Cancelled")
+            }
+            let res = ClaudeCodeMonitor.shared.openNewSession(prompt: prompt)
+            if res.ok {
+                VoiceChimePlayer.play(.send)
+                lastDispatchedSummary = prompt.isEmpty ? "[Claude Code] Opened new chat" : "[Claude Code] \(prompt.prefix(64))"
+            }
+            return (res.ok, "Claude Code", prompt, res.error)
+        }
         refreshCachedProjects()
         let correctedRaw = VoiceVocabularyManager.shared.apply(to: rawText)
         let activeProj = await AntigravityMonitor.shared.detectActiveDesktopProject()
@@ -1695,6 +1709,13 @@ final class VoiceWakeManager: ObservableObject {
             return
         }
 
+        if HUDSettings.shared.isClaudeCodeMode {
+            targetProjectId = ""
+            targetProjectName = "Claude Code"
+            liveTranscript = correctedLive
+            return
+        }
+
         let parsed = Self.parseVoiceDirective(
             rawText: correctedLive,
             defaultProject: defaultDesktopProject,
@@ -2049,6 +2070,11 @@ final class VoiceWakeManager: ObservableObject {
             return
         }
 
+        if HUDSettings.shared.isClaudeCodeMode {
+            await dispatchToClaudeCode(correctedText)
+            return
+        }
+
         let withoutWake = Self.matchWakeWord(in: correctedText, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? correctedText
         let parsed = Self.parseVoiceDirective(
             rawText: withoutWake,
@@ -2119,6 +2145,33 @@ final class VoiceWakeManager: ObservableObject {
                 phase = .error(res.error ?? "Failed to create chat")
                 scheduleOverlayDismiss(after: 2.6)
             }
+        }
+    }
+
+    /// Claude Code mode: open a new Claude Code session with the dictated prompt filled in.
+    private func dispatchToClaudeCode(_ text: String) async {
+        let withoutWake = Self.matchWakeWord(in: text, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? text
+        let prompt = withoutWake.trimmingCharacters(in: .whitespacesAndNewlines)
+        phase = .sending
+        targetProjectId = ""
+        targetProjectName = "Claude Code"
+        liveTranscript = prompt.isEmpty ? "Opening new Claude Code chat..." : prompt
+
+        let res = ClaudeCodeMonitor.shared.openNewSession(prompt: prompt)
+        if res.ok {
+            VoiceChimePlayer.play(.send)
+            if prompt.isEmpty {
+                lastDispatchedSummary = "[Claude Code] Opened new chat"
+                phase = .sent("Opened new Claude Code chat")
+            } else {
+                let preview = prompt.count > 64 ? String(prompt.prefix(64)) + "..." : prompt
+                lastDispatchedSummary = "[Claude Code] \(preview)"
+                phase = .sent("Sent to Claude Code")
+            }
+            scheduleOverlayDismiss(after: 1.1)
+        } else {
+            phase = .error(res.error ?? "Failed to open Claude Code")
+            scheduleOverlayDismiss(after: 2.4)
         }
     }
 

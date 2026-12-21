@@ -84,12 +84,40 @@ enum ChatPhase: Equatable {
 enum ChatRuntimeSource: String, Codable, Equatable {
     case mac = "mac"
     case cloud = "cloud"
+    case claudeCode = "claude_code"
 
     var badgeLabel: String {
         switch self {
-        case .mac:   return "Mac"
-        case .cloud: return "Cloud"
+        case .mac:        return "Mac"
+        case .cloud:      return "Cloud"
+        case .claudeCode: return "Claude"
         }
+    }
+}
+
+/// Which agent app the HUD widget, status strip and voice hotkeys drive.
+enum HUDAgentProvider: String, CaseIterable, Codable, Identifiable {
+    case antigravity = "antigravity"
+    case claudeCode = "claude_code"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .antigravity: return "Antigravity"
+        case .claudeCode:  return "Claude Code"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .antigravity: return "sparkles"
+        case .claudeCode:  return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    var toggled: HUDAgentProvider {
+        self == .antigravity ? .claudeCode : .antigravity
     }
 }
 
@@ -136,6 +164,10 @@ struct ChatActivity: Identifiable, Equatable {
 
     var isCloud: Bool {
         runtimeSource == .cloud
+    }
+
+    var isClaudeCode: Bool {
+        runtimeSource == .claudeCode
     }
 
     var backendConversationId: String {
@@ -213,6 +245,13 @@ final class HUDSettings: ObservableObject {
     @Published var isHUDVisible: Bool {
         didSet { defaults.set(isHUDVisible, forKey: "isHUDVisible") }
     }
+
+    /// Agent app the widget and voice hotkeys work with (Antigravity or Claude Code desktop)
+    @Published var agentProvider: HUDAgentProvider {
+        didSet { defaults.set(agentProvider.rawValue, forKey: "hudAgentProviderV1") }
+    }
+
+    var isClaudeCodeMode: Bool { agentProvider == .claudeCode }
 
     /// Dock placement on screen: Top Bar (Notch) by default, Left/Right/Bottom screen edges, or classic Floating
     @Published var dockPosition: HUDDockPosition {
@@ -673,6 +712,7 @@ final class HUDSettings: ObservableObject {
         self.voiceBringAntigravityToFront = defaults.bool(forKey: "voiceBringAntigravityToFront")
         self.pushNtfyTopic = defaults.string(forKey: "pushNtfyTopic") ?? ""
         self.showCloudAgentsInHUD = defaults.bool(forKey: "hudShowCloudAgentsV1")
+        self.agentProvider = HUDAgentProvider(rawValue: defaults.string(forKey: "hudAgentProviderV1") ?? "") ?? .antigravity
         let rawScope = defaults.string(forKey: "hudFleetScopeV1") ?? HUDFleetScope.all.rawValue
         self.hudFleetScope = HUDFleetScope(rawValue: rawScope) ?? .all
         self.showQuotaBarInHUD = defaults.bool(forKey: "hudShowQuotaBarV1")

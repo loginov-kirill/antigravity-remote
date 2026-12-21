@@ -44,6 +44,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             .store(in: &cancellables)
 
+        ClaudeCodeMonitor.shared.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusButtonAppearance()
+            }
+            .store(in: &cancellables)
+
+        HUDSettings.shared.$agentProvider
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateStatusButtonAppearance() }
+            }
+            .store(in: &cancellables)
+
         HUDSettings.shared.$showCloudAgentsInHUD
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -71,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         WatchBridgeServer.shared.start()
         RemoteTunnelManager.shared.startIfEnabled()
         CloudFleetMonitor.shared.start()
+        ClaudeCodeMonitor.shared.start()
         QuotaBurnMonitor.shared.start()
         AntigravityMonitor.shared.updateSleepAssertion()
         LocalPortsMonitor.shared.start()
@@ -86,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         LocalPortsMonitor.shared.stop()
         QuotaBurnMonitor.shared.stop()
         CloudFleetMonitor.shared.stop()
+        ClaudeCodeMonitor.shared.stop()
         RemoteTunnelManager.shared.stop()
         WatchBridgeServer.shared.stop()
         AntigravitySidebarPatcher.shared.stop()
@@ -125,10 +141,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         let monitor = AntigravityMonitor.shared
         let cloud = CloudFleetMonitor.shared
-        let includeCloud = HUDSettings.shared.showCloudAgentsInHUD
-        let combinedWaiting = monitor.waitingCount + (includeCloud ? cloud.waitingCount : 0)
-        let combinedActive = monitor.activeCount + (includeCloud ? (cloud.runningCount + cloud.waitingCount) : 0)
-        let hasAnyItems = !monitor.items.isEmpty || (includeCloud && !cloud.activeItems.isEmpty)
+        let claude = ClaudeCodeMonitor.shared
+        let isClaudeMode = HUDSettings.shared.isClaudeCodeMode
+        let includeCloud = !isClaudeMode && HUDSettings.shared.showCloudAgentsInHUD
+        let combinedWaiting = isClaudeMode ? claude.waitingCount : monitor.waitingCount + (includeCloud ? cloud.waitingCount : 0)
+        let combinedActive = isClaudeMode ? claude.activeCount : monitor.activeCount + (includeCloud ? (cloud.runningCount + cloud.waitingCount) : 0)
+        let hasAnyItems = isClaudeMode ? !claude.items.isEmpty : (!monitor.items.isEmpty || (includeCloud && !cloud.activeItems.isEmpty))
 
         let symbolName: String
         if VoiceWakeManager.shared.phase.isOverlayVisible {
@@ -168,10 +186,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let settings = HUDSettings.shared
         let monitor = AntigravityMonitor.shared
+        let isClaudeMode = settings.isClaudeCodeMode
+        let waitingCount = isClaudeMode ? ClaudeCodeMonitor.shared.waitingCount : monitor.waitingCount
+        let completedCount = isClaudeMode ? ClaudeCodeMonitor.shared.completedCount : monitor.completedCount
 
-        if monitor.waitingCount > 0 {
+        let providerItem = NSMenuItem(
+            title: "Agent App: \(settings.agentProvider.label) (switch to \(settings.agentProvider.toggled.label))",
+            action: #selector(toggleAgentProvider),
+            keyEquivalent: ""
+        )
+        providerItem.target = self
+        menu.addItem(providerItem)
+        menu.addItem(.separator())
+
+        if waitingCount > 0 {
             let openWaiting = NSMenuItem(
-                title: "🟠 Open Waiting Chat (\(monitor.waitingCount))",
+                title: "🟠 Open Waiting Chat (\(waitingCount))",
                 action: #selector(openNextWaitingChat),
                 keyEquivalent: ""
             )
@@ -179,9 +209,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(openWaiting)
         }
 
-        if monitor.completedCount > 0 {
+        if completedCount > 0 {
             let openCompleted = NSMenuItem(
-                title: "🟢 Open Completed Chat (\(monitor.completedCount))",
+                title: "🟢 Open Completed Chat (\(completedCount))",
                 action: #selector(openNextCompletedChat),
                 keyEquivalent: ""
             )
@@ -189,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(openCompleted)
         }
 
-        if monitor.waitingCount > 0 || monitor.completedCount > 0 {
+        if waitingCount > 0 || completedCount > 0 {
             menu.addItem(.separator())
         }
 
@@ -506,11 +536,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openNextWaitingChat() {
+        if HUDSettings.shared.isClaudeCodeMode {
+            ClaudeCodeMonitor.shared.cycle(.waiting)
+            return
+        }
         _ = AntigravityMonitor.shared.activateNextChat(for: .waiting)
     }
 
     @objc private func openNextCompletedChat() {
+        if HUDSettings.shared.isClaudeCodeMode {
+            ClaudeCodeMonitor.shared.cycle(.completed)
+            return
+        }
         _ = AntigravityMonitor.shared.activateNextChat(for: .completed)
+    }
+
+    @objc private func toggleAgentProvider() {
+        let settings = HUDSettings.shared
+        settings.agentProvider = settings.agentProvider.toggled
     }
 
     @objc private func toggleCompactPill() {
