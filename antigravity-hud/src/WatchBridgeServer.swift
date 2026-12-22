@@ -375,7 +375,11 @@ final class WatchBridgeServer {
         }
     }
 
-    private func dispatchParsedRequest(_ parsed: HTTPRequest, rawBuffer: Data, on connection: NWConnection) {
+    private func dispatchParsedRequest(_ parsedRequest: HTTPRequest, rawBuffer: Data, on connection: NWConnection) {
+        var tagged = parsedRequest
+        tagged.peerIsLoopback = Self.isLoopbackPeer(connection)
+        let parsed = tagged
+
         if parsed.method == "GET" && parsed.path == "/api/stream" {
             if Self.isAuthorized(parsed) {
                 self.handleSSEConnection(on: connection)
@@ -470,6 +474,8 @@ final class WatchBridgeServer {
         let headers: [String: String]
         let body: Data
         let consumedByteCount: Int
+        /// Set from the socket's real peer address (never from headers) right after parsing.
+        var peerIsLoopback: Bool = false
     }
 
     private struct HTTPResponse {
@@ -700,27 +706,43 @@ final class WatchBridgeServer {
 
     // MARK: - External Tunnel Auth
 
+    /// True only when the TCP peer is this Mac (127.0.0.0/8, ::1 or IPv4-mapped loopback).
+    /// The Host header is client-controlled, so it is never used for this decision.
+    private static func isLoopbackPeer(_ connection: NWConnection) -> Bool {
+        let endpoint = connection.currentPath?.remoteEndpoint ?? connection.endpoint
+        guard case let .hostPort(host, _) = endpoint else { return false }
+        switch host {
+        case .ipv4(let addr):
+            return addr.isLoopback
+        case .ipv6(let addr):
+            if addr.isLoopback { return true }
+            if let mapped = addr.asIPv4 { return mapped.isLoopback }
+            return false
+        default:
+            return false
+        }
+    }
+
     private static func isExternalRequest(_ req: HTTPRequest) -> Bool {
+        // Tunnel traffic (cloudflared) arrives on loopback but carries forwarding headers.
         if req.headers["cf-connecting-ip"] != nil || req.headers["cf-ray"] != nil || req.headers["x-forwarded-for"] != nil {
             return true
         }
-        if let host = req.headers["host"]?.lowercased() {
-            let cleanHost = host.split(separator: ":").first.map(String.init) ?? host
-            let isLocal = cleanHost == "localhost"
-                || cleanHost == "127.0.0.1"
-                || cleanHost.hasSuffix(".local")
-                || cleanHost.hasPrefix("192.168.")
-                || cleanHost.hasPrefix("10.")
-                || cleanHost.hasPrefix("172.")
-            if !isLocal {
-                return true
-            }
-        }
-        return false
+        // Everything that is not from this Mac (LAN, Tailscale, tunnel) must present the token.
+        return !req.peerIsLoopback
+    }
+
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count { diff |= a[i] ^ b[i] }
+        return diff == 0
     }
 
     private static func isAuthorized(_ req: HTTPRequest) -> Bool {
-        // Local Wi-Fi / localhost requests remain seamless without token
+        // Only requests from this Mac itself stay tokenless
         if !isExternalRequest(req) {
             return true
         }
@@ -729,13 +751,14 @@ final class WatchBridgeServer {
 
         if let auth = req.headers["authorization"], auth.lowercased().hasPrefix("bearer ") {
             let token = String(auth.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if token == expected { return true }
+            if constantTimeEquals(token, expected) { return true }
         }
         if let headerToken = req.headers["x-bridge-token"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           headerToken == expected {
+           constantTimeEquals(headerToken, expected) {
             return true
         }
-        if let queryToken = req.query["token"], queryToken == expected {
+        // Kept for the mobile web dashboard image links; remove once they move to headers.
+        if let queryToken = req.query["token"], constantTimeEquals(queryToken, expected) {
             return true
         }
         return false
