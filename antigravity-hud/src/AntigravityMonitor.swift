@@ -6376,6 +6376,113 @@ final class AntigravityMonitor: ObservableObject {
         return (false, "No active Antigravity window")
     }
 
+    /// Inserts dictated text directly at the caret inside the active Antigravity Desktop composer without submitting.
+    func insertDictationIntoFocusedComposer(text: String) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let portFiles = [
+                "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
+                "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
+                "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
+            ]
+            var candidatePorts: [Int] = []
+            for file in portFiles {
+                if let content = try? String(contentsOfFile: file, encoding: .utf8),
+                   let firstLine = content.components(separatedBy: .newlines).first,
+                   let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
+                   port > 0, !candidatePorts.contains(port) {
+                    candidatePorts.append(port)
+                }
+            }
+            guard !candidatePorts.isEmpty else { return false }
+
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 1.2
+            cfg.timeoutIntervalForResource = 2.5
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+
+            for port in candidatePorts {
+                guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
+                      let (data, _) = try? await session.data(from: listURL),
+                      let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                    continue
+                }
+                let validPages = targets.filter { t in
+                    let type = t["type"] as? String ?? ""
+                    let url = t["url"] as? String ?? ""
+                    return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
+                }
+                guard let topPage = validPages.first,
+                      let wsStr = topPage["webSocketDebuggerUrl"] as? String,
+                      let wsURL = URL(string: wsStr) else {
+                    continue
+                }
+
+                let ws = session.webSocketTask(with: wsURL)
+                ws.resume()
+                defer { ws.cancel(with: .normalClosure, reason: nil) }
+
+                func cdpCall(id: Int, method: String, params: [String: Any] = [:]) async -> [String: Any]? {
+                    let payload: [String: Any] = ["id": id, "method": method, "params": params]
+                    guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+                          let jsonStr = String(data: jsonData, encoding: .utf8) else {
+                        return nil
+                    }
+                    do {
+                        try await ws.send(.string(jsonStr))
+                        for _ in 0..<20 {
+                            let msg = try await ws.receive()
+                            if case .string(let s) = msg,
+                               let d = s.data(using: .utf8),
+                               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                               (obj["id"] as? Int) == id {
+                                return obj
+                            }
+                        }
+                    } catch {
+                        return nil
+                    }
+                    return nil
+                }
+
+                let focusExpr = """
+                (() => {
+                  const active = document.activeElement;
+                  if (active && (active.isContentEditable || active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+                    return true;
+                  }
+                  const el = document.querySelector('[contenteditable="true"][aria-label="Message input"]')
+                    || document.querySelector('[contenteditable="true"][role="combobox"]')
+                    || document.querySelector('[contenteditable="true"]');
+                  if (!el) return false;
+                  el.focus();
+                  const sel = window.getSelection();
+                  if (sel && sel.rangeCount === 0) {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    range.collapse(false);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                  }
+                  return true;
+                })()
+                """
+                let focusRes = await cdpCall(id: 1, method: "Runtime.evaluate", params: [
+                    "expression": focusExpr,
+                    "returnByValue": true
+                ])
+                let focused = ((focusRes?["result"] as? [String: Any])?["result"] as? [String: Any])?["value"] as? Bool ?? false
+                guard focused else { continue }
+
+                if await cdpCall(id: 2, method: "Input.insertText", params: ["text": text]) != nil {
+                    return true
+                }
+            }
+            return false
+        }.value
+    }
+
     nonisolated private static func sendMessageViaCDP(
         conversationId: String,
         projectId: String,
