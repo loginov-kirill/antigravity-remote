@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync doctor test-doctor
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync doctor test-doctor phone-status phone-ship phone-watch phone-ota
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -59,3 +59,18 @@ doctor:
 
 test-doctor:
 	/usr/bin/python3 -m unittest discover -s tests -p "test_*.py" -v
+
+# Ship a Release build to the iPhone over whichever transport is alive: USB,
+# Wi-Fi via CoreDevice, or over the internet with an OTA manifest on the Mac's
+# Tailscale HTTPS name. `phone-status` explains what each tier can do right now.
+phone-status:
+	./scripts/agy-phone-install.sh status
+
+phone-ship:
+	./scripts/agy-phone-install.sh ship
+
+phone-watch:
+	./scripts/agy-phone-install.sh watch
+
+phone-ota:
+	./scripts/agy-phone-install.sh ota
