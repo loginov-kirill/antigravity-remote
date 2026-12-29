@@ -183,6 +183,7 @@ final class CloudFleetMonitor: ObservableObject {
     }
 
     private func clearPublishedState(newState: ConnectionState) {
+        let hadAny = !activeItems.isEmpty || runningCount != 0 || waitingCount != 0 || completedCount != 0
         connectionState = newState
         if !activeItems.isEmpty { activeItems = [] }
         if !recentItems.isEmpty { recentItems = [] }
@@ -190,6 +191,9 @@ final class CloudFleetMonitor: ObservableObject {
         if runningCount != 0 { runningCount = 0 }
         if waitingCount != 0 { waitingCount = 0 }
         if completedCount != 0 { completedCount = 0 }
+        if hadAny {
+            WatchBridgeServer.shared.broadcastStatusUpdate()
+        }
     }
 
     // MARK: - On-Demand Refresh & Live SSE Stream
@@ -410,12 +414,16 @@ final class CloudFleetMonitor: ObservableObject {
         let nextCompleted = parsedActive.filter { $0.phase.isCompleted }.count
         let nextRunning = parsedActive.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
 
-        if activeItems != parsedActive { activeItems = parsedActive }
+        var didChangeFleet = false
+        if activeItems != parsedActive { activeItems = parsedActive; didChangeFleet = true }
         if recentItems != parsedRecent { recentItems = parsedRecent }
         cloudProjects = projList
-        if runningCount != nextRunning { runningCount = nextRunning }
-        if waitingCount != nextWaiting { waitingCount = nextWaiting }
-        if completedCount != nextCompleted { completedCount = nextCompleted }
+        if runningCount != nextRunning { runningCount = nextRunning; didChangeFleet = true }
+        if waitingCount != nextWaiting { waitingCount = nextWaiting; didChangeFleet = true }
+        if completedCount != nextCompleted { completedCount = nextCompleted; didChangeFleet = true }
+        if didChangeFleet {
+            WatchBridgeServer.shared.broadcastStatusUpdate()
+        }
     }
 
     private static func phasePriorityRank(_ phase: ChatPhase) -> Int {
@@ -721,6 +729,7 @@ final class CloudFleetMonitor: ObservableObject {
         waitingCount = activeItems.filter { $0.phase == .waitingForUser }.count
         completedCount = activeItems.filter { $0.phase.isCompleted }.count
         runningCount = activeItems.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
+        WatchBridgeServer.shared.broadcastStatusUpdate()
     }
 
     private static func encodePathSegment(_ raw: String) -> String {

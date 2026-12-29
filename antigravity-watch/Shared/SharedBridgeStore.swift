@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Security
 
@@ -245,13 +246,41 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
         cloudFallbackMode != .macOnly && !cloudBaseURL.isEmpty
     }
 
+    public static func localDeviceHasActiveTailscaleTunnel() -> Bool {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return false }
+        defer { freeifaddrs(ifaddr) }
+
+        for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
+            let interface = ptr.pointee
+            guard let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            guard (Int32(interface.ifa_flags) & IFF_UP) != 0 else { continue }
+            let name = String(cString: interface.ifa_name)
+            guard name.hasPrefix("utun") || name.hasPrefix("tailscale") || name.hasPrefix("ipsec") else { continue }
+
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let saLen = socklen_t(addr.pointee.sa_len)
+            if getnameinfo(addr, saLen, &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: hostname)
+                let parts = ip.split(separator: ".").compactMap { Int($0) }
+                if parts.count == 4 && parts[0] == 100 && parts[1] >= 64 && parts[1] <= 127 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     public var candidateBaseURLs: [(base: String, isLAN: Bool)] {
         let mesh = tailscaleBaseURL
-        let lan = lanBaseURL
+        let rawLAN = lanBaseURL
+        let hasLocalMesh = Self.localDeviceHasActiveTailscaleTunnel()
+        let lan = (Self.isTailscaleMeshEndpoint(rawLAN) && !hasLocalMesh) ? "" : rawLAN
         let remote = remoteBaseURL
         var list: [(String, Bool)] = []
-        // Tailscale WireGuard mesh works across both AP-isolated Wi-Fi and 5G/LTE with <15ms latency
-        if !mesh.isEmpty {
+        // Only try Tailscale WireGuard mesh first when this device has an active Tailscale utun* interface;
+        // on watchOS (BLE-proxied via iPhone) try remote Named Tunnel / LAN first, keeping mesh as last fallback.
+        if !mesh.isEmpty && hasLocalMesh {
             list.append((mesh, true))
         }
         if preferInternet {
@@ -261,6 +290,11 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
             if !lan.isEmpty && !list.contains(where: { $0.0 == lan }) { list.append((lan, true)) }
             if !remote.isEmpty && !list.contains(where: { $0.0 == remote }) { list.append((remote, false)) }
         }
+        #if os(watchOS)
+        if !mesh.isEmpty && !list.contains(where: { $0.0 == mesh }) {
+            list.append((mesh, true))
+        }
+        #endif
         return list
     }
 
@@ -823,6 +857,41 @@ public enum SharedBridgeStore {
         let idx = (list.firstIndex(where: { $0.id == primary.id }) ?? 0) + 1
         return (primary, cat, idx, max(1, list.count))
     }
+
+    // MARK: - Compact Bidirectional Watch <-> iPhone Widget Snapshot Sync (<4 KB over WCSession)
+
+    private struct CompactWatchSyncEnvelope: Codable, Sendable {
+        let source: String
+        let snapshot: SharedWidgetSnapshot
+    }
+
+    public static func statusCountsSignature(for snapshot: SharedWidgetSnapshot) -> String {
+        let top = snapshot.activeChats.first
+        return "\(snapshot.isConnected)|\(snapshot.isCloudFallback)|\(snapshot.effectiveRunningCount)|\(snapshot.effectiveWaitingCount)|\(snapshot.effectiveCompletedCount)|\(top?.id ?? ""):\(top?.phase ?? "")"
+    }
+
+    public static func encodeWatchSyncJSONString(snapshot: SharedWidgetSnapshot, source: String) -> String? {
+        var compact = snapshot
+        compact.activeChats = Array(snapshot.activeChats.prefix(16))
+        compact.recentChats = Array(snapshot.recentChats.prefix(3))
+        compact.projects = []
+        compact.modelQuotas = []
+        let envelope = CompactWatchSyncEnvelope(source: source, snapshot: compact)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(envelope) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func decodeWatchSyncJSONString(_ jsonString: String) -> (source: String, snapshot: SharedWidgetSnapshot)? {
+        guard let data = jsonString.data(using: .utf8) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let decoded = try? decoder.decode(CompactWatchSyncEnvelope.self, from: data) else {
+            return nil
+        }
+        return (decoded.source, decoded.snapshot)
+    }
 }
 
 // MARK: - Encrypted Cloud Rendezvous Resolver (Zero-QR Auto-Discovery over Internet)
@@ -1022,6 +1091,24 @@ public enum SharedBridgeAPI {
         return URLSession(configuration: cfg)
     }()
 
+    private static let widgetFastLANSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.25
+        cfg.timeoutIntervalForResource = 2.2
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
+    private static let widgetRemoteSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4.2
+        cfg.timeoutIntervalForResource = 7.5
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     private static let remoteSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 12.0
@@ -1031,6 +1118,14 @@ public enum SharedBridgeAPI {
         return URLSession(configuration: cfg)
     }()
 
+    private static func isEncryptedOrLoopbackOrMeshURL(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "https" { return true }
+        let host = url.host?.lowercased() ?? ""
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" { return true }
+        return SharedBridgeCredentials.isTailscaleMeshEndpoint(url.absoluteString)
+    }
+
     private static func makeRequest(
         url: URL,
         method: String = "GET",
@@ -1039,12 +1134,29 @@ public enum SharedBridgeAPI {
     ) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
         if let timeout {
             req.timeoutInterval = timeout
         }
         let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            if isEncryptedOrLoopbackOrMeshURL(url) {
+                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            } else {
+                let tsStr = String(Int64(Date().timeIntervalSince1970))
+                let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
+                let rawPath = url.path.isEmpty ? "/" : url.path
+                let canonicalPath = rawPath.removingPercentEncoding ?? rawPath
+                let msg = "agy-v1:\(method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
+                let mac = HMAC<SHA256>.authenticationCode(
+                    for: Data(msg.utf8),
+                    using: SymmetricKey(data: Data(tok.utf8))
+                )
+                let sigHex = mac.map { String(format: "%02x", $0) }.joined()
+                req.setValue(tsStr, forHTTPHeaderField: "X-Bridge-Ts")
+                req.setValue(String(nonce), forHTTPHeaderField: "X-Bridge-Nonce")
+                req.setValue(sigHex, forHTTPHeaderField: "X-Bridge-Sig")
+            }
         }
         return req
     }
@@ -1054,9 +1166,12 @@ public enum SharedBridgeAPI {
         method: String = "GET",
         contentType: String? = nil,
         body: Data? = nil,
-        timeout: TimeInterval? = nil
+        timeout: TimeInterval? = nil,
+        fastWidgetBudget: Bool = false
     ) async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
         var creds = SharedBridgeStore.loadCredentials()
+        let activeLANSession = fastWidgetBudget ? widgetFastLANSession : fastLANSession
+        let activeRemoteSession = fastWidgetBudget ? widgetRemoteSession : remoteSession
 
         func tryCloudCandidate() async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
             let cloudBase = creds.cloudBaseURL
@@ -1069,7 +1184,7 @@ public enum SharedBridgeAPI {
                 req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
             req.httpBody = body
-            if let (data, resp) = try? await remoteSession.data(for: req),
+            if let (data, resp) = try? await activeRemoteSession.data(for: req),
                let http = resp as? HTTPURLResponse {
                 if http.statusCode == 401 {
                     return (data, 401, cloudBase, true)
@@ -1085,7 +1200,7 @@ public enum SharedBridgeAPI {
             return await tryCloudCandidate()
         }
 
-        if creds.remoteBaseURL.isEmpty {
+        if creds.remoteBaseURL.isEmpty && creds.tailscaleBaseURL.isEmpty {
             if let beacon = await SharedRendezvousResolver.shared.resolveLatestEndpoint(
                 authToken: creds.authToken,
                 gistId: creds.rendezvousGistId,
@@ -1106,6 +1221,13 @@ public enum SharedBridgeAPI {
                     if !beacon.lan.isEmpty && beacon.lan != "127.0.0.1:17389" {
                         creds.hostAddress = beacon.lan
                         didChange = true
+                    }
+                    if let meshFromBeacon = beacon.mesh {
+                        let cleanMesh = SharedBridgeCredentials.normalizedBaseURL(from: meshFromBeacon)
+                        if !cleanMesh.isEmpty && creds.tailscaleBaseURL != cleanMesh {
+                            creds.tailscaleAddress = cleanMesh
+                            didChange = true
+                        }
                     }
                     if !beacon.host.isEmpty {
                         creds.hostName = beacon.host
@@ -1133,7 +1255,9 @@ public enum SharedBridgeAPI {
                 req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
             req.httpBody = body
-            let sess = (candidate.isLAN && candidates.count > 1 && method == "GET") ? fastLANSession : remoteSession
+            let sess = (candidate.isLAN && (candidates.count > 1 || fastWidgetBudget) && method == "GET")
+                ? activeLANSession
+                : activeRemoteSession
             do {
                 let (data, resp) = try await sess.data(for: req)
                 guard let http = resp as? HTTPURLResponse else { continue }
@@ -1182,7 +1306,7 @@ public enum SharedBridgeAPI {
                         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
                     }
                     req.httpBody = body
-                    if let (data, resp) = try? await remoteSession.data(for: req),
+                    if let (data, resp) = try? await activeRemoteSession.data(for: req),
                        let http = resp as? HTTPURLResponse,
                        (200..<500).contains(http.statusCode) {
                         return (data, http.statusCode, freshRemote, false)
@@ -1202,25 +1326,53 @@ public enum SharedBridgeAPI {
     // MARK: - Status + Quotas Refresh
 
     public static func fetchStatusAndSaveSnapshot() async -> SharedWidgetSnapshot? {
-        guard let res = await performWithFailover(pathAndQuery: "/api/status", method: "GET"),
+        guard let res = await performWithFailover(
+            pathAndQuery: "/api/status?lite=1",
+            method: "GET",
+            fastWidgetBudget: true
+        ),
               res.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: res.data) as? [String: Any],
               (obj["ok"] as? Bool) == true else {
             if var existing = SharedBridgeStore.loadSnapshot(), existing.isConnected {
-                existing.isConnected = false
-                existing.updatedAt = Date()
-                SharedBridgeStore.saveSnapshot(existing)
+                // Avoid flashing "Offline" on a single transient Watch BLE hiccup (<90s old snapshot)
+                if Date().timeIntervalSince(existing.updatedAt) > 90 {
+                    existing.isConnected = false
+                    existing.updatedAt = Date()
+                    SharedBridgeStore.saveSnapshot(existing)
+                }
             }
             return nil
         }
 
-        if !res.isCloud,
-           let advertisedCloud = (obj["cloudFallbackURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !advertisedCloud.isEmpty {
+        if !res.isCloud {
             var creds = SharedBridgeStore.loadCredentials()
-            let cleanCloud = SharedBridgeCredentials.normalizedBaseURL(from: advertisedCloud, defaultHTTPS: true)
-            if !cleanCloud.isEmpty && creds.cloudBaseURL != cleanCloud {
-                creds.cloudFallbackURL = cleanCloud
+            var credsChanged = false
+            if let advertisedCloud = (obj["cloudFallbackURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !advertisedCloud.isEmpty {
+                let cleanCloud = SharedBridgeCredentials.normalizedBaseURL(from: advertisedCloud, defaultHTTPS: true)
+                if !cleanCloud.isEmpty && creds.cloudBaseURL != cleanCloud {
+                    creds.cloudFallbackURL = cleanCloud
+                    credsChanged = true
+                }
+            }
+            if let advertisedMesh = (obj["tailscaleURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !advertisedMesh.isEmpty {
+                let cleanMesh = SharedBridgeCredentials.normalizedBaseURL(from: advertisedMesh)
+                if !cleanMesh.isEmpty && creds.tailscaleBaseURL != cleanMesh {
+                    creds.tailscaleAddress = cleanMesh
+                    credsChanged = true
+                }
+            }
+            if let advertisedTunnel = (obj["tunnelURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               advertisedTunnel.hasPrefix("https://") {
+                let cleanTunnel = SharedBridgeCredentials.normalizedBaseURL(from: advertisedTunnel, defaultHTTPS: true)
+                if !cleanTunnel.isEmpty && cleanTunnel != creds.cloudBaseURL && creds.remoteBaseURL != cleanTunnel {
+                    creds.remoteURL = cleanTunnel
+                    credsChanged = true
+                }
+            }
+            if credsChanged {
                 SharedBridgeStore.saveCredentials(creds)
             }
         }
@@ -1228,6 +1380,7 @@ public enum SharedBridgeAPI {
         let existing = SharedBridgeStore.loadSnapshot()
         let hostName = (obj["hostName"] as? String) ?? existing?.hostName ?? "Mac"
         let activeCount = (obj["activeCount"] as? Int) ?? 0
+        let serverRunningCount = obj["runningCount"] as? Int
         let waitingCount = (obj["waitingCount"] as? Int) ?? 0
         let serverCompletedCount = obj["completedCount"] as? Int
         let localPortsCount = (obj["localPortsCount"] as? Int) ?? 0
@@ -1268,10 +1421,10 @@ public enum SharedBridgeAPI {
 
         let activeChats = parseChats(obj["chats"] as? [[String: Any]], 40)
         let recentChats = parseChats(obj["recentChats"] as? [[String: Any]], 8)
-        let runningCount = max(activeChats.filter(\.isWorking).count, max(0, activeCount - waitingCount))
+        let runningCount = serverRunningCount ?? activeChats.filter(\.isWorking).count
         let completedCount = serverCompletedCount ?? activeChats.filter(\.isCompleted).count
 
-        let projects: [SharedProjectSummary] = ((obj["projects"] as? [[String: Any]]) ?? []).prefix(12).compactMap { p in
+        let parsedProjects: [SharedProjectSummary] = ((obj["projects"] as? [[String: Any]]) ?? []).prefix(12).compactMap { p in
             guard let name = p["name"] as? String else { return nil }
             let pid = (p["projectId"] as? String) ?? name
             let id = (p["id"] as? String) ?? pid
@@ -1283,6 +1436,7 @@ public enum SharedBridgeAPI {
                 totalCount: (p["totalCount"] as? Int) ?? 0
             )
         }
+        let projects = parsedProjects.isEmpty ? (existing?.projects ?? []) : parsedProjects
 
         let snapshot = SharedWidgetSnapshot(
             hostName: hostName,

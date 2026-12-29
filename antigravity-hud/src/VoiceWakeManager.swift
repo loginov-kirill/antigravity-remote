@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 import AVFoundation
 import CoreAudio
@@ -325,15 +326,259 @@ enum VoiceAssistantPhase: Equatable {
     }
 }
 
+// MARK: - Dedicated `.userInteractive` Listen-Only CGEventTap Hotkey Thread
+// Runs on its own high-priority CFRunLoop independent of AppKit's Main RunLoop (`@MainActor`) so:
+// 1. `⌃⌘` / `⌃⌥` modifier chords are detected in ~0.15ms even under heavy UI/DB load;
+// 2. `MacDirectMicRecorder.preStartFromHID()` fires `AudioOutputUnitStart` immediately at ~0.15ms;
+// 3. `.listenOnly` (`kCGEventTapOptionListenOnly`) never blocks or slows down system keyboard typing.
+
+private final class RealtimeVoiceChordMonitor: @unchecked Sendable {
+    static let shared = RealtimeVoiceChordMonitor()
+
+    private let lock = NSLock()
+    private var tapThread: Thread?
+    private var tapRunLoop: CFRunLoop?
+    fileprivate var machPort: CFMachPort?
+    private var isActiveFlag: Bool = false
+
+    private var primaryChord: NSEvent.ModifierFlags? = nil
+    private var quickChatEnabled: Bool = false
+    private var canFastPreStartParakeet: Bool = false
+    private var preferBuiltInMic: Bool = true
+    private var primaryArmedInHID: Bool = false
+    private var quickArmedInHID: Bool = false
+
+    private init() {}
+
+    var isTapActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isActiveFlag
+    }
+
+    func updateRuntimeState(canPreStartParakeet: Bool, preferBuiltIn: Bool) {
+        lock.lock()
+        canFastPreStartParakeet = canPreStartParakeet
+        preferBuiltInMic = preferBuiltIn
+        if !canPreStartParakeet {
+            // Keep armed state intact while user holds key across transition into .listening
+        }
+        lock.unlock()
+    }
+
+    func startOrUpdate(primaryChord: NSEvent.ModifierFlags?, enableQuickNewChatChord: Bool) -> Bool {
+        lock.lock()
+        self.primaryChord = primaryChord
+        self.quickChatEnabled = enableQuickNewChatChord
+        self.primaryArmedInHID = false
+        self.quickArmedInHID = false
+        let alreadyRunning = (tapThread != nil && isActiveFlag)
+        lock.unlock()
+
+        guard primaryChord != nil || enableQuickNewChatChord else {
+            stop()
+            return false
+        }
+        if alreadyRunning {
+            return true
+        }
+
+        stop()
+
+        let readySem = DispatchSemaphore(value: 0)
+        let thread = Thread { [weak self] in
+            guard let self else {
+                readySem.signal()
+                return
+            }
+            let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+            let callback: CGEventTapCallBack = { _, type, event, refCon in
+                guard let refCon else { return Unmanaged.passUnretained(event) }
+                let monitor = Unmanaged<RealtimeVoiceChordMonitor>.fromOpaque(refCon).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let port = monitor.machPort {
+                        CGEvent.tapEnable(tap: port, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+                monitor.handleHIDEvent(type: type, event: event)
+                return Unmanaged.passUnretained(event)
+            }
+
+            guard let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .listenOnly,
+                eventsOfInterest: mask,
+                callback: callback,
+                userInfo: Unmanaged.passUnretained(self).toOpaque()
+            ),
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                self.lock.lock()
+                self.isActiveFlag = false
+                self.lock.unlock()
+                readySem.signal()
+                return
+            }
+
+            let rl = CFRunLoopGetCurrent()
+            self.lock.lock()
+            self.machPort = tap
+            self.tapRunLoop = rl
+            self.isActiveFlag = true
+            self.lock.unlock()
+
+            CFRunLoopAddSource(rl, source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            readySem.signal()
+            CFRunLoopRun()
+        }
+        thread.name = "com.solotounicorn.AntigravityHUD.VoiceHotkeyTap"
+        thread.qualityOfService = .userInteractive
+        lock.lock()
+        tapThread = thread
+        lock.unlock()
+        thread.start()
+        _ = readySem.wait(timeout: .now() + 0.040)
+        return isTapActive
+    }
+
+    func stop() {
+        lock.lock()
+        let port = machPort
+        let rl = tapRunLoop
+        machPort = nil
+        tapRunLoop = nil
+        tapThread = nil
+        isActiveFlag = false
+        primaryArmedInHID = false
+        quickArmedInHID = false
+        lock.unlock()
+
+        if let port {
+            CGEvent.tapEnable(tap: port, enable: false)
+            CFMachPortInvalidate(port)
+        }
+        if let rl {
+            CFRunLoopStop(rl)
+        }
+    }
+
+    private static func mapModifierFlags(_ cgFlags: CGEventFlags) -> NSEvent.ModifierFlags {
+        var out: NSEvent.ModifierFlags = []
+        if cgFlags.contains(.maskControl) { out.insert(.control) }
+        if cgFlags.contains(.maskCommand) { out.insert(.command) }
+        if cgFlags.contains(.maskAlternate) { out.insert(.option) }
+        if cgFlags.contains(.maskShift) { out.insert(.shift) }
+        return out
+    }
+
+    private func handleHIDEvent(type: CGEventType, event: CGEvent) {
+        let eventTime = Date()
+        if type == .keyDown {
+            var shouldCancelPreStart = false
+            lock.lock()
+            if primaryArmedInHID || quickArmedInHID {
+                primaryArmedInHID = false
+                quickArmedInHID = false
+                shouldCancelPreStart = true
+            }
+            lock.unlock()
+
+            if shouldCancelPreStart {
+                MacDirectMicRecorder.shared.cancelIfPreStartedOnly()
+            }
+            let mainRL = CFRunLoopGetMain()
+            CFRunLoopPerformBlock(mainRL, CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated {
+                    VoiceWakeManager.shared.handleRegularKeyDuringChord()
+                }
+            }
+            CFRunLoopWakeUp(mainRL)
+            return
+        }
+
+        guard type == .flagsChanged else { return }
+        let nsFlags = Self.mapModifierFlags(event.flags)
+        let allMods: NSEvent.ModifierFlags = [.control, .command, .option, .shift]
+        let mods = nsFlags.intersection(allMods)
+
+        var shouldPreStart = false
+        var shouldCancelPreStart = false
+        var preferBuiltIn = true
+
+        lock.lock()
+        preferBuiltIn = self.preferBuiltInMic
+
+        if let target = primaryChord {
+            let extra = allMods.subtracting(target)
+            if mods == target {
+                if !primaryArmedInHID {
+                    primaryArmedInHID = true
+                    if canFastPreStartParakeet {
+                        shouldPreStart = true
+                    }
+                }
+            } else if primaryArmedInHID {
+                if !mods.intersection(extra).isEmpty {
+                    primaryArmedInHID = false
+                    shouldCancelPreStart = true
+                } else if !mods.isSuperset(of: target) {
+                    primaryArmedInHID = false
+                }
+            }
+        }
+
+        if quickChatEnabled {
+            let target: NSEvent.ModifierFlags = [.control, .option]
+            let extra = allMods.subtracting(target)
+            if mods == target {
+                if !quickArmedInHID {
+                    quickArmedInHID = true
+                    if canFastPreStartParakeet {
+                        shouldPreStart = true
+                    }
+                }
+            } else if quickArmedInHID {
+                if !mods.intersection(extra).isEmpty {
+                    quickArmedInHID = false
+                    shouldCancelPreStart = true
+                } else if !mods.isSuperset(of: target) {
+                    quickArmedInHID = false
+                }
+            }
+        }
+        lock.unlock()
+
+        if shouldCancelPreStart {
+            MacDirectMicRecorder.shared.cancelIfPreStartedOnly()
+        } else if shouldPreStart {
+            MacDirectMicRecorder.shared.preStartFromHID(preferBuiltInMic: preferBuiltIn)
+        }
+
+        let mainRL = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.commonModes.rawValue) {
+            MainActor.assumeIsolated {
+                VoiceWakeManager.shared.handleAllModifierChordsFlagsChanged(nsFlags, eventAt: eventTime)
+            }
+        }
+        CFRunLoopWakeUp(mainRL)
+    }
+}
+
 // MARK: - Hands-Free Wake Word & Live Dictation Engine ("Orbit")
 
 @MainActor
 final class VoiceWakeManager: ObservableObject {
     static let shared = VoiceWakeManager()
 
-    @Published private(set) var phase: VoiceAssistantPhase = .idle
+    @Published private(set) var phase: VoiceAssistantPhase = .idle {
+        didSet { syncRealtimePreStartState() }
+    }
     @Published private(set) var isEngineListening: Bool = false
-    @Published private(set) var micPermissionGranted: Bool = false
+    @Published private(set) var micPermissionGranted: Bool = false {
+        didSet { syncRealtimePreStartState() }
+    }
     @Published private(set) var speechPermissionGranted: Bool = false
     @Published private(set) var activeMicrophoneName: String = "Default Microphone"
     @Published private(set) var liveTranscript: String = ""
@@ -357,6 +602,7 @@ final class VoiceWakeManager: ObservableObject {
     private var endpointTimer: Timer?
     private var routeRestartWorkItem: DispatchWorkItem?
     private var overlayDismissWorkItem: DispatchWorkItem?
+    private var muteStartWorkItem: DispatchWorkItem?
     private var isFallbackHovered: Bool = false
 
     // Audio & Recognition state (managed across audioQueue & MainActor)
@@ -413,8 +659,26 @@ final class VoiceWakeManager: ObservableObject {
     private var selectionCaptureTask: Task<VoiceSelectedTextEditor.SelectionSnapshot?, Never>? = nil
     private var cachedInputDevices: [AudioInputCandidate] = []
 
+    private var cachedParakeetOnDisk: Bool = ParakeetUltraEngine.isAvailableOnDisk()
+    private var lastParakeetDiskCheckUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+
     var isUsingParakeetUltra: Bool {
-        HUDSettings.shared.voiceEngine == "parakeet_ultra" && ParakeetUltraEngine.isAvailableOnDisk()
+        guard HUDSettings.shared.voiceEngine == "parakeet_ultra" else { return false }
+        if cachedParakeetOnDisk { return true }
+        let up = ProcessInfo.processInfo.systemUptime
+        if up - lastParakeetDiskCheckUptime >= 10.0 {
+            lastParakeetDiskCheckUptime = up
+            cachedParakeetOnDisk = ParakeetUltraEngine.isAvailableOnDisk()
+        }
+        return cachedParakeetOnDisk
+    }
+
+    private func syncRealtimePreStartState() {
+        let canPreStart = phase.canStartNewSession && micPermissionGranted && isUsingParakeetUltra
+        RealtimeVoiceChordMonitor.shared.updateRuntimeState(
+            canPreStartParakeet: canPreStart,
+            preferBuiltIn: HUDSettings.shared.voicePreferBuiltInMic
+        )
     }
 
     var canFinishRecordingNow: Bool {
@@ -439,12 +703,22 @@ final class VoiceWakeManager: ObservableObject {
         bindSettings()
         observeSystemEvents()
         registerGlobalHotKey()
+        syncRealtimePreStartState()
+        if micPermissionGranted && isUsingParakeetUltra {
+            MacDirectMicRecorder.shared.prepareWarmUnit(preferBuiltInMic: HUDSettings.shared.voicePreferBuiltInMic)
+        }
+        DispatchQueue.main.async {
+            VoiceSiriPanelController.shared.prewarm()
+        }
         Task.detached(priority: .utility) {
             let devs = Self.listAudioInputDevices()
+            let available = ParakeetUltraEngine.isAvailableOnDisk()
             await MainActor.run {
                 VoiceWakeManager.shared.cachedInputDevices = devs
+                VoiceWakeManager.shared.cachedParakeetOnDisk = available
+                VoiceWakeManager.shared.syncRealtimePreStartState()
             }
-            if ParakeetUltraEngine.isAvailableOnDisk() {
+            if available {
                 _ = await ParakeetUltraEngine.shared.warmup()
             }
         }
@@ -455,6 +729,11 @@ final class VoiceWakeManager: ObservableObject {
     func startIfEnabled() {
         refreshPermissionFlags()
         registerGlobalHotKey()
+        syncRealtimePreStartState()
+        VoiceSiriPanelController.shared.prewarm()
+        if micPermissionGranted && isUsingParakeetUltra {
+            MacDirectMicRecorder.shared.prepareWarmUnit(preferBuiltInMic: HUDSettings.shared.voicePreferBuiltInMic)
+        }
         if HUDSettings.shared.voiceWakeEnabled {
             Task { await requestPermissionsAndStart() }
         } else {
@@ -467,6 +746,8 @@ final class VoiceWakeManager: ObservableObject {
         endpointTimer = nil
         routeRestartWorkItem?.cancel()
         routeRestartWorkItem = nil
+        muteStartWorkItem?.cancel()
+        muteStartWorkItem = nil
         tearDownRecognitionTask()
         stopAudioEngine()
         SystemAudioMuteGuard.shared.restoreSynchronouslyIfNeeded()
@@ -650,9 +931,14 @@ final class VoiceWakeManager: ObservableObject {
     }
 
     func cancelSession(playSound: Bool = true, showCancelledBadge: Bool = false) {
-        guard phase.isOverlayVisible else { return }
+        guard phase.isOverlayVisible else {
+            MacDirectMicRecorder.shared.cancelIfPreStartedOnly()
+            return
+        }
         chordHoldStartWorkItem?.cancel()
         chordHoldStartWorkItem = nil
+        muteStartWorkItem?.cancel()
+        muteStartWorkItem = nil
         MacDirectMicRecorder.shared.cancelAndClear()
         tearDownRecognitionTask()
         clearRecordedSessionBuffers()
@@ -779,6 +1065,7 @@ final class VoiceWakeManager: ObservableObject {
     // MARK: - Zero-CPU Carbon Global Hotkey & Modifier Chord
 
     private func unregisterModifierChordMonitors() {
+        RealtimeVoiceChordMonitor.shared.stop()
         chordHoldStartWorkItem?.cancel()
         chordHoldStartWorkItem = nil
         quickChatHoldStartWorkItem?.cancel()
@@ -805,14 +1092,15 @@ final class VoiceWakeManager: ObservableObject {
         quickChatChordEnabled = false
     }
 
-    private func handleRegularKeyDuringChord() {
+    fileprivate func handleRegularKeyDuringChord() {
         chordHoldStartWorkItem?.cancel()
         chordHoldStartWorkItem = nil
         quickChatHoldStartWorkItem?.cancel()
         quickChatHoldStartWorkItem = nil
         ctrlCmdChordArmed = false
         quickChatChordArmed = false
-        // If a modifier combo like Ctrl+Opt+N opened Hold-to-Talk <0.85s ago with zero speech, silently abort
+        MacDirectMicRecorder.shared.cancelIfPreStartedOnly()
+        // If a modifier combo like Ctrl+Cmd+F / Ctrl+Cmd+Space / Ctrl+Opt+N opened Hold-to-Talk <0.85s ago with zero speech, silently abort
         if phase == .listening,
            isHoldToTalkSession,
            !hasDetectedSpeechInSession,
@@ -826,17 +1114,29 @@ final class VoiceWakeManager: ObservableObject {
         guard primaryChord != nil || enableQuickNewChatChord else { return }
         activePrimaryChord = primaryChord
         quickChatChordEnabled = enableQuickNewChatChord
+        syncRealtimePreStartState()
+
+        // Prefer dedicated `.userInteractive` listen-only CGEventTap thread (0.15ms HID response + pre-started warm AUHAL).
+        // Fall back seamlessly to AppKit NSEvent monitors only if CGEventTap permission is absent.
+        if RealtimeVoiceChordMonitor.shared.startOrUpdate(
+            primaryChord: primaryChord,
+            enableQuickNewChatChord: enableQuickNewChatChord
+        ) {
+            return
+        }
 
         globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let flags = event.modifierFlags
+            let ts = Date()
             Task { @MainActor in
-                self?.handleAllModifierChordsFlagsChanged(flags)
+                self?.handleAllModifierChordsFlagsChanged(flags, eventAt: ts)
             }
         }
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let flags = event.modifierFlags
+            let ts = Date()
             Task { @MainActor in
-                self?.handleAllModifierChordsFlagsChanged(flags)
+                self?.handleAllModifierChordsFlagsChanged(flags, eventAt: ts)
             }
             return event
         }
@@ -853,10 +1153,11 @@ final class VoiceWakeManager: ObservableObject {
         }
     }
 
-    private func handleAllModifierChordsFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags) {
+    fileprivate func handleAllModifierChordsFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags, eventAt: Date = Date()) {
         if let primary = activePrimaryChord {
             handleModifierChordFlagsChanged(
                 modifierFlags,
+                eventAt: eventAt,
                 targetChord: primary,
                 armed: &ctrlCmdChordArmed,
                 pressedAt: &ctrlCmdChordPressedAt,
@@ -867,6 +1168,7 @@ final class VoiceWakeManager: ObservableObject {
         if quickChatChordEnabled {
             handleModifierChordFlagsChanged(
                 modifierFlags,
+                eventAt: eventAt,
                 targetChord: [.control, .option],
                 armed: &quickChatChordArmed,
                 pressedAt: &quickChatChordPressedAt,
@@ -878,6 +1180,7 @@ final class VoiceWakeManager: ObservableObject {
 
     private func handleModifierChordFlagsChanged(
         _ modifierFlags: NSEvent.ModifierFlags,
+        eventAt: Date,
         targetChord: NSEvent.ModifierFlags,
         armed: inout Bool,
         pressedAt: inout Date,
@@ -891,30 +1194,32 @@ final class VoiceWakeManager: ObservableObject {
         if mods == targetChord {
             guard !armed else { return }
             armed = true
-            pressedAt = Date()
+            pressedAt = eventAt
 
             // If already listening in Tap-to-Toggle mode, wait for release to finish cleanly
+            // (so physically held modifiers are released before Cmd+V Smart Paste runs!)
             guard phase.canStartNewSession else { return }
 
-            // Open pill after just 25ms (imperceptible zero-lag response while still filtering multi-key chord rollovers)
+            // Zero-delay Frame-0 presentation: open capsule and adopt pre-started warm AUHAL immediately at 0ms!
+            // Any multi-modifier rollover (e.g. Ctrl+Opt+Cmd) or regular key combo (e.g. Ctrl+Cmd+Space)
+            // cancels silently below with zero sound and zero paste.
             workItem?.cancel()
-            let item = DispatchWorkItem { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.phase.canStartNewSession else { return }
-                    let stillArmed = forceNewChat ? self.quickChatChordArmed : self.ctrlCmdChordArmed
-                    guard stillArmed else { return }
-                    self.summonManually(fromExternalTrigger: false, startedByHold: true, forceNewChat: forceNewChat)
-                }
-            }
-            workItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025, execute: item)
+            workItem = nil
+            summonManually(fromExternalTrigger: false, startedByHold: true, forceNewChat: forceNewChat)
         } else if armed {
             if !mods.intersection(extraMods).isEmpty {
                 workItem?.cancel()
                 workItem = nil
                 armed = false
+                MacDirectMicRecorder.shared.cancelIfPreStartedOnly()
+                if phase == .listening,
+                   isHoldToTalkSession,
+                   !hasDetectedSpeechInSession,
+                   Date().timeIntervalSince(wakeTriggeredAt) < 0.65 {
+                    cancelSession(playSound: false, showCancelledBadge: false)
+                }
             } else if !mods.isSuperset(of: targetChord) {
-                let elapsed = Date().timeIntervalSince(pressedAt)
+                let elapsed = max(0, eventAt.timeIntervalSince(pressedAt))
                 workItem?.cancel()
                 workItem = nil
                 armed = false
@@ -925,7 +1230,7 @@ final class VoiceWakeManager: ObservableObject {
                             // Released after holding -> transcribe & submit/paste immediately
                             sendNow()
                         } else {
-                            // Quick tap (<360ms) that crossed the 25ms start -> promote to hands-free Tap mode
+                            // Quick tap (<360ms) -> promote seamlessly to hands-free Tap mode (recording already running!)
                             isHoldToTalkSession = false
                         }
                     } else {
@@ -1131,13 +1436,19 @@ final class VoiceWakeManager: ObservableObject {
             }
             .store(in: &cancellables)
 
-        Publishers.Merge(
+        Publishers.Merge3(
             settings.$voiceLocale.dropFirst().map { _ in () },
-            settings.$voicePreferBuiltInMic.dropFirst().map { _ in () }
+            settings.$voicePreferBuiltInMic.dropFirst().map { _ in () },
+            settings.$voiceEngine.dropFirst().map { _ in () }
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
-            guard let self, HUDSettings.shared.voiceWakeEnabled else { return }
+            guard let self else { return }
+            self.syncRealtimePreStartState()
+            if self.micPermissionGranted && self.isUsingParakeetUltra {
+                MacDirectMicRecorder.shared.prepareWarmUnit(preferBuiltInMic: HUDSettings.shared.voicePreferBuiltInMic)
+            }
+            guard HUDSettings.shared.voiceWakeEnabled else { return }
             self.schedulePipelineRestart(delay: 0.25)
         }
         .store(in: &cancellables)
@@ -1184,7 +1495,11 @@ final class VoiceWakeManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, HUDSettings.shared.voiceWakeEnabled else { return }
+                guard let self else { return }
+                if self.micPermissionGranted && self.isUsingParakeetUltra {
+                    MacDirectMicRecorder.shared.prepareWarmUnit(preferBuiltInMic: HUDSettings.shared.voicePreferBuiltInMic)
+                }
+                guard HUDSettings.shared.voiceWakeEnabled else { return }
                 self.schedulePipelineRestart(delay: 1.2)
             }
         }
@@ -1723,10 +2038,22 @@ final class VoiceWakeManager: ObservableObject {
 
         overlayDismissWorkItem?.cancel()
         overlayDismissWorkItem = nil
+        muteStartWorkItem?.cancel()
+        muteStartWorkItem = nil
         isFallbackHovered = false
         phase = .listening
         if HUDSettings.shared.voiceMuteSystemAudioWhileRecording {
-            SystemAudioMuteGuard.shared.muteForRecording()
+            if startedByHold {
+                // Brief 70ms guard so fast keyboard rollovers (e.g. Ctrl+Cmd+F / Ctrl+Cmd+Space) never blip music
+                let muteItem = DispatchWorkItem { [weak self] in
+                    guard let self, self.phase == .listening else { return }
+                    SystemAudioMuteGuard.shared.muteForRecording()
+                }
+                muteStartWorkItem = muteItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.070, execute: muteItem)
+            } else {
+                SystemAudioMuteGuard.shared.muteForRecording()
+            }
         }
         startEndpointMonitorTimer()
         if !HUDSettings.shared.voiceMuteSystemAudioWhileRecording {
@@ -1943,6 +2270,8 @@ final class VoiceWakeManager: ObservableObject {
         let capturedBuffers = recordedSessionBuffers
         recordedSessionBuffers = []
 
+        muteStartWorkItem?.cancel()
+        muteStartWorkItem = nil
         tearDownRecognitionTask()
         // Immediately close microphone hardware stream so the macOS orange mic icon disappears at 0ms
         releaseMicIfOnDemand()
@@ -2306,6 +2635,8 @@ final class VoiceWakeManager: ObservableObject {
     private func resetActiveSessionToStandby() {
         overlayDismissWorkItem?.cancel()
         overlayDismissWorkItem = nil
+        muteStartWorkItem?.cancel()
+        muteStartWorkItem = nil
         isFallbackHovered = false
         MacDirectMicRecorder.shared.cancelAndClear()
         tearDownRecognitionTask()

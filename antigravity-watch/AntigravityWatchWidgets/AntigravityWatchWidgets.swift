@@ -32,7 +32,7 @@ struct WatchCycleStatusChatIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         let cat = StatusCounterCategory.from(category)
         var snap = SharedBridgeStore.loadSnapshot()
-        let isStale = snap.map { Date().timeIntervalSince($0.updatedAt) > 15 } ?? true
+        let isStale = snap.map { Date().timeIntervalSince($0.updatedAt) > 2.5 } ?? true
         if snap == nil || isStale || (snap?.candidates(for: cat).isEmpty ?? true) {
             if let fresh = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
                 snap = fresh
@@ -87,8 +87,12 @@ struct WatchOpenFocusedChatIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
         var snap = SharedBridgeStore.loadSnapshot()
-        if snap == nil {
-            snap = await SharedBridgeAPI.fetchStatusAndSaveSnapshot()
+        let isStale = snap.map { Date().timeIntervalSince($0.updatedAt) > 2.5 } ?? true
+        if snap == nil || isStale {
+            if let fresh = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
+                snap = fresh
+                WidgetCenter.shared.reloadAllTimelines()
+            }
         }
         if let snap {
             let target = (!cleanId.isEmpty ? snap.activeChats.first(where: { $0.id == cleanId }) : nil)
@@ -120,7 +124,8 @@ struct WatchStatusWidgetEntry: TimelineEntry {
 }
 
 struct WatchStatusWidgetProvider: TimelineProvider {
-    private static let refreshIntervalSeconds: TimeInterval = 5 * 60
+    private static let activeRefreshIntervalSeconds: TimeInterval = 60
+    private static let idleRefreshIntervalSeconds: TimeInterval = 3 * 60
 
     private static func makeEntry(date: Date = Date(), snapshot: SharedWidgetSnapshot) -> WatchStatusWidgetEntry {
         if let resolved = SharedBridgeStore.resolveFocusedChat(in: snapshot) {
@@ -162,7 +167,9 @@ struct WatchStatusWidgetProvider: TimelineProvider {
             let fetched = await SharedBridgeAPI.fetchStatusAndSaveSnapshot()
             let snap = fetched ?? cached ?? SharedWidgetSnapshot(isConnected: false)
             let now = Date()
-            let nextUpdate = now.addingTimeInterval(Self.refreshIntervalSeconds)
+            let isBusy = (snap.effectiveRunningCount + snap.effectiveWaitingCount) > 0
+            let interval = isBusy ? Self.activeRefreshIntervalSeconds : Self.idleRefreshIntervalSeconds
+            let nextUpdate = now.addingTimeInterval(interval)
             let entry = Self.makeEntry(date: now, snapshot: snap)
             completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
         }

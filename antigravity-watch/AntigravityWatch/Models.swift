@@ -96,6 +96,7 @@ struct WatchStatusResponse: Codable {
     let hostName: String
     let timestamp: String
     let activeCount: Int
+    let runningCount: Int?
     let waitingCount: Int
     let completedCount: Int
     let localPortsCount: Int?

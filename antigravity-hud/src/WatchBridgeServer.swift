@@ -46,6 +46,8 @@ final class WatchBridgeServer {
     @MainActor private var latestPhoneOpenAtMs: Int64 = 0
     @MainActor private var stagedClaudeNewChatUploads: [String] = []
     @MainActor private var stagedClaudeChatUploads: [String: [String]] = [:]
+    @MainActor private var sseBroadcastWorkItem: DispatchWorkItem?
+    @MainActor private var lastSSEBroadcastUptime: TimeInterval = 0
     private var sseHeartbeatTimer: DispatchSourceTimer?
     private(set) var isRunning = false
     private(set) var port: UInt16 = defaultPort
@@ -212,23 +214,43 @@ final class WatchBridgeServer {
     @MainActor
     func broadcastStatusUpdate() {
         invalidateCachedStatusBytes()
-        guard hasSSEClients else { return }
-        let payload = buildStatusPayload()
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
-              let jsonStr = String(data: data, encoding: .utf8) else { return }
-        _ = storeStatusSnapshot(data: data)
-        let frame = Data("event: status\ndata: \(jsonStr)\n\n".utf8)
+        guard hasSSEClients else {
+            sseBroadcastWorkItem?.cancel()
+            sseBroadcastWorkItem = nil
+            return
+        }
+        guard sseBroadcastWorkItem == nil else { return }
 
-        queue.async { [weak self] in
-            guard let self, !self.sseClients.isEmpty else { return }
-            for (id, conn) in self.sseClients {
-                conn.send(content: frame, completion: .contentProcessed { [weak self] err in
-                    if err != nil {
-                        self?.removeSSEClient(id)
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        let sinceLast = nowUp - lastSSEBroadcastUptime
+        let delay: TimeInterval = sinceLast >= 0.095 ? 0.012 : max(0.015, 0.095 - sinceLast)
+
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.sseBroadcastWorkItem = nil
+                guard self.hasSSEClients else { return }
+                self.lastSSEBroadcastUptime = ProcessInfo.processInfo.systemUptime
+                let payload = self.buildStatusPayload()
+
+                self.queue.async { [weak self] in
+                    guard let self, !self.sseClients.isEmpty else { return }
+                    guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+                          let jsonStr = String(data: data, encoding: .utf8) else { return }
+                    _ = self.storeStatusSnapshot(data: data)
+                    let frame = Data("event: status\ndata: \(jsonStr)\n\n".utf8)
+                    for (id, conn) in self.sseClients {
+                        conn.send(content: frame, completion: .contentProcessed { [weak self] err in
+                            if err != nil {
+                                self?.removeSSEClient(id)
+                            }
+                        })
                     }
-                })
+                }
             }
         }
+        sseBroadcastWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private func handleSSEConnection(on connection: NWConnection) {
@@ -285,15 +307,44 @@ final class WatchBridgeServer {
         }
     }
 
+    private static func extractCloudRawChatId(_ chatId: String) -> String? {
+        guard chatId.hasPrefix("cloud:") else { return nil }
+        let raw = String(chatId.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
+
     @MainActor
-    private func buildStatusPayload() -> [String: Any] {
+    private func combinedFleetCounts() -> (running: Int, waiting: Int, completed: Int, active: Int) {
         let monitor = AntigravityMonitor.shared
         let claude = ClaudeCodeMonitor.shared
+        let cloud = CloudFleetMonitor.shared
+        let includeCloud = HUDSettings.shared.showCloudAgentsInHUD && cloud.isConfigured && HUDSettings.shared.hudFleetScope != .mac
+
+        let running = monitor.runningCount + claude.runningCount + (includeCloud ? cloud.runningCount : 0)
+        let waiting = monitor.waitingCount + claude.waitingCount + (includeCloud ? cloud.waitingCount : 0)
+        let completed = monitor.completedCount + claude.completedCount + (includeCloud ? cloud.completedCount : 0)
+        return (running, waiting, completed, running + waiting)
+    }
+
+    @MainActor
+    private func buildStatusPayload(lite: Bool = false, advanceSeq: Bool = true) -> [String: Any] {
+        let monitor = AntigravityMonitor.shared
+        let claude = ClaudeCodeMonitor.shared
+        let cloud = CloudFleetMonitor.shared
         let settings = HUDSettings.shared
         let iso = Self.sharedISOFormatter
         let pinnedIds = monitor.effectivePinnedIds()
 
-        let mergedActiveItems = (monitor.items + claude.items).sorted { lhs, rhs in
+        var combinedItems: [ChatActivity] = monitor.items + claude.items
+        let includeCloud = settings.showCloudAgentsInHUD && cloud.isConfigured && settings.hudFleetScope != .mac
+        if includeCloud && !cloud.activeItems.isEmpty {
+            let localRawIds = Set(combinedItems.map(\.backendConversationId))
+            for cItem in cloud.activeItems where !localRawIds.contains(cItem.backendConversationId) {
+                combinedItems.append(cItem)
+            }
+        }
+
+        let mergedActiveItems = combinedItems.sorted { lhs, rhs in
             let lRank = Self.activePhaseRank(lhs.phase)
             let rRank = Self.activePhaseRank(rhs.phase)
             if lRank != rRank { return lRank < rRank }
@@ -301,8 +352,63 @@ final class WatchBridgeServer {
             return lhs.id < rhs.id
         }
 
+        let runningCount = mergedActiveItems.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
+        let waitingCount = mergedActiveItems.filter { $0.phase == .waitingForUser }.count
+        let completedCount = mergedActiveItems.filter { $0.phase.isCompleted }.count
+        let activeCount = runningCount + waitingCount
+
         let activeChats = mergedActiveItems.map { serializeChat($0, isRecentIdle: false, iso: iso, pinnedIds: pinnedIds) }
-        let recentIdle = monitor.fetchRecentIdleChats(limit: 20).map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
+        let recentIdle = monitor.fetchRecentIdleChats(limit: lite ? 4 : 20).map {
+            serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds)
+        }
+
+        let ccCatalog = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().models
+        let claudeModelLabel = ClaudeCodeRuntime.formatCurrentModelLabel(
+            modelSlug: settings.claudeSelectedModel,
+            effort: settings.claudeSelectedEffort,
+            catalog: ccCatalog
+        )
+
+        if advanceSeq {
+            statusSeq &+= 1
+        }
+
+        if lite {
+            var litePayload: [String: Any] = [
+                "ok": true,
+                "lite": true,
+                "seq": statusSeq,
+                "hostName": Self.cachedHostName,
+                "timestamp": iso.string(from: Date()),
+                "activeCount": activeCount,
+                "runningCount": runningCount,
+                "waitingCount": waitingCount,
+                "completedCount": completedCount,
+                "localPortsCount": LocalPortsMonitor.shared.devPorts.count,
+                "activeDevTunnelsCount": RemoteTunnelManager.shared.devTunnelMap.count,
+                "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
+                "tailscaleURL": Self.tailscaleEndpointURL(port: port) ?? "",
+                "runtimeRole": "mac",
+                "runtimeMode": "mac-hud",
+                "isCloudRuntime": false,
+                "cloudFallbackURL": RemoteTunnelManager.shared.normalizedCloudFallbackURL() ?? "",
+                "unavailableMacTools": [String](),
+                "claudeCodeAvailable": claude.isAvailable,
+                "defaultEngine": settings.agentProvider.rawValue,
+                "claudeCurrentModel": claudeModelLabel,
+                "claudePermissionMode": settings.claudePermissionMode,
+                "chats": activeChats,
+                "recentChats": recentIdle,
+                "walkTalkActive": WalkAndTalkEngine.shared.isSessionActive,
+                "walkTalkSeq": WalkAndTalkEngine.shared.latestEventSeq
+            ]
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if let req = latestPhoneOpenPayload, (nowMs - latestPhoneOpenAtMs) < 30_000 {
+                litePayload["phoneOpenRequest"] = req
+            }
+            return litePayload
+        }
+
         let todayIdle = monitor.fetchTodayIdleChats().map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let pinnedChats = monitor.fetchPinnedChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
         let labeledChats = monitor.fetchLabeledChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
@@ -320,22 +426,15 @@ final class WatchBridgeServer {
             ]
         }
 
-        let ccCatalog = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().models
-        let claudeModelLabel = ClaudeCodeRuntime.formatCurrentModelLabel(
-            modelSlug: settings.claudeSelectedModel,
-            effort: settings.claudeSelectedEffort,
-            catalog: ccCatalog
-        )
-
-        statusSeq &+= 1
         var payload: [String: Any] = [
             "ok": true,
             "seq": statusSeq,
             "hostName": Self.cachedHostName,
             "timestamp": iso.string(from: Date()),
-            "activeCount": monitor.activeCount + claude.activeCount,
-            "waitingCount": monitor.waitingCount + claude.waitingCount,
-            "completedCount": monitor.completedCount + claude.completedCount,
+            "activeCount": activeCount,
+            "runningCount": runningCount,
+            "waitingCount": waitingCount,
+            "completedCount": completedCount,
             "localPortsCount": LocalPortsMonitor.shared.devPorts.count,
             "activeDevTunnelsCount": RemoteTunnelManager.shared.devTunnelMap.count,
             "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
@@ -1162,9 +1261,14 @@ final class WatchBridgeServer {
             }
         }
 
-        // GET /api/status
+        // GET /api/status (supports ?lite=1 for <3 KB Watch & Widget timeline fetches)
         if req.method == "GET" && req.path == "/api/status" {
-            let payload = buildStatusPayload()
+            let isLite = (req.query["lite"] == "1" || req.query["lite"] == "true")
+            if isLite {
+                let payload = buildStatusPayload(lite: true, advanceSeq: false)
+                return .json(payload)
+            }
+            let payload = buildStatusPayload(lite: false, advanceSeq: true)
             let data = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
             let snap = storeStatusSnapshot(data: data)
             return HTTPResponse(
@@ -1704,18 +1808,23 @@ final class WatchBridgeServer {
             }
         }
 
-        // POST /api/chats/read-all — Mark all completed conversations as read across Antigravity & Claude Code
+        // POST /api/chats/read-all — Mark all completed conversations as read across Antigravity, Claude Code & Cloud 24/7
         if req.method == "POST" && req.path == "/api/chats/read-all" {
             let didChangeAgy = monitor.clearAllCompleted()
             let ccCleared = ClaudeCodeMonitor.shared.clearAllCompleted()
-            if !didChangeAgy && ccCleared == 0 {
+            let cloudCleared = (HUDSettings.shared.showCloudAgentsInHUD && CloudFleetMonitor.shared.isConfigured)
+                ? CloudFleetMonitor.shared.clearAllCompleted()
+                : false
+            if !didChangeAgy && ccCleared == 0 && !cloudCleared {
                 broadcastStatusUpdate()
             }
+            let counts = combinedFleetCounts()
             return .json([
                 "ok": true,
-                "activeCount": monitor.activeCount + ClaudeCodeMonitor.shared.activeCount,
-                "waitingCount": monitor.waitingCount + ClaudeCodeMonitor.shared.waitingCount,
-                "completedCount": monitor.completedCount + ClaudeCodeMonitor.shared.completedCount
+                "activeCount": counts.active,
+                "runningCount": counts.running,
+                "waitingCount": counts.waiting,
+                "completedCount": counts.completed
             ])
         }
 
@@ -1725,6 +1834,133 @@ final class WatchBridgeServer {
             let chatId = segments[2].removingPercentEncoding ?? segments[2]
             let action = segments[3]
             let isClaudeChat = ClaudeCodeMonitor.isClaudeChatId(chatId)
+
+            // Proxy Cloud 24/7 conversations surfaced in HUD (`cloud:<rawId>`) seamlessly for Watch & iPhone
+            if let rawCloudId = Self.extractCloudRawChatId(chatId) {
+                let cloud = CloudFleetMonitor.shared
+                let cloudChat = cloud.activeItems.first(where: { $0.backendConversationId == rawCloudId })
+                    ?? cloud.recentItems.first(where: { $0.backendConversationId == rawCloudId })
+
+                if req.method == "GET" && action == "messages" {
+                    let limit = max(1, min(Int(req.query["limit"] ?? "10") ?? 10, 24))
+                    let shouldMarkRead = req.query["prefetch"] != "1"
+                    if shouldMarkRead, let activeItem = cloud.activeItems.first(where: { $0.backendConversationId == rawCloudId && $0.phase.isCompleted }) {
+                        cloud.dismissCloudChat(activeItem)
+                    }
+                    let thread = await cloud.fetchConversationThread(rawChatId: rawCloudId, limit: limit, markRead: shouldMarkRead)
+                    let msgList: [[String: Any]] = thread.messages.map {
+                        [
+                            "role": $0.role,
+                            "text": $0.text,
+                            "timestamp": $0.timestamp
+                        ]
+                    }
+                    var pendingQs: [[String: Any]] = []
+                    if let cItem = cloudChat, cItem.phase == .waitingForUser,
+                       let qText = cItem.pendingQuestionText, !qText.isEmpty {
+                        pendingQs.append([
+                            "index": 0,
+                            "question": qText,
+                            "isMultiSelect": false,
+                            "options": cItem.pendingQuestionOptions
+                        ])
+                    }
+                    var payload: [String: Any] = [
+                        "ok": true,
+                        "chatId": chatId,
+                        "engine": rawCloudId.hasPrefix("cc:") ? "claude_code" : "antigravity",
+                        "messages": msgList,
+                        "liveThinking": thread.liveThinking,
+                        "liveTools": [String](),
+                        "queuedMessages": [[String: Any]](),
+                        "pendingQuestions": pendingQs
+                    ]
+                    if let cItem = cloudChat {
+                        payload["chat"] = serializeChat(
+                            cItem,
+                            isRecentIdle: !cloud.activeItems.contains(where: { $0.backendConversationId == rawCloudId }),
+                            iso: iso,
+                            pinnedIds: monitor.effectivePinnedIds()
+                        )
+                    }
+                    if let err = thread.agentError, !err.isEmpty {
+                        payload["agentError"] = ["title": "Agent terminated due to error", "message": err]
+                    }
+                    return .json(payload, enableETag: true)
+                }
+
+                if req.method == "POST" && action == "read" {
+                    if let activeItem = cloud.activeItems.first(where: { $0.backendConversationId == rawCloudId }) {
+                        cloud.dismissCloudChat(activeItem)
+                    }
+                    broadcastStatusUpdate()
+                    let counts = combinedFleetCounts()
+                    return .json([
+                        "ok": true,
+                        "chatId": chatId,
+                        "activeCount": counts.active,
+                        "runningCount": counts.running,
+                        "waitingCount": counts.waiting,
+                        "completedCount": counts.completed
+                    ])
+                }
+
+                if req.method == "POST" && action == "answer" {
+                    let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+                    let projectId = (obj["projectId"] as? String) ?? cloudChat?.projectId ?? ""
+                    let firstAns = (obj["answers"] as? [[String: Any]])?.first
+                    let indices = (firstAns?["optionIndices"] as? [Int]) ?? ((obj["optionIndex"] as? Int).map { [$0] } ?? [])
+                    let writeIn = (firstAns?["writeIn"] as? String) ?? (obj["writeIn"] as? String) ?? ""
+                    let res = await cloud.answerPendingQuestion(
+                        rawChatId: rawCloudId,
+                        projectId: projectId,
+                        optionIndices: indices,
+                        writeIn: writeIn
+                    )
+                    return res.ok
+                        ? .json(["ok": true, "chatId": chatId])
+                        : .json(["ok": false, "error": res.error ?? "Failed to answer Cloud prompt"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
+                if req.method == "POST" && (action == "send" || action == "send-queued") {
+                    guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                          let text = obj["text"] as? String else {
+                        return .json(["ok": false, "error": "Invalid JSON body, expected {text}"], statusCode: 400, statusText: "Bad Request")
+                    }
+                    let projectId = (obj["projectId"] as? String) ?? cloudChat?.projectId ?? ""
+                    let forceSend = (obj["forceSend"] as? Bool) ?? (action == "send-queued" ? true : nil)
+                    let res = await cloud.sendMessage(rawChatId: rawCloudId, projectId: projectId, text: text, forceSend: forceSend)
+                    return res.ok
+                        ? .json(["ok": true, "chatId": chatId])
+                        : .json(["ok": false, "error": res.error ?? "Failed to send message to Cloud"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
+                if req.method == "POST" && action == "stop" {
+                    let res = await cloud.stopConversation(rawChatId: rawCloudId)
+                    return res.ok
+                        ? .json(["ok": true, "chatId": chatId])
+                        : .json(["ok": false, "error": res.error ?? "Failed to stop Cloud generation"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
+                if req.method == "POST" && action == "retry" {
+                    let projectId = ((try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String) ?? cloudChat?.projectId ?? ""
+                    let res = await cloud.retryConversation(rawChatId: rawCloudId, projectId: projectId)
+                    return res.ok
+                        ? .json(["ok": true, "chatId": chatId])
+                        : .json(["ok": false, "error": res.error ?? "Failed to retry Cloud conversation"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
+                if req.method == "POST" && action == "color" {
+                    let requestedColor = ((try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["color"] as? String)
+                    cloud.setChatColor(rawChatId: rawCloudId, color: requestedColor)
+                    return .json(["ok": true, "chatId": chatId, "color": ChatColorTag.normalized(requestedColor) ?? ""])
+                }
+
+                if req.method == "POST" && action == "open" {
+                    cloud.openCloudWebDashboard()
+                    return .json(["ok": true, "chatId": chatId])
+                }
+            }
 
             // POST /api/chat/{id}/handoff — 1-Tap Fallback Handoff ("Continue in Claude Code" / "Continue in Antigravity")
             if req.method == "POST" && action == "handoff" {
@@ -1807,12 +2043,14 @@ final class WatchBridgeServer {
                 if !didChange {
                     broadcastStatusUpdate()
                 }
+                let counts = combinedFleetCounts()
                 return .json([
                     "ok": true,
                     "chatId": chatId,
-                    "activeCount": monitor.activeCount + ClaudeCodeMonitor.shared.activeCount,
-                    "waitingCount": monitor.waitingCount + ClaudeCodeMonitor.shared.waitingCount,
-                    "completedCount": monitor.completedCount + ClaudeCodeMonitor.shared.completedCount
+                    "activeCount": counts.active,
+                    "runningCount": counts.running,
+                    "waitingCount": counts.waiting,
+                    "completedCount": counts.completed
                 ])
             }
 

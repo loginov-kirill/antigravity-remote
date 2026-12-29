@@ -166,7 +166,8 @@ struct CycleStatusChatLiveActivityIntent: LiveActivityIntent {
         await iOSBridgeClient.shared.cycleStatusCategoryFromWatch(category: cat)
         #else
         var snap = SharedBridgeStore.loadSnapshot()
-        if snap == nil || (snap?.candidates(for: cat).isEmpty ?? true) {
+        let isStale = snap.map { Date().timeIntervalSince($0.updatedAt) > 2.5 } ?? true
+        if snap == nil || isStale || (snap?.candidates(for: cat).isEmpty ?? true) {
             if let fresh = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
                 snap = fresh
             }
@@ -176,9 +177,14 @@ struct CycleStatusChatLiveActivityIntent: LiveActivityIntent {
                 ?? SharedBridgeStore.resolveFocusedChat(in: snap).map { ($0.chat, $0.index, $0.total) }
             if let cycled {
                 if let nextState = AntigravityLiveActivityStateBuilder.makeContentState(from: snap, focusedOverride: cycled) {
-                    let content = ActivityContent(state: nextState, staleDate: Date().addingTimeInterval(600))
+                    let staleInterval: TimeInterval = (nextState.runningCount + nextState.waitingCount) > 0 ? 120 : 300
+                    let content = ActivityContent(state: nextState, staleDate: Date().addingTimeInterval(staleInterval))
                     for activity in Activity<AntigravityActivityAttributes>.activities {
                         await activity.update(content)
+                    }
+                } else {
+                    for activity in Activity<AntigravityActivityAttributes>.activities {
+                        await activity.end(nil, dismissalPolicy: .immediate)
                     }
                 }
                 let badge = cycled.total > 1 ? "\(cycled.index)/\(cycled.total)" : ""
@@ -189,6 +195,10 @@ struct CycleStatusChatLiveActivityIntent: LiveActivityIntent {
                     category: cat.rawValue,
                     badge: badge
                 )
+            } else {
+                for activity in Activity<AntigravityActivityAttributes>.activities {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                }
             }
         }
         WidgetCenter.shared.reloadAllTimelines()
@@ -220,7 +230,20 @@ struct OpenFocusedChatLiveActivityIntent: LiveActivityIntent {
         await iOSBridgeClient.shared.openFocusedChatFromWatch(explicitChatId: chatId)
         #else
         let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let snap = SharedBridgeStore.loadSnapshot() {
+        var snap = SharedBridgeStore.loadSnapshot()
+        if snap == nil || (snap.map { Date().timeIntervalSince($0.updatedAt) > 2.5 } ?? true) {
+            if let fresh = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
+                snap = fresh
+            }
+        }
+        if let snap {
+            if let nextState = AntigravityLiveActivityStateBuilder.makeContentState(from: snap) {
+                let staleInterval: TimeInterval = (nextState.runningCount + nextState.waitingCount) > 0 ? 120 : 300
+                let content = ActivityContent(state: nextState, staleDate: Date().addingTimeInterval(staleInterval))
+                for activity in Activity<AntigravityActivityAttributes>.activities {
+                    await activity.update(content)
+                }
+            }
             let matched = snap.activeChats.first(where: { $0.id == cleanId })
                 ?? SharedBridgeStore.resolveFocusedChat(in: snap)?.chat
             if let matched {
@@ -326,13 +349,14 @@ final class LiveActivityManager {
             focusedCategoryTotal: catTotal
         )
 
+        let staleInterval: TimeInterval = (runningChats.isEmpty && waitingChats.isEmpty) ? 300 : 120
         if state == lastState, let existing = Activity<AntigravityActivityAttributes>.activities.first {
             observePushTokensIfNeeded(for: existing)
             return
         }
         lastState = state
 
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(staleInterval))
         if let existing = Activity<AntigravityActivityAttributes>.activities.first {
             observePushTokensIfNeeded(for: existing)
             Task {
@@ -341,6 +365,40 @@ final class LiveActivityManager {
         } else {
             let attrs = AntigravityActivityAttributes(hostName: hostName)
             // Request APNs push-to-update token when provisioned; fall back cleanly to local updates on Personal Team signing
+            if let created = (try? Activity<AntigravityActivityAttributes>.request(
+                attributes: attrs,
+                content: content,
+                pushType: .token
+            )) ?? (try? Activity<AntigravityActivityAttributes>.request(
+                attributes: attrs,
+                content: content,
+                pushType: nil
+            )) {
+                observePushTokensIfNeeded(for: created)
+            }
+        }
+    }
+
+    func syncFromWidgetSnapshot(_ snapshot: SharedWidgetSnapshot) {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard let state = AntigravityLiveActivityStateBuilder.makeContentState(from: snapshot) else {
+            endAll()
+            return
+        }
+        if state == lastState, let existing = Activity<AntigravityActivityAttributes>.activities.first {
+            observePushTokensIfNeeded(for: existing)
+            return
+        }
+        lastState = state
+        let staleInterval: TimeInterval = (state.runningCount + state.waitingCount) > 0 ? 120 : 300
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(staleInterval))
+        if let existing = Activity<AntigravityActivityAttributes>.activities.first {
+            observePushTokensIfNeeded(for: existing)
+            Task {
+                await existing.update(content)
+            }
+        } else {
+            let attrs = AntigravityActivityAttributes(hostName: snapshot.hostName)
             if let created = (try? Activity<AntigravityActivityAttributes>.request(
                 attributes: attrs,
                 content: content,

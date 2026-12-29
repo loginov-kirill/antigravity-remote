@@ -16,7 +16,8 @@ private func syncLiveActivitiesFromWidget(snapshot: SharedWidgetSnapshot?) async
         }
         return
     }
-    let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
+    let staleInterval: TimeInterval = (state.runningCount + state.waitingCount) > 0 ? 120 : 300
+    let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(staleInterval))
     for activity in activities {
         await activity.update(content)
     }
@@ -217,11 +218,14 @@ struct AntigravityDashboardProvider: TimelineProvider {
             if creds.isConfigured {
                 if let live = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
                     snap = live
+                    await syncLiveActivitiesFromWidget(snapshot: live)
                 }
             }
             let finalSnap = snap ?? SharedWidgetSnapshot(isConnected: false)
             let entry = AntigravityDashboardEntry(date: Date(), snapshot: finalSnap, isConfigured: creds.isConfigured)
-            let nextUpdate = Calendar.current.date(byAdding: .minute, value: 5, to: Date()) ?? Date().addingTimeInterval(300)
+            let isBusy = (finalSnap.effectiveRunningCount + finalSnap.effectiveWaitingCount) > 0
+            let intervalSeconds: TimeInterval = isBusy ? 60 : 240
+            let nextUpdate = Date().addingTimeInterval(intervalSeconds)
             completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
         }
     }
@@ -759,6 +763,10 @@ struct AntigravityQuotasProvider: TimelineProvider {
             let creds = SharedBridgeStore.loadCredentials()
             var snap = SharedBridgeStore.loadSnapshot()
             if creds.isConfigured {
+                if let liveStatus = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
+                    snap = liveStatus
+                    await syncLiveActivitiesFromWidget(snapshot: liveStatus)
+                }
                 if let live = await SharedBridgeAPI.fetchAccountQuotasAndSave() {
                     snap = live
                 }

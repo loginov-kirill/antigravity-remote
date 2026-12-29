@@ -459,6 +459,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     var currentlyViewedChatId: String?
 
     private var lastWidgetReloadAt: Date = .distantPast
+    private var lastReloadedWidgetCountsSig: String = ""
+    private var lastPushedWatchSnapshotSig: String = ""
+    private var lastPushedWatchComplicationTriplet: String = ""
+    private var lastWatchComplicationPushAt: Date = .distantPast
+    private var lastSuccessfulStatusSyncAt: Date = .distantPast
+    private var suppressWatchEchoForSignature: String = ""
 
     private var pollTask: Task<Void, Never>?
     private var sseTask: Task<Void, Never>?
@@ -2115,11 +2121,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         )
         SharedBridgeStore.saveSnapshot(snap)
 
+        let countsSig = SharedBridgeStore.statusCountsSignature(for: snap)
+        let countsChanged = (countsSig != lastReloadedWidgetCountsSig)
         let now = Date()
-        if forceWidgetReload || now.timeIntervalSince(lastWidgetReloadAt) >= 12 {
+        if forceWidgetReload || countsChanged || now.timeIntervalSince(lastWidgetReloadAt) >= 12 {
             lastWidgetReloadAt = now
+            lastReloadedWidgetCountsSig = countsSig
             WidgetCenter.shared.reloadAllTimelines()
         }
+        pushSnapshotToWatchIfNeeded(snap, countsSignature: countsSig, force: forceWidgetReload)
     }
 
     private func showDevPreviewError(_ message: String) {
@@ -2919,6 +2929,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             previousPhases.removeValue(forKey: chatId)
             LiveActivityManager.shared.sync(activeChats: activeChats, hostName: hostName)
             persistStatusToDiskCache()
+            syncSnapshotToSharedStore(forceWidgetReload: true)
         }
 
         // Reliably notify Mac server via POST /api/chat/{id}/read with LAN+Internet fallback
@@ -2977,6 +2988,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         rebuildChatLookupCache()
         LiveActivityManager.shared.sync(activeChats: activeChats, hostName: hostName)
         persistStatusToDiskCache()
+        syncSnapshotToSharedStore(forceWidgetReload: true)
         scheduleSyncStatePersist()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
 
@@ -3533,6 +3545,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if let wtSeq = decoded.walkTalkSeq {
             WalkAndTalkSessionManager.shared.handleRemoteSeqUpdate(wtSeq)
         }
+        lastSuccessfulStatusSyncAt = Date()
         observeRemotePhoneOpenRequest(decoded.phoneOpenRequest)
 
         if changed {
@@ -4180,6 +4193,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if let wtSeq = decoded.walkTalkSeq {
             WalkAndTalkSessionManager.shared.handleRemoteSeqUpdate(wtSeq)
         }
+        lastSuccessfulStatusSyncAt = Date()
         observeRemotePhoneOpenRequest(decoded.phoneOpenRequest)
 
         if snapshotChanged {
@@ -7172,25 +7186,42 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             return
         }
 
-        stopPolling()
-
-        // Keep polling for ~25s after locking screen so quick completions notify immediately on iPhone + Watch
-        guard activeCount > 0 || waitingCount > 0 else { return }
+        // Keep live SSE stream & fast status sync running across the iOS background task window (~28s)
+        // so completions, approvals, or Mac read-clears right after locking iPhone update Watch & Live Activity immediately.
         endBackgroundGracePolling()
         bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "AntigravityStatusGracePoll") { [weak self] in
             Task { @MainActor in
-                self?.endBackgroundGracePolling()
+                guard let self else { return }
+                await self.refreshStatus()
+                self.stopPolling()
+                self.endBackgroundGracePolling()
             }
         }
+        if bgTaskId == .invalid {
+            stopPolling()
+            return
+        }
         bgGracePollTask = Task { [weak self] in
-            for _ in 0..<8 {
+            for idx in 0..<10 {
                 if Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(nanoseconds: 2_600_000_000)
                 if Task.isCancelled { break }
-                await self?.refreshStatus()
+                let remaining = await MainActor.run { UIApplication.shared.backgroundTimeRemaining }
+                if remaining < 5.0 {
+                    await self?.refreshStatus()
+                    break
+                }
+                let sseAlive = await MainActor.run { self?.isSSEConnected == true }
+                if !sseAlive || idx % 2 == 1 {
+                    await self?.refreshStatus()
+                }
             }
             await MainActor.run {
-                self?.endBackgroundGracePolling()
+                guard let self else { return }
+                if UIApplication.shared.applicationState != .active && !WalkAndTalkSessionManager.shared.isSessionActive {
+                    self.stopPolling()
+                }
+                self.endBackgroundGracePolling()
             }
         }
     }
@@ -7204,7 +7235,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Apple Watch Config Sync (WatchConnectivity)
+    // MARK: - Apple Watch Config & Live Widget Snapshot Sync (WatchConnectivity)
 
     private func activateWatchConnectivity() {
         guard WCSession.isSupported() else { return }
@@ -7213,19 +7244,74 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         wc.activate()
     }
 
-    private func syncSettingsToWatch() {
-        guard WCSession.isSupported() else { return }
-        let wc = WCSession.default
-        guard wc.activationState == .activated else { return }
-        let ctx: [String: Any] = [
+    private func buildWatchContextDictionary(snapshotJSON: String? = nil) -> [String: Any] {
+        var ctx: [String: Any] = [
             "hostAddress": hostAddress,
+            "tailscaleAddress": tailscaleAddress,
             "remoteURL": remoteURL,
             "authToken": authToken,
+            "rendezvousGistId": rendezvousGistId,
             "cloudFallbackURL": cloudFallbackURL,
             "cloudAuthToken": cloudAuthToken,
             "cloudFallbackMode": cloudFallbackMode.rawValue
         ]
-        try? wc.updateApplicationContext(ctx)
+        if let snapshotJSON {
+            ctx["widgetSnapshotJSON"] = snapshotJSON
+        } else if let existing = SharedBridgeStore.loadSnapshot(),
+                  let encoded = SharedBridgeStore.encodeWatchSyncJSONString(snapshot: existing, source: "iphone") {
+            ctx["widgetSnapshotJSON"] = encoded
+        }
+        return ctx
+    }
+
+    private func syncSettingsToWatch() {
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        guard wc.activationState == .activated, wc.isPaired, wc.isWatchAppInstalled else { return }
+        try? wc.updateApplicationContext(buildWatchContextDictionary())
+    }
+
+    private func pushSnapshotToWatchIfNeeded(
+        _ snapshot: SharedWidgetSnapshot,
+        countsSignature: String,
+        force: Bool = false
+    ) {
+        if !force && countsSignature == suppressWatchEchoForSignature {
+            suppressWatchEchoForSignature = ""
+            lastPushedWatchSnapshotSig = countsSignature
+            return
+        }
+        guard force || countsSignature != lastPushedWatchSnapshotSig else { return }
+        lastPushedWatchSnapshotSig = countsSignature
+
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        guard wc.activationState == .activated, wc.isPaired, wc.isWatchAppInstalled else { return }
+        guard let encoded = SharedBridgeStore.encodeWatchSyncJSONString(snapshot: snapshot, source: "iphone") else {
+            return
+        }
+
+        try? wc.updateApplicationContext(buildWatchContextDictionary(snapshotJSON: encoded))
+
+        let triplet = "\(snapshot.isConnected)|\(snapshot.effectiveRunningCount)|\(snapshot.effectiveWaitingCount)|\(snapshot.effectiveCompletedCount)"
+        let tripletChanged = (triplet != lastPushedWatchComplicationTriplet)
+        if tripletChanged {
+            lastPushedWatchComplicationTriplet = triplet
+        }
+
+        let payload: [String: Any] = [
+            "widgetSnapshotJSON": encoded,
+            "ts": snapshot.updatedAt.timeIntervalSince1970
+        ]
+
+        if wc.isReachable {
+            wc.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+        } else if (tripletChanged || force),
+                  Date().timeIntervalSince(lastWatchComplicationPushAt) >= 4.0,
+                  wc.remainingComplicationUserInfoTransfers > 0 {
+            lastWatchComplicationPushAt = Date()
+            wc.transferCurrentComplicationUserInfo(payload)
+        }
     }
 
     func pinChat(chatId: String, pinned: Bool? = nil) async -> (ok: Bool, pinned: Bool, error: String?) {
@@ -7771,7 +7857,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 extension iOSBridgeClient: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         if activationState == .activated {
+            let received = session.receivedApplicationContext
             Task { @MainActor in
+                if !received.isEmpty {
+                    self.handleWatchIncomingPayload(received)
+                }
                 self.syncSettingsToWatch()
             }
         }
@@ -7783,16 +7873,58 @@ extension iOSBridgeClient: WCSessionDelegate {
         session.activate()
     }
 
+    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        Task { @MainActor in
+            self.handleWatchIncomingPayload(applicationContext)
+        }
+    }
+
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         Task { @MainActor in
-            self.handleWatchOpenChatRequest(message)
+            self.handleWatchIncomingPayload(message)
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         Task { @MainActor in
-            self.handleWatchOpenChatRequest(userInfo)
+            self.handleWatchIncomingPayload(userInfo)
         }
+    }
+
+    @MainActor
+    private func handleWatchIncomingPayload(_ payload: [String: Any]) {
+        if let jsonStr = payload["watchSyncedSnapshotJSON"] as? String,
+           let parsed = SharedBridgeStore.decodeWatchSyncJSONString(jsonStr),
+           parsed.source == "watch" {
+            let existing = SharedBridgeStore.loadSnapshot()
+            let isFresher = existing.map { parsed.snapshot.updatedAt >= $0.updatedAt.addingTimeInterval(-1.0) } ?? true
+            if isFresher {
+                var merged = parsed.snapshot
+                if merged.projects.isEmpty, let prevProjects = existing?.projects, !prevProjects.isEmpty {
+                    merged.projects = prevProjects
+                }
+                if merged.modelQuotas.isEmpty, let prevQuotas = existing?.modelQuotas, !prevQuotas.isEmpty {
+                    merged.modelQuotas = prevQuotas
+                }
+                if merged.accountTier == nil {
+                    merged.accountTier = existing?.accountTier
+                }
+                let sig = SharedBridgeStore.statusCountsSignature(for: merged)
+                self.suppressWatchEchoForSignature = sig
+                self.lastPushedWatchSnapshotSig = sig
+                self.lastReloadedWidgetCountsSig = sig
+                SharedBridgeStore.saveSnapshot(merged)
+                LiveActivityManager.shared.syncFromWidgetSnapshot(merged)
+                WidgetCenter.shared.reloadAllTimelines()
+
+                if !isSSEConnected && Date().timeIntervalSince(lastSuccessfulStatusSyncAt) > 2.5 {
+                    Task {
+                        await self.refreshStatus()
+                    }
+                }
+            }
+        }
+        handleWatchOpenChatRequest(payload)
     }
 
     @MainActor
@@ -7832,6 +7964,10 @@ extension iOSBridgeClient: WCSessionDelegate {
             }
         }
 
+        if !isSSEConnected || Date().timeIntervalSince(lastSuccessfulStatusSyncAt) > 2.0 {
+            await refreshStatus()
+        }
+
         var candidates = matchingChats(in: activeChats)
         if candidates.isEmpty {
             await refreshStatus()
@@ -7840,7 +7976,11 @@ extension iOSBridgeClient: WCSessionDelegate {
         if candidates.isEmpty {
             candidates = activeChats.filter { $0.isWaiting || $0.isCompleted || $0.isWorking }
         }
-        guard !candidates.isEmpty else { return }
+        guard !candidates.isEmpty else {
+            syncSnapshotToSharedStore(forceWidgetReload: true)
+            LiveActivityManager.shared.sync(activeChats: activeChats, hostName: hostName)
+            return
+        }
 
         var cycleState = SharedBridgeStore.loadCycleState()
         let prevId = cycleState.lastByCategory[category.rawValue] ?? cycleState.focusedChatId
@@ -7877,16 +8017,18 @@ extension iOSBridgeClient: WCSessionDelegate {
     @MainActor
     func openFocusedChatFromWatch(explicitChatId: String = "") async {
         let cleanExplicit = explicitChatId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cycleState = SharedBridgeStore.loadCycleState()
-        let targetId = !cleanExplicit.isEmpty ? cleanExplicit : cycleState.focusedChatId
-        if activeChats.isEmpty {
+        if !isSSEConnected || Date().timeIntervalSince(lastSuccessfulStatusSyncAt) > 2.0 || activeChats.isEmpty {
             await refreshStatus()
         }
+        let cycleState = SharedBridgeStore.loadCycleState()
+        let targetId = !cleanExplicit.isEmpty ? cleanExplicit : cycleState.focusedChatId
         let chosen = (!targetId.isEmpty ? chat(byId: targetId) : nil)
             ?? activeChats.first(where: { $0.isWaiting })
             ?? activeChats.first(where: { $0.isCompleted })
             ?? activeChats.first(where: { $0.isWorking })
             ?? recentChats.first
+        syncSnapshotToSharedStore(forceWidgetReload: true)
+        LiveActivityManager.shared.sync(activeChats: activeChats, hostName: hostName)
         guard let chosen else { return }
         handleWatchOpenChatRequest([
             "openChatOnPhone": chosen.id,

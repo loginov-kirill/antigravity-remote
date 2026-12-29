@@ -62,6 +62,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusButtonAppearance()
+                WatchBridgeServer.shared.broadcastStatusUpdate()
+            }
+            .store(in: &cancellables)
+
+        HUDSettings.shared.$hudFleetScope
+            .receive(on: RunLoop.main)
+            .sink { _ in
+                WatchBridgeServer.shared.broadcastStatusUpdate()
             }
             .store(in: &cancellables)
 

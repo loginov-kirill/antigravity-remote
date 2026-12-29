@@ -19,15 +19,77 @@ final class MacDirectMicRecorder: @unchecked Sendable {
     private let sampleLock = NSLock()
 
     private var audioUnit: AudioComponentInstance?
+    private var isUnitRunning: Bool = false
+    private var warmDeviceId: AudioDeviceID = 0
+    private var warmPreferBuiltIn: Bool? = nil
+    private var cachedSelectedDeviceId: AudioDeviceID = 0
+    private var cachedSelectedPreferBuiltIn: Bool? = nil
+    private var cachedLidClosedState: Bool? = nil
+    private var didInstallDeviceListener: Bool = false
+
     private var hardwareSampleRate: Double = 48_000
     private var renderScratchPtr: UnsafeMutableRawPointer?
     private var renderScratchByteCap: Int = 0
     private var capturedSamples: [Float] = []
     private var activeGeneration: UInt64 = 0
+    private var isCollecting: Bool = false
+    private var isPreStartedFromHID: Bool = false
     private var lastLevelEmitTime: CFAbsoluteTime = 0
     private var levelHandler: ((Float, Bool) -> Void)?
+    private var errorHandler: ((String) -> Void)?
 
-    private init() {}
+    private init() {
+        capturedSamples.reserveCapacity(48_000 * 30)
+    }
+
+    /// Pre-creates and `AudioUnitInitialize`s the input-only AUHAL off-MainActor without starting I/O
+    /// (`kAudioDevicePropertyDeviceIsRunningSomewhere == 0`, 0% idle CPU, zero orange macOS mic indicator),
+    /// eliminating ~70-600ms of CoreAudio HAL enumeration + unit construction from the hotkey critical path.
+    func prepareWarmUnit(preferBuiltInMic: Bool) {
+        sampleLock.lock()
+        if capturedSamples.capacity < 48_000 * 30 {
+            capturedSamples.reserveCapacity(48_000 * 30)
+        }
+        sampleLock.unlock()
+
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.installCoreAudioDeviceListenerIfNeeded()
+            if self.isUnitRunning { return }
+            let targetDev = self.resolveCachedHardwareInputDeviceOnIOQueue(preferBuiltIn: preferBuiltInMic)
+            guard targetDev != 0 else { return }
+            if self.audioUnit != nil && self.warmDeviceId == targetDev && self.warmPreferBuiltIn == preferBuiltInMic {
+                return
+            }
+            self.tearDownUnitOnIOQueue()
+            try? self.prepareInitializedUnitOnIOQueue(deviceId: targetDev, preferBuiltInMic: preferBuiltInMic)
+        }
+    }
+
+    /// Triggered directly from the dedicated `.userInteractive` realtime HID thread the instant `⌃⌘` / `⌃⌥` lands,
+    /// firing `AudioOutputUnitStart` ~0.15ms after physical keydown before `@MainActor` even finishes waking.
+    func preStartFromHID(preferBuiltInMic: Bool) {
+        sampleLock.lock()
+        if isCollecting {
+            sampleLock.unlock()
+            return
+        }
+        activeGeneration &+= 1
+        let gen = activeGeneration
+        wipeSamplesLocked(keepCapacity: true)
+        if capturedSamples.capacity < 48_000 * 30 {
+            capturedSamples.reserveCapacity(48_000 * 30)
+        }
+        isCollecting = true
+        isPreStartedFromHID = true
+        lastLevelEmitTime = 0
+        sampleLock.unlock()
+
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.startCaptureOnIOQueue(generation: gen, preferBuiltInMic: preferBuiltInMic)
+        }
+    }
 
     func startRecording(
         preferBuiltInMic: Bool,
@@ -35,69 +97,104 @@ final class MacDirectMicRecorder: @unchecked Sendable {
         onError: @escaping (String) -> Void
     ) {
         sampleLock.lock()
+        if isCollecting && isPreStartedFromHID {
+            // Adopt the zero-latency stream already started 0.2ms ago on the realtime HID thread!
+            isPreStartedFromHID = false
+            levelHandler = onLevel
+            errorHandler = onError
+            sampleLock.unlock()
+            return
+        }
         activeGeneration &+= 1
         let gen = activeGeneration
-        capturedSamples.removeAll(keepingCapacity: false)
-        capturedSamples.reserveCapacity(48_000 * 30)
+        wipeSamplesLocked(keepCapacity: true)
+        if capturedSamples.capacity < 48_000 * 30 {
+            capturedSamples.reserveCapacity(48_000 * 30)
+        }
+        isCollecting = true
+        isPreStartedFromHID = false
         levelHandler = onLevel
+        errorHandler = onError
         lastLevelEmitTime = 0
         sampleLock.unlock()
 
         ioQueue.async { [weak self] in
             guard let self else { return }
-            self.tearDownUnitOnIOQueue()
-
-            self.sampleLock.lock()
-            let stillValid = (self.activeGeneration == gen)
-            self.sampleLock.unlock()
-            guard stillValid else { return }
-
-            do {
-                try self.setupAndStartUnitOnIOQueue(preferBuiltInMic: preferBuiltInMic)
-            } catch {
-                let msg = error.localizedDescription
-                DispatchQueue.main.async {
-                    onError(msg)
-                }
-            }
+            self.startCaptureOnIOQueue(generation: gen, preferBuiltInMic: preferBuiltInMic)
         }
     }
 
     func cancelAndClear() {
         sampleLock.lock()
         activeGeneration &+= 1
+        isCollecting = false
+        isPreStartedFromHID = false
         levelHandler = nil
-        wipeSamplesLocked()
+        errorHandler = nil
+        wipeSamplesLocked(keepCapacity: true)
         sampleLock.unlock()
 
         ioQueue.async { [weak self] in
-            self?.tearDownUnitOnIOQueue()
+            self?.stopRunningUnitKeepWarmOnIOQueue()
         }
     }
 
-    private func deactivateGenerationSync() {
+    func cancelIfPreStartedOnly() {
         sampleLock.lock()
+        guard isCollecting && isPreStartedFromHID else {
+            sampleLock.unlock()
+            return
+        }
         activeGeneration &+= 1
+        isCollecting = false
+        isPreStartedFromHID = false
         levelHandler = nil
+        errorHandler = nil
+        wipeSamplesLocked(keepCapacity: true)
         sampleLock.unlock()
+
+        ioQueue.async { [weak self] in
+            self?.stopRunningUnitKeepWarmOnIOQueue()
+        }
+    }
+
+    private func beginStoppingSync() -> UInt64 {
+        sampleLock.lock()
+        let stoppingGen = activeGeneration
+        isPreStartedFromHID = false
+        levelHandler = nil
+        errorHandler = nil
+        sampleLock.unlock()
+        return stoppingGen
     }
 
     func stopAndCollect16kPCM() async -> [Float] {
-        deactivateGenerationSync()
+        let stoppingGen = beginStoppingSync()
 
         return await withCheckedContinuation { continuation in
-            ioQueue.async { [weak self] in
+            // Brief 38ms tail drain captures the final consonant still inside the CoreAudio DMA input buffer
+            // when Hold-to-Talk is released right on the last syllable, while UI already shows `.sending`.
+            ioQueue.asyncAfter(deadline: .now() + 0.038) { [weak self] in
                 guard let self else {
                     continuation.resume(returning: [])
                     return
                 }
-                self.tearDownUnitOnIOQueue()
-
                 self.sampleLock.lock()
+                let sameGen = (self.activeGeneration == stoppingGen)
+                if sameGen {
+                    self.isCollecting = false
+                    self.activeGeneration &+= 1
+                }
                 let rate = self.hardwareSampleRate
-                let rawCopy = self.capturedSamples
-                self.wipeSamplesLocked()
+                let rawCopy = sameGen ? self.capturedSamples : []
+                if sameGen {
+                    self.wipeSamplesLocked(keepCapacity: true)
+                }
                 self.sampleLock.unlock()
+
+                if sameGen {
+                    self.stopRunningUnitKeepWarmOnIOQueue()
+                }
 
                 let resampled = Self.resampleTo16k(samples: rawCopy, fromRate: rate)
                 continuation.resume(returning: resampled)
@@ -105,7 +202,7 @@ final class MacDirectMicRecorder: @unchecked Sendable {
         }
     }
 
-    private func wipeSamplesLocked() {
+    private func wipeSamplesLocked(keepCapacity: Bool) {
         if !capturedSamples.isEmpty {
             capturedSamples.withUnsafeMutableBufferPointer { buf in
                 if let base = buf.baseAddress {
@@ -113,11 +210,116 @@ final class MacDirectMicRecorder: @unchecked Sendable {
                 }
             }
         }
-        capturedSamples.removeAll(keepingCapacity: false)
+        capturedSamples.removeAll(keepingCapacity: keepCapacity)
     }
 
-    private func setupAndStartUnitOnIOQueue(preferBuiltInMic: Bool) throws {
-        let chosenDev = Self.selectDirectHardwareInputDevice(preferBuiltIn: preferBuiltInMic)
+    private func installCoreAudioDeviceListenerIfNeeded() {
+        guard !didInstallDeviceListener else { return }
+        didInstallDeviceListener = true
+
+        let selectors: [AudioObjectPropertySelector] = [
+            kAudioHardwarePropertyDevices,
+            kAudioHardwarePropertyDefaultInputDevice
+        ]
+        for sel in selectors {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: sel,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            _ = AudioObjectAddPropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &addr,
+                ioQueue
+            ) { [weak self] _, _ in
+                guard let self else { return }
+                self.cachedSelectedDeviceId = 0
+                self.cachedSelectedPreferBuiltIn = nil
+                if !self.isUnitRunning, let pref = self.warmPreferBuiltIn {
+                    let nextDev = self.resolveCachedHardwareInputDeviceOnIOQueue(preferBuiltIn: pref)
+                    if nextDev != 0 && nextDev != self.warmDeviceId {
+                        self.tearDownUnitOnIOQueue()
+                        try? self.prepareInitializedUnitOnIOQueue(deviceId: nextDev, preferBuiltInMic: pref)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resolveCachedHardwareInputDeviceOnIOQueue(preferBuiltIn: Bool) -> AudioDeviceID {
+        let lidClosed = Self.isLidClosed()
+        if cachedSelectedDeviceId != 0,
+           cachedSelectedPreferBuiltIn == preferBuiltIn,
+           cachedLidClosedState == lidClosed {
+            return cachedSelectedDeviceId
+        }
+        let chosen = Self.selectDirectHardwareInputDevice(preferBuiltIn: preferBuiltIn, lidClosed: lidClosed)
+        if chosen != 0 {
+            cachedSelectedDeviceId = chosen
+            cachedSelectedPreferBuiltIn = preferBuiltIn
+            cachedLidClosedState = lidClosed
+        }
+        return chosen
+    }
+
+    private func startCaptureOnIOQueue(generation: UInt64, preferBuiltInMic: Bool) {
+        installCoreAudioDeviceListenerIfNeeded()
+
+        sampleLock.lock()
+        let stillValid = isCollecting && (activeGeneration == generation)
+        sampleLock.unlock()
+        guard stillValid else { return }
+
+        // Fast path: warm AUHAL is already initialized for this mic preference -> single AudioOutputUnitStart!
+        let targetDev = resolveCachedHardwareInputDeviceOnIOQueue(preferBuiltIn: preferBuiltInMic)
+        if let au = audioUnit,
+           warmDeviceId == targetDev,
+           targetDev != 0,
+           warmPreferBuiltIn == preferBuiltInMic {
+            if isUnitRunning {
+                return
+            }
+            if AudioOutputUnitStart(au) == noErr {
+                isUnitRunning = true
+                return
+            }
+            // Device became stale — fall through to clean rebuild
+        }
+
+        tearDownUnitOnIOQueue()
+        cachedSelectedDeviceId = 0
+        let freshDev = resolveCachedHardwareInputDeviceOnIOQueue(preferBuiltIn: preferBuiltInMic)
+
+        sampleLock.lock()
+        let stillValidAfterScan = isCollecting && (activeGeneration == generation)
+        sampleLock.unlock()
+        guard stillValidAfterScan else { return }
+
+        do {
+            try prepareInitializedUnitOnIOQueue(deviceId: freshDev, preferBuiltInMic: preferBuiltInMic)
+            guard let au = audioUnit, AudioOutputUnitStart(au) == noErr else {
+                tearDownUnitOnIOQueue()
+                throw NSError(domain: "MacDirectMicRecorder", code: 507, userInfo: [NSLocalizedDescriptionKey: "Failed to start microphone capture"])
+            }
+            isUnitRunning = true
+        } catch {
+            let msg = error.localizedDescription
+            sampleLock.lock()
+            let errCb = (activeGeneration == generation) ? errorHandler : nil
+            if activeGeneration == generation {
+                isCollecting = false
+                isPreStartedFromHID = false
+            }
+            sampleLock.unlock()
+            if let errCb {
+                DispatchQueue.main.async {
+                    errCb(msg)
+                }
+            }
+        }
+    }
+
+    private func prepareInitializedUnitOnIOQueue(deviceId chosenDev: AudioDeviceID, preferBuiltInMic: Bool) throws {
         guard chosenDev != 0 else {
             throw NSError(
                 domain: "MacDirectMicRecorder",
@@ -197,8 +399,6 @@ final class MacDirectMicRecorder: @unchecked Sendable {
             renderScratchByteCap = capBytes
         }
 
-        self.audioUnit = au
-
         var callbackStruct = AURenderCallbackStruct(
             inputProc: { refCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, _ -> OSStatus in
                 let recorder = Unmanaged<MacDirectMicRecorder>.fromOpaque(refCon).takeUnretainedValue()
@@ -220,12 +420,15 @@ final class MacDirectMicRecorder: @unchecked Sendable {
             &callbackStruct,
             UInt32(MemoryLayout<AURenderCallbackStruct>.size)
         ) == noErr,
-        AudioUnitInitialize(au) == noErr,
-        AudioOutputUnitStart(au) == noErr else {
-            self.audioUnit = nil
+        AudioUnitInitialize(au) == noErr else {
             AudioComponentInstanceDispose(au)
-            throw NSError(domain: "MacDirectMicRecorder", code: 507, userInfo: [NSLocalizedDescriptionKey: "Failed to start microphone capture"])
+            throw NSError(domain: "MacDirectMicRecorder", code: 507, userInfo: [NSLocalizedDescriptionKey: "Failed to initialize microphone AUHAL"])
         }
+
+        self.audioUnit = au
+        self.isUnitRunning = false
+        self.warmDeviceId = chosenDev
+        self.warmPreferBuiltIn = preferBuiltInMic
     }
 
     private func handleRealtimeInput(
@@ -265,14 +468,16 @@ final class MacDirectMicRecorder: @unchecked Sendable {
         let now = CFAbsoluteTimeGetCurrent()
 
         sampleLock.lock()
-        let maxSamples = Int(hardwareSampleRate * 120.0)
-        if capturedSamples.count + frames <= maxSamples {
-            capturedSamples.append(contentsOf: UnsafeBufferPointer(start: fPtr, count: frames))
-        }
-        if now - lastLevelEmitTime >= 0.036 || isSpeech {
-            if now - lastLevelEmitTime >= 0.032 {
-                lastLevelEmitTime = now
-                callbackToFire = levelHandler
+        if isCollecting {
+            let maxSamples = Int(hardwareSampleRate * 120.0)
+            if capturedSamples.count + frames <= maxSamples {
+                capturedSamples.append(contentsOf: UnsafeBufferPointer(start: fPtr, count: frames))
+            }
+            if now - lastLevelEmitTime >= 0.036 || isSpeech {
+                if now - lastLevelEmitTime >= 0.032 {
+                    lastLevelEmitTime = now
+                    callbackToFire = levelHandler
+                }
             }
         }
         sampleLock.unlock()
@@ -285,13 +490,25 @@ final class MacDirectMicRecorder: @unchecked Sendable {
         return noErr
     }
 
+    private func stopRunningUnitKeepWarmOnIOQueue() {
+        if let au = audioUnit, isUnitRunning {
+            AudioOutputUnitStop(au)
+            isUnitRunning = false
+        }
+    }
+
     private func tearDownUnitOnIOQueue() {
         if let au = audioUnit {
-            AudioOutputUnitStop(au)
+            if isUnitRunning {
+                AudioOutputUnitStop(au)
+            }
             AudioUnitUninitialize(au)
             AudioComponentInstanceDispose(au)
             audioUnit = nil
         }
+        isUnitRunning = false
+        warmDeviceId = 0
+        warmPreferBuiltIn = nil
     }
 
     private static func isLidClosed() -> Bool {
@@ -304,7 +521,7 @@ final class MacDirectMicRecorder: @unchecked Sendable {
         return false
     }
 
-    private static func selectDirectHardwareInputDevice(preferBuiltIn: Bool) -> AudioDeviceID {
+    private static func selectDirectHardwareInputDevice(preferBuiltIn: Bool, lidClosed: Bool? = nil) -> AudioDeviceID {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -320,11 +537,27 @@ final class MacDirectMicRecorder: @unchecked Sendable {
             return 0
         }
 
-        let lidClosed = isLidClosed()
+        let isClosed = lidClosed ?? isLidClosed()
         var builtInCandidate: AudioDeviceID = 0
         var externalHardwareCandidate: AudioDeviceID = 0
 
         for dev in ids {
+            // Query TransportType FIRST so we NEVER poke Continuity Camera ('ccwd' = 0x63637764) / Aggregate / Virtual devices over AWDL IPC!
+            var transAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyTransportType,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var transport: UInt32 = 0
+            var tSize: UInt32 = 4
+            _ = AudioObjectGetPropertyData(dev, &transAddr, 0, nil, &tSize, &transport)
+
+            if transport == kAudioDeviceTransportTypeAggregate
+                || transport == kAudioDeviceTransportTypeVirtual
+                || transport == 0x63637764 {
+                continue
+            }
+
             var streamAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyStreams,
                 mScope: kAudioDevicePropertyScopeInput,
@@ -345,30 +578,17 @@ final class MacDirectMicRecorder: @unchecked Sendable {
             _ = AudioObjectGetPropertyData(dev, &aliveAddr, 0, nil, &aliveSize, &alive)
             guard alive != 0 else { continue }
 
-            var transAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyTransportType,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var transport: UInt32 = 0
-            var tSize: UInt32 = 4
-            _ = AudioObjectGetPropertyData(dev, &transAddr, 0, nil, &tSize, &transport)
-
-            // Skip Aggregate, Virtual, and Continuity Camera ('ccwd' = 0x63637764) devices so we never hang HAL taps or trigger iPhone chimes
-            if transport == kAudioDeviceTransportTypeAggregate
-                || transport == kAudioDeviceTransportTypeVirtual
-                || transport == 0x63637764 {
-                continue
-            }
-
             if transport == kAudioDeviceTransportTypeBuiltIn {
                 if builtInCandidate == 0 { builtInCandidate = dev }
+                if preferBuiltIn && !isClosed {
+                    return dev
+                }
             } else if externalHardwareCandidate == 0 {
                 externalHardwareCandidate = dev
             }
         }
 
-        if preferBuiltIn && !lidClosed && builtInCandidate != 0 {
+        if preferBuiltIn && !isClosed && builtInCandidate != 0 {
             return builtInCandidate
         }
         if externalHardwareCandidate != 0 {

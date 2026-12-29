@@ -1253,6 +1253,32 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h2["engine"], "claude_code")
         self.assertTrue(h2["chatId"].startswith("cc:"))
 
+    async def test_lite_status_widget_payload_and_counts(self) -> None:
+        _, _, q_body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": "SIMULATE_QUESTION widget"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        q_id = json.loads(q_body)["chatId"]
+
+        async def _waiting() -> bool:
+            _, _, st_b = await self._http("/api/status?lite=1")
+            st = json.loads(st_b)
+            return st.get("waitingCount") == 1 and any(c["id"] == q_id for c in st.get("chats", []))
+
+        await self._wait_until(_waiting)
+
+        code_l, _, lite_b = await self._http("/api/status?lite=1")
+        self.assertEqual(code_l, 200)
+        lite = json.loads(lite_b)
+        self.assertTrue(lite["lite"])
+        self.assertEqual(lite["waitingCount"], 1)
+        self.assertEqual(lite["runningCount"], 0)
+        self.assertEqual(lite["activeCount"], 1)
+        self.assertNotIn("projects", lite)
+        self.assertNotIn("chatColors", lite)
+
 
 if __name__ == "__main__":
     unittest.main()

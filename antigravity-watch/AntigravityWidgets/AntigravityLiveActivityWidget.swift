@@ -324,10 +324,16 @@ private struct AntigravityWatchSmartStackLiveActivityView: View {
 
                     Text("\(context.state.primaryProject) · \(context.state.primaryTitle)")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(.white.opacity(context.isStale ? 0.65 : 0.92))
                         .lineLimit(1)
 
                     Spacer(minLength: 0)
+
+                    if context.isStale {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
                 }
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 23, maxHeight: 23, alignment: .leading)

@@ -97,6 +97,59 @@ final class AntigravityMonitor: ObservableObject {
     }
     private var outcomeSummaryCache: [String: CachedOutcomeSummary] = [:]
 
+    private struct CachedTerminalError {
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let value: (title: String, message: String, stepIndex: Int?, timestamp: String)?
+    }
+    private var terminalErrorCache: [String: CachedTerminalError] = [:]
+
+    private struct RawLaunchedTask {
+        let taskId: String
+        let summary: String
+        let icon: String
+        let isDaemon: Bool
+        let startedAt: Date?
+        let maxExpectedAge: TimeInterval
+    }
+
+    private struct CachedTranscriptTail {
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let base: TranscriptInspection
+        let launchedTasks: [RawLaunchedTask]
+        let finishedTaskIds: Set<String>
+    }
+    private var transcriptTailCache: [String: CachedTranscriptTail] = [:]
+    private var transcriptStepDateCache: [String: Date] = [:]
+    private static let transcriptISOFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let transcriptISOPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private var cachedAnnotationMeta: (pinnedIds: Set<String>, restoredAt: [String: Date])?
+    private var lastAnnotationMetaScanUptime: TimeInterval = 0
+    private var cachedArchivedRawByDB: [String: (uptime: TimeInterval, ids: Set<String>)] = [:]
+    private var lastRecentIdleFetchUptime: TimeInterval = 0
+    private var lastRecentIdleFetchLimit: Int = 0
+    private var cachedTodayIdleChats: [ChatActivity] = []
+    private var lastTodayIdleFetchUptime: TimeInterval = 0
+    private var lastRecentIdleCountUptime: TimeInterval = 0
+    private var lastArchivedCountUptime: TimeInterval = 0
+    private var lastPinnedChatsFetchUptime: TimeInterval = 0
+    private var lastLabeledChatsFetchUptime: TimeInterval = 0
+    private var cachedProjectsUptimeByKey: [String: TimeInterval] = [:]
+    private var lastCachedActiveIdSet: Set<String> = []
+    private var lastUnreadAnnotationsSyncUptime: TimeInterval = 0
+
     private var isFirstPoll = true
     private var debounceWorkItem: DispatchWorkItem?
     private var sleepAssertionID: IOPMAssertionID = 0
@@ -274,7 +327,11 @@ final class AntigravityMonitor: ObservableObject {
         }
         UserDefaults.standard.set(chatColorTags, forKey: Self.chatColorTagsDefaultsKey)
         self.cachedProjectsByKey = [:]
+        self.cachedProjectsUptimeByKey.removeAll()
         self.cachedLabeledChats = []
+        self.lastLabeledChatsFetchUptime = 0
+        self.lastTodayIdleFetchUptime = 0
+        self.lastRecentIdleFetchUptime = 0
 
         if var snap = activeSnapshot[conversationId] {
             snap.colorTag = normalized
@@ -348,6 +405,10 @@ final class AntigravityMonitor: ObservableObject {
         }
         UserDefaults.standard.set(chatDoneStates, forKey: Self.chatDoneStatesDefaultsKey)
         self.cachedProjectsByKey = [:]
+        self.cachedProjectsUptimeByKey.removeAll()
+        self.lastLabeledChatsFetchUptime = 0
+        self.lastTodayIdleFetchUptime = 0
+        self.lastRecentIdleFetchUptime = 0
 
         if var snap = activeSnapshot[conversationId] {
             snap.isDone = done
@@ -1486,20 +1547,34 @@ final class AntigravityMonitor: ObservableObject {
         }
         let searchDirs = appDataDir.map { [$0] } ?? candidateDataDirs
         var transcriptPath: String?
+        var fileStat = stat()
         for dir in searchDirs where !dir.isEmpty {
             let candidate = "\(dir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
-            if FileManager.default.fileExists(atPath: candidate) {
+            if stat(candidate, &fileStat) == 0 {
                 transcriptPath = candidate
                 break
             }
         }
-        guard let path = transcriptPath, let fh = FileHandle(forReadingAtPath: path) else {
+        guard let path = transcriptPath, fileStat.st_size > 0 else {
+            return nil
+        }
+
+        let sizeVal = Int64(fileStat.st_size)
+        let mSec = fileStat.st_mtimespec.tv_sec
+        let mNsec = fileStat.st_mtimespec.tv_nsec
+        if let cached = terminalErrorCache[path],
+           cached.size == sizeVal,
+           cached.mtimeSec == mSec,
+           cached.mtimeNsec == mNsec {
+            return cached.value
+        }
+
+        guard let fh = FileHandle(forReadingAtPath: path) else {
             return nil
         }
         defer { try? fh.close() }
 
-        let fileSize = (try? fh.seekToEnd()) ?? 0
-        guard fileSize > 0 else { return nil }
+        let fileSize = UInt64(sizeVal)
         let tailWindow: UInt64 = 32_768
         let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
         try? fh.seek(toOffset: startOffset)
@@ -1516,8 +1591,8 @@ final class AntigravityMonitor: ObservableObject {
         let lines = String(decoding: alignedData, as: UTF8.self)
             .components(separatedBy: "\n")
             .filter { !$0.isEmpty }
-        guard !lines.isEmpty else { return nil }
 
+        var parsedResult: (title: String, message: String, stepIndex: Int?, timestamp: String)? = nil
         for line in lines.reversed() {
             guard let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1532,11 +1607,21 @@ final class AntigravityMonitor: ObservableObject {
                 let cleaned = Self.cleanAgentErrorMessage(rawErr)
                 let stepIdx = obj["step_index"] as? Int
                 let createdAt = obj["created_at"] as? String ?? ""
-                return ("Agent terminated due to error", cleaned, stepIdx, createdAt)
+                parsedResult = ("Agent terminated due to error", cleaned, stepIdx, createdAt)
             }
-            return nil
+            break
         }
-        return nil
+
+        if terminalErrorCache.count > 512 {
+            terminalErrorCache.removeAll(keepingCapacity: true)
+        }
+        terminalErrorCache[path] = CachedTerminalError(
+            size: sizeVal,
+            mtimeSec: mSec,
+            mtimeNsec: mNsec,
+            value: parsedResult
+        )
+        return parsedResult
     }
 
     nonisolated private static func retryConversationViaCDP(
@@ -3008,14 +3093,29 @@ final class AntigravityMonitor: ObservableObject {
         return Set(locallyDeletedIds.keys)
     }
 
+    private func invalidateIdleSQLiteQueryTTLs() {
+        lastRecentIdleFetchUptime = 0
+        lastTodayIdleFetchUptime = 0
+        lastRecentIdleCountUptime = 0
+        lastArchivedCountUptime = 0
+        lastPinnedChatsFetchUptime = 0
+        lastLabeledChatsFetchUptime = 0
+        cachedProjectsUptimeByKey.removeAll()
+    }
+
     private func invalidateArchiveCaches() {
         cachedRecentIdleChats = []
+        cachedTodayIdleChats = []
         cachedRecentIdleCount = nil
         cachedAllIdleChatsForPaging = nil
         cachedProjectsByKey = [:]
         cachedArchivedCount = nil
         cachedPinnedChats = []
         cachedLabeledChats = []
+        cachedAnnotationMeta = nil
+        lastAnnotationMetaScanUptime = 0
+        cachedArchivedRawByDB.removeAll()
+        invalidateIdleSQLiteQueryTTLs()
     }
 
     // MARK: - Pinned Conversations Sync (Antigravity Desktop <-> Mobile)
@@ -3181,8 +3281,13 @@ final class AntigravityMonitor: ObservableObject {
         return parsed
     }
 
-    /// Scans `~/.gemini/antigravity/annotations/*.pbtxt` using an mtime cache (0 file reads when unchanged).
+    /// Scans `~/.gemini/antigravity/annotations/*.pbtxt` using a 2.0s monotonic directory TTL + per-file mtime cache.
     private func scanAnnotationMetadata() -> (pinnedIds: Set<String>, restoredAt: [String: Date]) {
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if let meta = cachedAnnotationMeta, (nowUp - lastAnnotationMetaScanUptime) < 2.0 {
+            return meta
+        }
+
         let fm = FileManager.default
         var pinned = Set<String>()
         var restored: [String: Date] = [:]
@@ -3237,7 +3342,10 @@ final class AntigravityMonitor: ObservableObject {
             annotationPinCache = annotationPinCache.filter { seenPaths.contains($0.key) }
         }
 
-        return (pinned, restored)
+        let res = (pinnedIds: pinned, restoredAt: restored)
+        cachedAnnotationMeta = res
+        lastAnnotationMetaScanUptime = nowUp
+        return res
     }
 
     private func readAnnotationPinnedIds() -> Set<String> {
@@ -3414,7 +3522,20 @@ final class AntigravityMonitor: ObservableObject {
         let pinnedSet = effectivePinnedIds()
         guard !pinnedSet.isEmpty else {
             cachedPinnedChats = []
+            lastPinnedChatsFetchUptime = 0
             return []
+        }
+
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if !cachedPinnedChats.isEmpty && (nowUp - lastPinnedChatsFetchUptime) < 2.5 {
+            let liveById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            return cachedPinnedChats.map { entry in
+                if var live = liveById[entry.chat.id] {
+                    live.isPinned = true
+                    return (live, false)
+                }
+                return entry
+            }
         }
 
         let deletedIds = activeDeletedIds()
@@ -3449,7 +3570,7 @@ final class AntigravityMonitor: ObservableObject {
                     continue
                 }
                 defer { sqlite3_close(db) }
-                sqlite3_busy_timeout(db, 600)
+                sqlite3_busy_timeout(db, 45)
 
                 let archivedIds = archivedConversationIds(in: db)
                 allArchivedIds.formUnion(archivedIds)
@@ -3583,6 +3704,7 @@ final class AntigravityMonitor: ObservableObject {
         }
         if !hadReadFailure {
             cachedPinnedChats = ordered
+            lastPinnedChatsFetchUptime = ProcessInfo.processInfo.systemUptime
         }
         return ordered
     }
@@ -3593,7 +3715,28 @@ final class AntigravityMonitor: ObservableObject {
         let colorMap = chatColorTags
         guard !colorMap.isEmpty else {
             cachedLabeledChats = []
+            lastLabeledChatsFetchUptime = 0
             return []
+        }
+
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if !cachedLabeledChats.isEmpty && (nowUp - lastLabeledChatsFetchUptime) < 2.5 {
+            let liveById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            let pinnedSet = effectivePinnedIds()
+            return cachedLabeledChats.compactMap { entry in
+                guard let tag = colorMap[entry.chat.id] else { return nil }
+                if var live = liveById[entry.chat.id] {
+                    live.colorTag = tag
+                    live.isPinned = pinnedSet.contains(live.id)
+                    live.isDone = (chatDoneStates[live.id] == true)
+                    return (live, false)
+                }
+                var copy = entry.chat
+                copy.colorTag = tag
+                copy.isPinned = pinnedSet.contains(copy.id)
+                copy.isDone = (chatDoneStates[copy.id] == true)
+                return (copy, entry.isIdle)
+            }
         }
 
         let pinnedSet = effectivePinnedIds()
@@ -3638,7 +3781,7 @@ final class AntigravityMonitor: ObservableObject {
                     continue
                 }
                 defer { sqlite3_close(db) }
-                sqlite3_busy_timeout(db, 600)
+                sqlite3_busy_timeout(db, 45)
 
                 let archivedIds = archivedConversationIds(in: db)
                 allArchivedIds.formUnion(archivedIds)
@@ -3756,23 +3899,32 @@ final class AntigravityMonitor: ObservableObject {
         }
         if !hadReadFailure {
             cachedLabeledChats = ordered
+            lastLabeledChatsFetchUptime = ProcessInfo.processInfo.systemUptime
         }
         return ordered
     }
 
-    /// Reads archived conversation IDs from SQLite FTS table (`archived = 1`) and overlays
-    /// any recent local archive/unarchive overrides so UI reflects changes in 0ms.
+    /// Reads archived conversation IDs from SQLite FTS table (`archived = 1`) with a 2.0s monotonic cache and overlays
+    /// any recent local archive/unarchive overrides so UI reflects changes in 0ms without repeated FTS5 full scans.
     private func archivedConversationIds(in db: OpaquePointer) -> Set<String> {
-        var archived = Set<String>()
-        let sql = "SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1;"
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-            defer { sqlite3_finalize(stmt) }
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = columnString(stmt, 0)
-                if !id.isEmpty {
-                    archived.insert(id)
+        let dbKey = sqlite3_db_filename(db, "main").map { String(cString: $0) } ?? "default"
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        var archived: Set<String>
+        if let hit = cachedArchivedRawByDB[dbKey], (nowUp - hit.uptime) < 2.0 {
+            archived = hit.ids
+        } else {
+            archived = Set<String>()
+            let sql = "SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1;"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                defer { sqlite3_finalize(stmt) }
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let id = columnString(stmt, 0)
+                    if !id.isEmpty {
+                        archived.insert(id)
+                    }
                 }
+                cachedArchivedRawByDB[dbKey] = (uptime: nowUp, ids: archived)
             }
         }
         let now = Date()
@@ -3791,6 +3943,17 @@ final class AntigravityMonitor: ObservableObject {
     func fetchRecentIdleChats(limit: Int = 6) -> [ChatActivity] {
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if !cachedRecentIdleChats.isEmpty,
+           limit <= lastRecentIdleFetchLimit,
+           (nowUp - lastRecentIdleFetchUptime) < 2.5 {
+            return Array(
+                cachedRecentIdleChats
+                    .filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) && !isLocallyArchived($0.id) }
+                    .prefix(limit)
+            )
+        }
+
         let restoredTimestamps = effectiveRestoredTimestamps()
         var byId: [String: ChatActivity] = [:]
         var hadReadFailure = false
@@ -3806,7 +3969,7 @@ final class AntigravityMonitor: ObservableObject {
                 continue
             }
             defer { sqlite3_close(db) }
-            sqlite3_busy_timeout(db, 2000)
+            sqlite3_busy_timeout(db, 45)
 
             let archivedIds = archivedConversationIds(in: db)
 
@@ -3965,6 +4128,8 @@ final class AntigravityMonitor: ObservableObject {
         if !hadReadFailure && (!sorted.isEmpty || cachedRecentIdleChats.isEmpty) {
             if sorted.count >= cachedRecentIdleChats.count || limit >= 20 {
                 cachedRecentIdleChats = sorted
+                lastRecentIdleFetchLimit = max(limit, sorted.count)
+                lastRecentIdleFetchUptime = ProcessInfo.processInfo.systemUptime
             }
         }
         return sorted
@@ -3974,10 +4139,19 @@ final class AntigravityMonitor: ObservableObject {
     /// ensuring the mobile `Today` tab shows 100% of today's conversations even when >20 chats occurred today.
     func fetchTodayIdleChats(maxLimit: Int = 200) -> [ChatActivity] {
         let cal = Calendar.current
-        let startOfToday = cal.startOfDay(for: Date())
-        let cutoff = startOfToday.addingTimeInterval(-7200) // 2h safety margin before strict `isDateInToday` filter
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if !cachedTodayIdleChats.isEmpty && (nowUp - lastTodayIdleFetchUptime) < 2.5 {
+            return Array(
+                cachedTodayIdleChats
+                    .filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) && !isLocallyArchived($0.id) }
+                    .prefix(maxLimit)
+            )
+        }
+
+        let startOfToday = cal.startOfDay(for: Date())
+        let cutoff = startOfToday.addingTimeInterval(-7200) // 2h safety margin before strict `isDateInToday` filter
         let restoredTimestamps = effectiveRestoredTimestamps()
         var byId: [String: ChatActivity] = [:]
         var hadReadFailure = false
@@ -3993,7 +4167,7 @@ final class AntigravityMonitor: ObservableObject {
                 continue
             }
             defer { sqlite3_close(db) }
-            sqlite3_busy_timeout(db, 2000)
+            sqlite3_busy_timeout(db, 45)
 
             let archivedIds = archivedConversationIds(in: db)
 
@@ -4094,17 +4268,27 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        return Array(
+        let todayResult = Array(
             byId.values.sorted { lhs, rhs in
                 let lDate = effectiveRecencyDate(for: lhs.id, lastModifiedAt: lhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
                 let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
                 return lDate > rDate
             }.prefix(maxLimit)
         ).map { enrichWithOutcomeSummary($0) }
+        if !hadReadFailure {
+            cachedTodayIdleChats = todayResult
+            lastTodayIdleFetchUptime = ProcessInfo.processInfo.systemUptime
+        }
+        return todayResult
     }
 
     /// Returns total count of top-level idle chats in SQLite (excluding ones currently in `items`).
     func countRecentIdleChats() -> Int {
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedRecentIdleCount, (nowUp - lastRecentIdleCountUptime) < 2.5 {
+            return cached
+        }
+
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
         var seenIds = Set<String>()
@@ -4121,7 +4305,7 @@ final class AntigravityMonitor: ObservableObject {
                 continue
             }
             defer { sqlite3_close(db) }
-            sqlite3_busy_timeout(db, 2000)
+            sqlite3_busy_timeout(db, 45)
 
             let archivedIds = archivedConversationIds(in: db)
 
@@ -4160,6 +4344,7 @@ final class AntigravityMonitor: ObservableObject {
         }
         if !hadReadFailure {
             cachedRecentIdleCount = seenIds.count
+            lastRecentIdleCountUptime = ProcessInfo.processInfo.systemUptime
         }
         return seenIds.count
     }
@@ -4300,6 +4485,11 @@ final class AntigravityMonitor: ObservableObject {
 
     /// Returns total count of top-level archived chats in SQLite.
     func countArchivedChats() -> Int {
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedArchivedCount, (nowUp - lastArchivedCountUptime) < 2.5 {
+            return cached
+        }
+
         var seenIds = Set<String>()
         var hadReadFailure = false
 
@@ -4314,7 +4504,7 @@ final class AntigravityMonitor: ObservableObject {
                 continue
             }
             defer { sqlite3_close(db) }
-            sqlite3_busy_timeout(db, 600)
+            sqlite3_busy_timeout(db, 45)
 
             let archivedIds = archivedConversationIds(in: db)
             let deletedIds = activeDeletedIds()
@@ -4354,6 +4544,7 @@ final class AntigravityMonitor: ObservableObject {
         }
         if !hadReadFailure {
             cachedArchivedCount = seenIds.count
+            lastArchivedCountUptime = ProcessInfo.processInfo.systemUptime
         }
         return seenIds.count
     }
@@ -4754,6 +4945,38 @@ final class AntigravityMonitor: ObservableObject {
     /// with their recent + active chats, sorted by latest activity.
     func fetchProjectsWithChats(maxPerProject: Int = 12, totalLimit: Int? = nil) -> [ProjectGroup] {
         let cacheKey = "\(maxPerProject)_\(totalLimit ?? -1)"
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedProjectsByKey[cacheKey],
+           let cachedUp = cachedProjectsUptimeByKey[cacheKey],
+           (nowUp - cachedUp) < 2.5 {
+            var liveLookup: [String: ChatActivity] = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            for cc in ClaudeCodeMonitor.shared.items {
+                liveLookup[cc.id] = cc
+            }
+            if liveLookup.isEmpty {
+                return cached
+            }
+            return cached.map { grp in
+                let updatedChats = grp.chats.map { entry -> (chat: ChatActivity, isIdle: Bool) in
+                    if let live = liveLookup[entry.chat.id] {
+                        return (live, false)
+                    }
+                    return entry
+                }
+                let activeCnt = updatedChats.filter { !$0.isIdle && $0.chat.phase.isActive }.count
+                return ProjectGroup(
+                    name: grp.name,
+                    projectId: grp.projectId,
+                    workspacePath: grp.workspacePath,
+                    isAutomation: grp.isAutomation,
+                    activeCount: activeCnt,
+                    totalCount: grp.totalCount,
+                    chats: updatedChats,
+                    lastModifiedAt: grp.lastModifiedAt
+                )
+            }
+        }
+
         let configuredProjects = loadConfiguredProjects()
         let configuredById = Dictionary(uniqueKeysWithValues: configuredProjects.map { ($0.id, $0) })
         let activeById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
@@ -5053,6 +5276,7 @@ final class AntigravityMonitor: ObservableObject {
 
         if !hadReadFailure {
             cachedProjectsByKey[cacheKey] = result
+            cachedProjectsUptimeByKey[cacheKey] = ProcessInfo.processInfo.systemUptime
         }
         return result
     }
@@ -8966,6 +9190,9 @@ final class AntigravityMonitor: ObservableObject {
 
         localPinOverrides[conversationId] = (pinned: targetPinned, at: Date())
         cachedPinnedChats = []
+        lastPinnedChatsFetchUptime = 0
+        lastLabeledChatsFetchUptime = 0
+        lastAnnotationMetaScanUptime = 0
         lastKnownPinnedSignature = orderedPinnedSignature()
         WatchBridgeServer.shared.broadcastStatusUpdate()
         scheduleDebouncedRefresh(delay: 0.4)
@@ -9566,12 +9793,17 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        syncUnreadCompletedFromAnnotations(
-            now: now,
-            settings: settings,
-            genuinelyRunningIds: genuinelyRunningIds,
-            isColdStart: isFirstPoll
-        )
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        let runningCountDropped = genuinelyRunningIds.count < activeSnapshot.count
+        if isFirstPoll || runningCountDropped || (nowUp - lastUnreadAnnotationsSyncUptime) >= 2.5 {
+            lastUnreadAnnotationsSyncUptime = nowUp
+            syncUnreadCompletedFromAnnotations(
+                now: now,
+                settings: settings,
+                genuinelyRunningIds: genuinelyRunningIds,
+                isColdStart: isFirstPoll
+            )
+        }
 
         activeSnapshot = currentActive
         isFirstPoll = false
@@ -9799,6 +10031,7 @@ final class AntigravityMonitor: ObservableObject {
         if pinnedChanged {
             self.lastKnownPinnedSignature = currentPinnedSig
             self.cachedPinnedChats = []
+            self.lastPinnedChatsFetchUptime = 0
         }
 
         let currentRestoredSig = Dictionary(
@@ -9815,8 +10048,15 @@ final class AntigravityMonitor: ObservableObject {
         if projectsChanged {
             self.lastKnownProjectsSignature = currentProjectsSig
             self.cachedProjectsByKey = [:]
+            self.cachedProjectsUptimeByKey.removeAll()
             AntigravitySidebarPatcher.shared.syncProjectMtimes(configuredProjectMtimesMs())
             AntigravitySidebarPatcher.shared.syncAutomationProjects(configuredAutomationProjectIds())
+        }
+
+        let currentActiveIdSet = Set(combined.map(\.id))
+        if currentActiveIdSet != self.lastCachedActiveIdSet {
+            self.lastCachedActiveIdSet = currentActiveIdSet
+            invalidateIdleSQLiteQueryTTLs()
         }
 
         let changed = (combined != self.items)
@@ -9867,7 +10107,7 @@ final class AntigravityMonitor: ObservableObject {
         }
         defer { sqlite3_close(db) }
 
-        sqlite3_busy_timeout(db, 400)
+        sqlite3_busy_timeout(db, 45)
 
         let archivedIds = archivedConversationIds(in: db)
         let deletedIds = activeDeletedIds()
@@ -10350,18 +10590,69 @@ final class AntigravityMonitor: ObservableObject {
         var subagentRolesById: [String: String] = [:]
     }
 
+    private func materializeTranscriptInspection(
+        base: TranscriptInspection,
+        launchedTasks: [RawLaunchedTask],
+        finishedTaskIds: Set<String>,
+        now: Date,
+        fallbackDate: Date
+    ) -> TranscriptInspection {
+        var out = base
+        out.daemonTasks = []
+        out.nonDaemonTasks = []
+        let referenceMod = out.transcriptModifiedAt ?? fallbackDate
+        for task in launchedTasks where !finishedTaskIds.contains(task.taskId) {
+            let age = now.timeIntervalSince(task.startedAt ?? referenceMod)
+            guard age <= task.maxExpectedAge else { continue }
+            let info = ActiveBackgroundTaskInfo(
+                taskId: task.taskId,
+                summary: task.summary,
+                icon: task.icon,
+                isDaemon: task.isDaemon,
+                startedAt: task.startedAt
+            )
+            if task.isDaemon {
+                out.daemonTasks.append(info)
+            } else {
+                out.nonDaemonTasks.append(info)
+            }
+        }
+        return out
+    }
+
     private func inspectTranscript(
         conversationId: String,
         dataDir: String,
         now: Date = Date(),
         fallbackDate: Date = Date()
     ) -> TranscriptInspection {
-        var result = TranscriptInspection()
         let path = "\(dataDir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
-        let fileURL = URL(fileURLWithPath: path)
-        result.transcriptModifiedAt = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        var fileStat = stat()
+        guard stat(path, &fileStat) == 0 else {
+            return TranscriptInspection()
+        }
 
-        guard let fh = FileHandle(forReadingAtPath: path) else {
+        let sizeVal = Int64(fileStat.st_size)
+        let mSec = fileStat.st_mtimespec.tv_sec
+        let mNsec = fileStat.st_mtimespec.tv_nsec
+        if let cached = transcriptTailCache[path],
+           cached.size == sizeVal,
+           cached.mtimeSec == mSec,
+           cached.mtimeNsec == mNsec {
+            return materializeTranscriptInspection(
+                base: cached.base,
+                launchedTasks: cached.launchedTasks,
+                finishedTaskIds: cached.finishedTaskIds,
+                now: now,
+                fallbackDate: fallbackDate
+            )
+        }
+
+        var result = TranscriptInspection()
+        let modEpoch = Double(mSec) + Double(mNsec) / 1_000_000_000.0
+        result.transcriptModifiedAt = Date(timeIntervalSince1970: modEpoch)
+
+        guard sizeVal > 0, let fh = FileHandle(forReadingAtPath: path) else {
             return result
         }
         defer { try? fh.close() }
@@ -10371,7 +10662,7 @@ final class AntigravityMonitor: ObservableObject {
             result.fallbackTitle = extractUserRequestTitle(from: headText)
         }
 
-        let fileSize = (try? fh.seekToEnd()) ?? 0
+        let fileSize = UInt64(sizeVal)
         let tailWindow: UInt64 = 98_304
         let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
         try? fh.seek(toOffset: startOffset)
@@ -10401,29 +10692,24 @@ final class AntigravityMonitor: ObservableObject {
 
         result.latestStepIndex = parsedSteps.compactMap { $0["step_index"] as? Int }.max()
 
-        // Track launched & completed background tasks/timers and subagent roles across recent steps
-        struct RawLaunchedTask {
-            let taskId: String
-            let summary: String
-            let icon: String
-            let isDaemon: Bool
-            let startedAt: Date?
-            let maxExpectedAge: TimeInterval
-        }
-
         var launchedTasks: [RawLaunchedTask] = []
         var finishedTaskIds = Set<String>()
         var currentPlannerTools: [[String: Any]] = []
         var genericOffsetInTurn = 0
 
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoPlain = ISO8601DateFormatter()
-        isoPlain.formatOptions = [.withInternetDateTime]
-
         func parseStepDate(_ raw: String?) -> Date? {
             guard let raw, !raw.isEmpty else { return nil }
-            return isoFrac.date(from: raw) ?? isoPlain.date(from: raw)
+            if let hit = transcriptStepDateCache[raw] {
+                return hit
+            }
+            guard let parsed = Self.transcriptISOFrac.date(from: raw) ?? Self.transcriptISOPlain.date(from: raw) else {
+                return nil
+            }
+            if transcriptStepDateCache.count > 2048 {
+                transcriptStepDateCache.removeAll(keepingCapacity: true)
+            }
+            transcriptStepDateCache[raw] = parsed
+            return parsed
         }
 
         func cleanToolArg(_ args: [String: Any], _ key: String) -> String {
@@ -10576,23 +10862,6 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         result.allBackgroundTaskIdsCount = launchedTasks.count
-        let referenceMod = result.transcriptModifiedAt ?? fallbackDate
-        for task in launchedTasks where !finishedTaskIds.contains(task.taskId) {
-            let age = now.timeIntervalSince(task.startedAt ?? referenceMod)
-            guard age <= task.maxExpectedAge else { continue }
-            let info = ActiveBackgroundTaskInfo(
-                taskId: task.taskId,
-                summary: task.summary,
-                icon: task.icon,
-                isDaemon: task.isDaemon,
-                startedAt: task.startedAt
-            )
-            if task.isDaemon {
-                result.daemonTasks.append(info)
-            } else {
-                result.nonDaemonTasks.append(info)
-            }
-        }
 
         if let lastPlannerIdx = parsedSteps.lastIndex(where: { ($0["type"] as? String) == "PLANNER_RESPONSE" }) {
             let plannerStep = parsedSteps[lastPlannerIdx]
@@ -10614,10 +10883,7 @@ final class AntigravityMonitor: ObservableObject {
             if userInputArrivedAfter {
                 result.actionText = "Analyzing request..."
                 result.actionIcon = "sparkles"
-                return result
-            }
-
-            if !toolCalls.isEmpty && completedAfterPlanner < toolCalls.count {
+            } else if !toolCalls.isEmpty && completedAfterPlanner < toolCalls.count {
                 let remainingTools = Array(toolCalls[completedAfterPlanner...])
                 if let askTool = remainingTools.first(where: { ($0["name"] as? String) == "ask_question" }) {
                     result.phase = .waitingForUser
@@ -10637,22 +10903,37 @@ final class AntigravityMonitor: ObservableObject {
                     if let opts = entries.first?["options"] as? [String], !opts.isEmpty {
                         result.pendingQuestionOptions = opts
                     }
-                    return result
+                } else {
+                    let currentTool = toolCalls[completedAfterPlanner]
+                    let formatted = formatToolCall(currentTool)
+                    result.actionText = formatted.text
+                    result.actionIcon = formatted.icon
                 }
-
-                let currentTool = toolCalls[completedAfterPlanner]
-                let formatted = formatToolCall(currentTool)
-                result.actionText = formatted.text
-                result.actionIcon = formatted.icon
-                return result
             } else {
                 result.actionText = "Composing response..."
                 result.actionIcon = "sparkles"
-                return result
             }
         }
 
-        return result
+        if transcriptTailCache.count > 256 {
+            transcriptTailCache.removeAll(keepingCapacity: true)
+        }
+        transcriptTailCache[path] = CachedTranscriptTail(
+            size: sizeVal,
+            mtimeSec: mSec,
+            mtimeNsec: mNsec,
+            base: result,
+            launchedTasks: launchedTasks,
+            finishedTaskIds: finishedTaskIds
+        )
+
+        return materializeTranscriptInspection(
+            base: result,
+            launchedTasks: launchedTasks,
+            finishedTaskIds: finishedTaskIds,
+            now: now,
+            fallbackDate: fallbackDate
+        )
     }
 
     private func formatToolCall(_ tool: [String: Any]) -> (text: String, icon: String) {

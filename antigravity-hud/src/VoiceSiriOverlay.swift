@@ -65,6 +65,11 @@ final class VoiceSiriPanelController {
         }
     }
 
+    /// Forces initial off-screen SwiftUI hosting layout at app startup so the very first shortcut press renders in <2ms.
+    func prewarm() {
+        hostingView?.layoutSubtreeIfNeeded()
+    }
+
     /// Synchronously presents the minimal bottom capsule on Frame 0 before CoreAudio spins up.
     func presentImmediately() {
         installKeyMonitorsIfNeeded()

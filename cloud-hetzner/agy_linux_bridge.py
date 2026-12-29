@@ -5098,7 +5098,7 @@ class AntigravityLinuxBridge:
     def _strip_internal_fields(chat: Dict[str, Any]) -> Dict[str, Any]:
         return {k: v for k, v in chat.items() if not k.startswith("_")}
 
-    def build_status_payload(self) -> Dict[str, Any]:
+    def build_status_payload(self, lite: bool = False) -> Dict[str, Any]:
         non_archived, archived_list, by_id = self._collect_all_chats()
         colors, _ = self.store.get_colors()
         done_map, _ = self.store.get_done_states()
@@ -5109,8 +5109,9 @@ class AntigravityLinuxBridge:
         active_chats_raw.sort(key=lambda c: (phase_rank.get(c["phase"], 9), -c["_mod_ts"], c["id"]))
 
         idle_chats_raw = [c for c in non_archived if c["phase"] == "idle"]
+        recent_cap = 4 if lite else 20
 
-        # Enrich visible active/completed + top 20 recent chats with O(1) cached TL;DR & Action outcome summaries
+        # Enrich visible active/completed + top recent chats with O(1) cached TL;DR & Action outcome summaries
         for ch in active_chats_raw:
             if ch["phase"] == "completed":
                 if ch.get("engine") == "claude_code":
@@ -5130,7 +5131,7 @@ class AntigravityLinuxBridge:
                     ch["currentAction"] = "Action needed"
                 elif sum_txt:
                     ch["currentAction"] = "TL;DR ready"
-        for ch in idle_chats_raw[:20]:
+        for ch in idle_chats_raw[:recent_cap]:
             if ch.get("engine") == "claude_code":
                 continue
             sum_txt, act_txt = self.inspector.resolve_outcome_summary(
@@ -5143,6 +5144,48 @@ class AntigravityLinuxBridge:
                 ch["summaryText"] = sum_txt
             if act_txt:
                 ch["actionNeededText"] = act_txt
+
+        running_cnt = sum(1 for c in active_chats_raw if c["phase"] in ("running", "backgroundTask"))
+        waiting_cnt = sum(1 for c in active_chats_raw if c["phase"] == "waitingForUser")
+        completed_cnt = sum(1 for c in active_chats_raw if c["phase"] == "completed")
+
+        if lite:
+            lite_payload: Dict[str, Any] = {
+                "ok": True,
+                "lite": True,
+                "seq": self.status_seq,
+                "hostName": self.cfg.host_name,
+                "timestamp": utc_now_iso(),
+                "activeCount": running_cnt + waiting_cnt,
+                "runningCount": running_cnt,
+                "waitingCount": waiting_cnt,
+                "completedCount": completed_cnt,
+                "localPortsCount": len(self.dev_tunnels.list_ports(include_system=False)),
+                "activeDevTunnelsCount": len(self.dev_tunnels.active_tunnels()),
+                "tunnelURL": self.cfg.public_url,
+                "runtimeRole": "cloud",
+                "runtimeMode": "hetzner-linux-bridge",
+                "isCloudRuntime": True,
+                "cloudFallbackURL": self.cfg.public_url,
+                "unavailableMacTools": [
+                    "Social Chrome :9222",
+                    "Xcode & iPhone USB",
+                    "Mac CoreAudio & Apple Silicon ML",
+                    "macOS Keychain",
+                ],
+                "claudeCodeAvailable": self.claude.is_available(),
+                "defaultEngine": self.claude.default_engine,
+                "claudeCurrentModel": self.claude.format_current_model_label(),
+                "claudePermissionMode": self.claude.permission_mode,
+                "chats": [self._strip_internal_fields(c) for c in active_chats_raw],
+                "recentChats": [self._strip_internal_fields(c) for c in idle_chats_raw[:recent_cap]],
+                "walkTalkActive": self._walk_talk_active,
+                "walkTalkSeq": self._walk_talk_seq,
+            }
+            now_ms = int(time.time() * 1000)
+            if self._latest_phone_open_req and (now_ms - self._latest_phone_open_at_ms) < 30_000:
+                lite_payload["phoneOpenRequest"] = self._latest_phone_open_req
+            return lite_payload
 
         today_prefix = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         today_idle = [self._strip_internal_fields(c) for c in idle_chats_raw if c["lastModifiedAt"].startswith(today_prefix)]
@@ -5206,17 +5249,14 @@ class AntigravityLinuxBridge:
         for p in projects_payload:
             p.pop("_sort_ts", None)
 
-        running_cnt = sum(1 for c in active_chats_raw if c["phase"] in ("running", "backgroundTask"))
-        waiting_cnt = sum(1 for c in active_chats_raw if c["phase"] == "waitingForUser")
-        completed_cnt = sum(1 for c in active_chats_raw if c["phase"] == "completed")
-
         self.status_seq += 1
         payload: Dict[str, Any] = {
             "ok": True,
             "seq": self.status_seq,
             "hostName": self.cfg.host_name,
             "timestamp": utc_now_iso(),
-            "activeCount": running_cnt,
+            "activeCount": running_cnt + waiting_cnt,
+            "runningCount": running_cnt,
             "waitingCount": waiting_cnt,
             "completedCount": completed_cnt,
             "localPortsCount": len(self.dev_tunnels.list_ports(include_system=False)),
@@ -5504,9 +5544,10 @@ class AntigravityLinuxBridge:
                 pass
             return _json({"ok": True, "registered": True})
 
-        # GET /api/status
+        # GET /api/status (supports ?lite=1 for <3 KB Watch & Widget timeline fetches)
         if method == "GET" and path == "/api/status":
-            return _json(self.build_status_payload())
+            is_lite = str(query.get("lite") or "").lower() in ("1", "true")
+            return _json(self.build_status_payload(lite=is_lite))
 
         # POST /api/phone/open-chat
         if method == "POST" and path == "/api/phone/open-chat":

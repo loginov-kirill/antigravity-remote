@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import WatchKit
@@ -10,13 +11,19 @@ final class BridgeClient: NSObject, ObservableObject {
     static let shared = BridgeClient()
 
     private static let defaultHostKey = "bridgeHostAddress"
+    private static let tailscaleAddressKey = "bridgeTailscaleAddressV1"
     private static let remoteURLKey = "bridgeRemoteURL"
     private static let authTokenKey = "bridgeAuthToken"
+    private static let rendezvousGistIdKey = "bridgeRendezvousGistIdV1"
     private static let cloudFallbackURLKey = "bridgeCloudFallbackURLV1"
     private static let cloudAuthTokenKey = "bridgeCloudAuthTokenV1"
     private static let cloudFallbackModeKey = "bridgeCloudFallbackModeV1"
     private static let savedPhasesKey = "watchSavedChatPhasesV1"
     private var lastWidgetSnapshotSignature: String = ""
+    private var lastSyncedToPhoneSignature: String = ""
+    private var suppressPhoneEchoForSignature: String = ""
+    private var foregroundPollTick: Int = 0
+    private var bgWristDropTask: Task<Void, Never>?
     static let bgRefreshTaskId = "com.solotounicorn.AntigravityWatch.refresh"
     nonisolated static let notificationStackThreadId = "antigravity-agents"
     private static let fallbackDefaultHost = ""
@@ -24,6 +31,12 @@ final class BridgeClient: NSObject, ObservableObject {
     @Published var hostAddress: String {
         didSet {
             UserDefaults.standard.set(hostAddress, forKey: Self.defaultHostKey)
+        }
+    }
+
+    @Published var tailscaleAddress: String {
+        didSet {
+            UserDefaults.standard.set(tailscaleAddress, forKey: Self.tailscaleAddressKey)
         }
     }
 
@@ -36,6 +49,12 @@ final class BridgeClient: NSObject, ObservableObject {
     @Published var authToken: String {
         didSet {
             UserDefaults.standard.set(authToken, forKey: Self.authTokenKey)
+        }
+    }
+
+    @Published var rendezvousGistId: String {
+        didSet {
+            UserDefaults.standard.set(rendezvousGistId, forKey: Self.rendezvousGistIdKey)
         }
     }
 
@@ -97,22 +116,31 @@ final class BridgeClient: NSObject, ObservableObject {
     }()
 
     private override init() {
+        let kc = SharedBridgeStore.loadCredentials()
         let saved = UserDefaults.standard.string(forKey: Self.defaultHostKey) ?? ""
-        let isValidURL = saved.hasPrefix("http://") || saved.hasPrefix("https://")
-        let colonCount = saved.filter { $0 == ":" }.count
-        if saved.isEmpty || (!isValidURL && (colonCount > 1 || saved.contains("%"))) {
+        let resolvedHost = saved.isEmpty ? kc.hostAddress : saved
+        let isValidURL = resolvedHost.hasPrefix("http://") || resolvedHost.hasPrefix("https://")
+        let colonCount = resolvedHost.filter { $0 == ":" }.count
+        if resolvedHost.isEmpty || (!isValidURL && (colonCount > 1 || resolvedHost.contains("%"))) {
             self.hostAddress = Self.fallbackDefaultHost
             UserDefaults.standard.set(Self.fallbackDefaultHost, forKey: Self.defaultHostKey)
         } else {
-            self.hostAddress = saved
+            self.hostAddress = resolvedHost
         }
-        self.remoteURL = UserDefaults.standard.string(forKey: Self.remoteURLKey) ?? ""
+        let udTailscale = (UserDefaults.standard.string(forKey: Self.tailscaleAddressKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tailscaleAddress = udTailscale.isEmpty ? kc.tailscaleAddress : udTailscale
+        let udRemote = UserDefaults.standard.string(forKey: Self.remoteURLKey) ?? ""
+        self.remoteURL = udRemote.isEmpty ? kc.remoteURL : udRemote
         let savedToken = (UserDefaults.standard.string(forKey: Self.authTokenKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultWatchToken = ""
-        self.authToken = savedToken.isEmpty ? defaultWatchToken : savedToken
-        self.cloudFallbackURL = UserDefaults.standard.string(forKey: Self.cloudFallbackURLKey) ?? ""
-        self.cloudAuthToken = UserDefaults.standard.string(forKey: Self.cloudAuthTokenKey) ?? ""
-        self.cloudFallbackModeRaw = UserDefaults.standard.string(forKey: Self.cloudFallbackModeKey) ?? "auto"
+        let kcToken = kc.authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.authToken = !savedToken.isEmpty ? savedToken : kcToken
+        let udGist = (UserDefaults.standard.string(forKey: Self.rendezvousGistIdKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.rendezvousGistId = udGist.isEmpty ? kc.rendezvousGistId : udGist
+        let udCloud = UserDefaults.standard.string(forKey: Self.cloudFallbackURLKey) ?? ""
+        self.cloudFallbackURL = udCloud.isEmpty ? kc.cloudFallbackURL : udCloud
+        let udCloudTok = UserDefaults.standard.string(forKey: Self.cloudAuthTokenKey) ?? ""
+        self.cloudAuthToken = udCloudTok.isEmpty ? kc.cloudAuthToken : udCloudTok
+        self.cloudFallbackModeRaw = UserDefaults.standard.string(forKey: Self.cloudFallbackModeKey) ?? kc.cloudFallbackMode.rawValue
         if let savedPhases = UserDefaults.standard.dictionary(forKey: Self.savedPhasesKey) as? [String: String],
            !savedPhases.isEmpty {
             self.previousPhases = savedPhases
@@ -120,24 +148,22 @@ final class BridgeClient: NSObject, ObservableObject {
         }
 
         super.init()
+        if let cachedSnap = SharedBridgeStore.loadSnapshot() {
+            self.hostName = cachedSnap.hostName
+            self.activeCount = cachedSnap.effectiveRunningCount + cachedSnap.effectiveWaitingCount
+            self.waitingCount = cachedSnap.effectiveWaitingCount
+        }
         configureNotifications()
         activateWatchConnectivity()
         syncCredentialsToWidgetStore()
     }
 
     private func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        if trimmed.isEmpty { return "" }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return trimmed
-        }
-        return defaultHTTPS ? "https://\(trimmed)" : "http://\(trimmed)"
+        SharedBridgeCredentials.normalizedBaseURL(from: raw, defaultHTTPS: defaultHTTPS)
     }
 
     var lanBaseURLString: String { normalizedBaseURL(from: hostAddress) }
+    var tailscaleBaseURLString: String { normalizedBaseURL(from: tailscaleAddress) }
     var remoteBaseURLString: String { normalizedBaseURL(from: remoteURL) }
     var cloudBaseURLString: String { normalizedBaseURL(from: cloudFallbackURL, defaultHTTPS: true) }
 
@@ -152,6 +178,9 @@ final class BridgeClient: NSObject, ObservableObject {
         if isUsingCloudFallback, isCloudFallbackAllowed {
             return cloudBaseURLString
         }
+        if !tailscaleBaseURLString.isEmpty && SharedBridgeCredentials.localDeviceHasActiveTailscaleTunnel() {
+            return tailscaleBaseURLString
+        }
         if isUsingInternet, !remoteBaseURLString.isEmpty {
             return remoteBaseURLString
         }
@@ -161,12 +190,24 @@ final class BridgeClient: NSObject, ObservableObject {
         if !remoteBaseURLString.isEmpty {
             return remoteBaseURLString
         }
+        if !tailscaleBaseURLString.isEmpty {
+            return tailscaleBaseURLString
+        }
         return isCloudFallbackAllowed ? cloudBaseURLString : ""
+    }
+
+    private static func isEncryptedOrLoopbackOrMeshURL(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "https" { return true }
+        let host = url.host?.lowercased() ?? ""
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" { return true }
+        return SharedBridgeCredentials.isTailscaleMeshEndpoint(url.absoluteString)
     }
 
     private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
         if let timeout {
             req.timeoutInterval = timeout
         }
@@ -176,12 +217,56 @@ final class BridgeClient: NSObject, ObservableObject {
         let macTok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let tok = isCloudURL ? (overrideCloudTok.isEmpty ? macTok : overrideCloudTok) : macTok
         if !tok.isEmpty {
-            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            if Self.isEncryptedOrLoopbackOrMeshURL(url) {
+                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+            } else {
+                let tsStr = String(Int64(Date().timeIntervalSince1970))
+                let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
+                let rawPath = url.path.isEmpty ? "/" : url.path
+                let canonicalPath = rawPath.removingPercentEncoding ?? rawPath
+                let msg = "agy-v1:\(method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
+                let mac = HMAC<SHA256>.authenticationCode(
+                    for: Data(msg.utf8),
+                    using: SymmetricKey(data: Data(tok.utf8))
+                )
+                let sigHex = mac.map { String(format: "%02x", $0) }.joined()
+                req.setValue(tsStr, forHTTPHeaderField: "X-Bridge-Ts")
+                req.setValue(String(nonce), forHTTPHeaderField: "X-Bridge-Nonce")
+                req.setValue(sigHex, forHTTPHeaderField: "X-Bridge-Sig")
+            }
         }
         return req
     }
 
     // MARK: - Polling Lifecycle
+
+    func handleBecomeActive() {
+        bgWristDropTask?.cancel()
+        bgWristDropTask = nil
+        startPolling()
+    }
+
+    func handleEnterBackground() {
+        scheduleNextBackgroundRefresh()
+        bgWristDropTask?.cancel()
+        // Keep polling briefly (~12s) after wrist drop when agents are active so quick completions update complication & haptic
+        if activeCount > 0 || waitingCount > 0 {
+            bgWristDropTask = Task { [weak self] in
+                for _ in 0..<4 {
+                    if Task.isCancelled { break }
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    if Task.isCancelled { break }
+                    await self?.refreshStatus(lite: true)
+                }
+                await MainActor.run {
+                    self?.stopPolling()
+                    self?.scheduleNextBackgroundRefresh()
+                }
+            }
+        } else {
+            stopPolling()
+        }
+    }
 
     func startPolling() {
         startBonjourDiscovery()
@@ -189,13 +274,18 @@ final class BridgeClient: NSObject, ObservableObject {
 
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshStatus()
+                guard let self else { break }
+                let useLite = (self.foregroundPollTick % 5 != 0) && !self.projects.isEmpty
+                self.foregroundPollTick &+= 1
+                await self.refreshStatus(lite: useLite)
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }
 
     func stopPolling() {
+        bgWristDropTask?.cancel()
+        bgWristDropTask = nil
         pollTask?.cancel()
         pollTask = nil
     }
@@ -268,8 +358,9 @@ final class BridgeClient: NSObject, ObservableObject {
 
     // MARK: - API Calls (Smart LAN + Internet Failover)
 
-    func refreshStatus() async {
+    func refreshStatus(lite: Bool = false) async {
         var candidates: [(isInternet: Bool, isCloud: Bool, base: String, fastLAN: Bool)] = []
+        let mesh = tailscaleBaseURLString
         let lan = lanBaseURLString
         let remote = remoteBaseURLString
         let cloud = cloudBaseURLString
@@ -277,15 +368,61 @@ final class BridgeClient: NSObject, ObservableObject {
         if cloudFallbackModeRaw == "preferCloud", !cloud.isEmpty {
             candidates.append((true, true, cloud, false))
         } else {
+            let hasLocalMesh = SharedBridgeCredentials.localDeviceHasActiveTailscaleTunnel()
+            if !mesh.isEmpty && hasLocalMesh {
+                candidates.append((false, false, mesh, true))
+            }
             if isUsingInternet {
-                if !remote.isEmpty && remote != cloud { candidates.append((true, false, remote, false)) }
-                if !lan.isEmpty && lan != remote { candidates.append((false, false, lan, true)) }
+                if !remote.isEmpty && remote != cloud && !candidates.contains(where: { $0.base == remote }) {
+                    candidates.append((true, false, remote, false))
+                }
+                if !lan.isEmpty && lan != remote && !candidates.contains(where: { $0.base == lan }) {
+                    candidates.append((false, false, lan, true))
+                }
             } else {
-                if !lan.isEmpty { candidates.append((false, false, lan, !remote.isEmpty || isCloudFallbackAllowed)) }
-                if !remote.isEmpty && remote != lan && remote != cloud { candidates.append((true, false, remote, false)) }
+                if !lan.isEmpty && !candidates.contains(where: { $0.base == lan }) {
+                    candidates.append((false, false, lan, !remote.isEmpty || isCloudFallbackAllowed))
+                }
+                if !remote.isEmpty && remote != lan && remote != cloud && !candidates.contains(where: { $0.base == remote }) {
+                    candidates.append((true, false, remote, false))
+                }
+            }
+            if !mesh.isEmpty && !candidates.contains(where: { $0.base == mesh }) {
+                candidates.append((false, false, mesh, true))
             }
             if isCloudFallbackAllowed && !cloud.isEmpty {
                 candidates.append((true, true, cloud, false))
+            }
+        }
+
+        if candidates.isEmpty, authToken.trimmingCharacters(in: .whitespacesAndNewlines).count >= 16 {
+            if let beacon = await SharedRendezvousResolver.shared.resolveLatestEndpoint(
+                authToken: authToken,
+                gistId: rendezvousGistId,
+                force: false
+            ) {
+                if let meshFromBeacon = beacon.mesh {
+                    let cleanMesh = normalizedBaseURL(from: meshFromBeacon)
+                    if !cleanMesh.isEmpty { self.tailscaleAddress = cleanMesh }
+                }
+                if !beacon.isCloudBeacon {
+                    let cleanRemote = normalizedBaseURL(from: beacon.url, defaultHTTPS: true)
+                    if !cleanRemote.isEmpty { self.remoteURL = cleanRemote }
+                }
+                if let cloudFromBeacon = beacon.cloud {
+                    let cleanCloud = normalizedBaseURL(from: cloudFromBeacon, defaultHTTPS: true)
+                    if !cleanCloud.isEmpty { self.cloudFallbackURL = cleanCloud }
+                }
+                syncCredentialsToWidgetStore()
+                if !tailscaleBaseURLString.isEmpty {
+                    candidates.append((false, false, tailscaleBaseURLString, true))
+                }
+                if !remoteBaseURLString.isEmpty {
+                    candidates.append((true, false, remoteBaseURLString, false))
+                }
+                if isCloudFallbackAllowed && !cloudBaseURLString.isEmpty {
+                    candidates.append((true, true, cloudBaseURLString, false))
+                }
             }
         }
 
@@ -297,9 +434,10 @@ final class BridgeClient: NSObject, ObservableObject {
         }
 
         var lastErr = "Cannot reach Mac"
+        let statusPath = lite ? "/api/status?lite=1" : "/api/status"
 
         for candidate in candidates {
-            guard let url = URL(string: "\(candidate.base)/api/status") else {
+            guard let url = URL(string: "\(candidate.base)\(statusPath)") else {
                 lastErr = "Invalid address"
                 continue
             }
@@ -362,6 +500,13 @@ final class BridgeClient: NSObject, ObservableObject {
                 for d in demoted where !recentIds.contains(d.id) {
                     sanitizedRecent.insert(d, at: 0)
                 }
+                if lite && self.recentChats.count > sanitizedRecent.count {
+                    let headIds = Set(sanitizedRecent.map(\.id))
+                    for oldItem in self.recentChats where !headIds.contains(oldItem.id) {
+                        sanitizedRecent.append(oldItem)
+                        if sanitizedRecent.count >= 20 { break }
+                    }
+                }
 
                 self.isConnected = true
                 self.isUsingCloudFallback = resolvedCloud
@@ -369,6 +514,13 @@ final class BridgeClient: NSObject, ObservableObject {
                 self.lastError = nil
                 self.hostName = decoded.hostName
                 if !resolvedCloud {
+                    if let rawMesh = decoded.tailscaleURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !rawMesh.isEmpty {
+                        let cleanMesh = normalizedBaseURL(from: rawMesh)
+                        if !cleanMesh.isEmpty && self.tailscaleAddress != cleanMesh {
+                            self.tailscaleAddress = cleanMesh
+                        }
+                    }
                     if let rawTunnel = decoded.tunnelURL?.trimmingCharacters(in: .whitespacesAndNewlines),
                        rawTunnel.hasPrefix("https://") {
                         var cleanTunnel = rawTunnel
@@ -387,14 +539,18 @@ final class BridgeClient: NSObject, ObservableObject {
                 }
                 self.activeChats = sanitizedActive
                 self.recentChats = sanitizedRecent
-                self.pinnedChats = (decoded.pinnedChats ?? []).map { normalizeWatchItem($0) }
-                self.projects = (decoded.projects ?? []).map { group in
-                    let nextChats = group.chats.map { normalizeWatchItem($0) }
-                    return group.replacingChats(
-                        nextChats,
-                        activeCount: nextChats.filter(\.isLiveActive).count,
-                        totalCount: group.totalCount
-                    )
+                if let decodedPinned = decoded.pinnedChats {
+                    self.pinnedChats = decodedPinned.map { normalizeWatchItem($0) }
+                }
+                if let decodedProjects = decoded.projects {
+                    self.projects = decodedProjects.map { group in
+                        let nextChats = group.chats.map { normalizeWatchItem($0) }
+                        return group.replacingChats(
+                            nextChats,
+                            activeCount: nextChats.filter(\.isLiveActive).count,
+                            totalCount: group.totalCount
+                        )
+                    }
                 }
                 self.activeCount = sanitizedActive.filter(\.isLiveActive).count
                 self.waitingCount = sanitizedActive.filter(\.isWaiting).count
@@ -403,7 +559,8 @@ final class BridgeClient: NSObject, ObservableObject {
                     isConnected: true,
                     isCloudFallback: resolvedCloud,
                     activeChats: sanitizedActive,
-                    recentChats: sanitizedRecent
+                    recentChats: sanitizedRecent,
+                    notifyPhoneIfChanged: true
                 )
 
                 // Haptic + Watch notification when a running agent finishes or asks a question
@@ -488,6 +645,16 @@ final class BridgeClient: NSObject, ObservableObject {
             )
         }
         previousPhases.removeValue(forKey: chatId)
+        activeCount = activeChats.filter(\.isLiveActive).count
+        waitingCount = activeChats.filter(\.isWaiting).count
+        syncSnapshotToWidgetStore(
+            hostName: hostName,
+            isConnected: isConnected,
+            isCloudFallback: isUsingCloudFallback,
+            activeChats: activeChats,
+            recentChats: recentChats,
+            notifyPhoneIfChanged: true
+        )
 
         if let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/read") {
             let req = makeRequest(url: url, method: "POST")
@@ -1006,11 +1173,12 @@ final class BridgeClient: NSObject, ObservableObject {
     }
 
     func scheduleNextBackgroundRefresh() {
-        let targetDate = Date(timeIntervalSinceNow: 5 * 60)
+        let interval: TimeInterval = (activeCount > 0 || waitingCount > 0) ? 90 : (4 * 60)
+        let targetDate = Date(timeIntervalSinceNow: interval)
         WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: targetDate, userInfo: nil) { _ in }
     }
 
-    // MARK: - WatchConnectivity (Receive QR config from iPhone)
+    // MARK: - WatchConnectivity (Receive QR config & Live Widget Snapshots from iPhone)
 
     private func activateWatchConnectivity() {
         guard WCSession.isSupported() else { return }
@@ -1020,39 +1188,124 @@ final class BridgeClient: NSObject, ObservableObject {
     }
 
     private func applyContextFromPhone(_ ctx: [String: Any]) {
-        if let lan = ctx["hostAddress"] as? String, !lan.isEmpty {
+        var credsChanged = false
+        if let lan = ctx["hostAddress"] as? String, !lan.isEmpty, self.hostAddress != lan {
             self.hostAddress = lan
+            credsChanged = true
         }
-        if let remote = ctx["remoteURL"] as? String {
+        if let mesh = ctx["tailscaleAddress"] as? String, !mesh.isEmpty, self.tailscaleAddress != mesh {
+            self.tailscaleAddress = mesh
+            credsChanged = true
+        }
+        if let remote = ctx["remoteURL"] as? String, !remote.isEmpty, self.remoteURL != remote {
             self.remoteURL = remote
+            credsChanged = true
         }
-        if let token = ctx["authToken"] as? String {
+        if let token = ctx["authToken"] as? String, !token.isEmpty, self.authToken != token {
             self.authToken = token
+            credsChanged = true
         }
-        if let cloudURL = ctx["cloudFallbackURL"] as? String {
+        if let gist = ctx["rendezvousGistId"] as? String, !gist.isEmpty, self.rendezvousGistId != gist {
+            self.rendezvousGistId = gist
+            credsChanged = true
+        }
+        if let cloudURL = ctx["cloudFallbackURL"] as? String, !cloudURL.isEmpty, self.cloudFallbackURL != cloudURL {
             self.cloudFallbackURL = cloudURL
+            credsChanged = true
         }
-        if let cloudTok = ctx["cloudAuthToken"] as? String {
+        if let cloudTok = ctx["cloudAuthToken"] as? String, self.cloudAuthToken != cloudTok {
             self.cloudAuthToken = cloudTok
+            credsChanged = true
         }
-        if let mode = ctx["cloudFallbackMode"] as? String, !mode.isEmpty {
+        if let mode = ctx["cloudFallbackMode"] as? String, !mode.isEmpty, self.cloudFallbackModeRaw != mode {
             self.cloudFallbackModeRaw = mode
+            credsChanged = true
         }
-        syncCredentialsToWidgetStore()
-        Task { await self.refreshStatus() }
+        if credsChanged {
+            syncCredentialsToWidgetStore()
+        }
+
+        if let snapshotJSON = ctx["widgetSnapshotJSON"] as? String {
+            applyPhoneWidgetSnapshotJSON(snapshotJSON)
+        } else if credsChanged {
+            Task { await self.refreshStatus(lite: true) }
+        }
+    }
+
+    private func applyPhoneWidgetSnapshotJSON(_ jsonString: String) {
+        guard let parsed = SharedBridgeStore.decodeWatchSyncJSONString(jsonString),
+              parsed.source == "iphone" else {
+            return
+        }
+        let existing = SharedBridgeStore.loadSnapshot()
+        let isFresher = existing.map { parsed.snapshot.updatedAt >= $0.updatedAt.addingTimeInterval(-1.0) } ?? true
+        guard isFresher else { return }
+
+        var merged = parsed.snapshot
+        if merged.projects.isEmpty, let prevProjs = existing?.projects, !prevProjs.isEmpty {
+            merged.projects = prevProjs
+        }
+        if merged.modelQuotas.isEmpty, let prevQuotas = existing?.modelQuotas, !prevQuotas.isEmpty {
+            merged.modelQuotas = prevQuotas
+        }
+        if merged.accountTier == nil {
+            merged.accountTier = existing?.accountTier
+        }
+
+        let countsSig = SharedBridgeStore.statusCountsSignature(for: merged)
+        self.suppressPhoneEchoForSignature = countsSig
+        self.lastSyncedToPhoneSignature = countsSig
+
+        SharedBridgeStore.saveSnapshot(merged)
+        self.hostName = merged.hostName
+        self.isConnected = merged.isConnected
+        self.isUsingCloudFallback = merged.isCloudFallback
+        self.activeCount = merged.effectiveRunningCount + merged.effectiveWaitingCount
+        self.waitingCount = merged.effectiveWaitingCount
+
+        if pollTask == nil {
+            let nowIso = ISO8601DateFormatter().string(from: merged.updatedAt)
+            self.activeChats = merged.activeChats.map {
+                WatchChatItem(
+                    id: $0.id,
+                    title: $0.title,
+                    projectName: $0.projectName,
+                    projectId: $0.projectId,
+                    stepCount: $0.stepCount,
+                    activeSubagents: $0.activeSubagents,
+                    currentAction: $0.currentAction,
+                    actionIcon: "bubble.left",
+                    phase: $0.phase,
+                    startedAt: "",
+                    lastModifiedAt: nowIso,
+                    pendingQuestionText: $0.pendingQuestionText
+                )
+            }
+        }
+
+        let widgetSig = "\(merged.isConnected)|\(merged.isCloudFallback)|\(merged.effectiveRunningCount)|\(merged.effectiveWaitingCount)|\(merged.effectiveCompletedCount)|"
+            + merged.activeChats.prefix(8).map { "\($0.id):\($0.phase):\($0.title)" }.joined(separator: ",")
+        if widgetSig != lastWidgetSnapshotSignature {
+            lastWidgetSnapshotSignature = widgetSig
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
 
     // MARK: - Shared Widget Store & Watch-to-iPhone Deep Link Handoff
 
     func syncCredentialsToWidgetStore() {
-        let mode = CloudFallbackMode(rawValue: cloudFallbackModeRaw) ?? .auto
+        let existing = SharedBridgeStore.loadCredentials()
+        let mode = CloudFallbackMode(rawValue: cloudFallbackModeRaw) ?? existing.cloudFallbackMode
         let creds = SharedBridgeCredentials(
-            hostAddress: hostAddress,
-            remoteURL: remoteURL,
-            authToken: authToken,
+            hostAddress: hostAddress.isEmpty ? existing.hostAddress : hostAddress,
+            tailscaleAddress: tailscaleAddress.isEmpty ? existing.tailscaleAddress : tailscaleAddress,
+            remoteURL: remoteURL.isEmpty ? existing.remoteURL : remoteURL,
+            authToken: authToken.isEmpty ? existing.authToken : authToken,
+            hostName: hostName.isEmpty ? existing.hostName : hostName,
             preferInternet: isUsingInternet,
-            cloudFallbackURL: cloudFallbackURL,
-            cloudAuthToken: cloudAuthToken,
+            rendezvousGistId: rendezvousGistId.isEmpty ? existing.rendezvousGistId : rendezvousGistId,
+            cloudFallbackURL: cloudFallbackURL.isEmpty ? existing.cloudFallbackURL : cloudFallbackURL,
+            cloudAuthToken: cloudAuthToken.isEmpty ? existing.cloudAuthToken : cloudAuthToken,
             cloudFallbackMode: mode
         )
         guard creds.isConfigured else { return }
@@ -1064,7 +1317,8 @@ final class BridgeClient: NSObject, ObservableObject {
         isConnected: Bool,
         isCloudFallback: Bool,
         activeChats: [WatchChatItem],
-        recentChats: [WatchChatItem]
+        recentChats: [WatchChatItem],
+        notifyPhoneIfChanged: Bool = false
     ) {
         let summaryActive = activeChats.map {
             SharedChatSummary(
@@ -1118,6 +1372,37 @@ final class BridgeClient: NSObject, ObservableObject {
         if signature != lastWidgetSnapshotSignature {
             lastWidgetSnapshotSignature = signature
             WidgetCenter.shared.reloadAllTimelines()
+        }
+        if notifyPhoneIfChanged {
+            pushSyncedSnapshotToPhoneIfNeeded(snapshot)
+        }
+    }
+
+    /// Wakes the paired iPhone app in the background via WatchConnectivity whenever Watch fetches newer status counts,
+    /// keeping the mirrored iPhone Live Activity on Apple Watch Smart Stack in sync even while iPhone is screen-locked.
+    private func pushSyncedSnapshotToPhoneIfNeeded(_ snapshot: SharedWidgetSnapshot) {
+        let countsSig = SharedBridgeStore.statusCountsSignature(for: snapshot)
+        if countsSig == suppressPhoneEchoForSignature {
+            suppressPhoneEchoForSignature = ""
+            lastSyncedToPhoneSignature = countsSig
+            return
+        }
+        guard countsSig != lastSyncedToPhoneSignature else { return }
+        lastSyncedToPhoneSignature = countsSig
+
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        guard wc.activationState == .activated else { return }
+        guard let encoded = SharedBridgeStore.encodeWatchSyncJSONString(snapshot: snapshot, source: "watch") else {
+            return
+        }
+        let payload: [String: Any] = [
+            "watchSyncedSnapshotJSON": encoded,
+            "ts": snapshot.updatedAt.timeIntervalSince1970
+        ]
+        try? wc.updateApplicationContext(payload)
+        if wc.isReachable {
+            wc.sendMessage(payload, replyHandler: nil, errorHandler: nil)
         }
     }
 
@@ -1206,6 +1491,18 @@ extension BridgeClient: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         Task { @MainActor in
             self.applyContextFromPhone(applicationContext)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        Task { @MainActor in
+            self.applyContextFromPhone(message)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        Task { @MainActor in
+            self.applyContextFromPhone(userInfo)
         }
     }
 }

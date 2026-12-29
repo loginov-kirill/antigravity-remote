@@ -20,19 +20,18 @@ struct AntigravityWatchApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
                     case .active:
-                        BridgeClient.shared.startPolling()
+                        BridgeClient.shared.handleBecomeActive()
                     case .background:
-                        BridgeClient.shared.stopPolling()
-                        BridgeClient.shared.scheduleNextBackgroundRefresh()
+                        BridgeClient.shared.handleEnterBackground()
                     case .inactive:
-                        BridgeClient.shared.stopPolling()
+                        break
                     @unknown default:
                         break
                     }
                 }
         }
         .backgroundTask(.appRefresh(BridgeClient.bgRefreshTaskId)) {
-            await BridgeClient.shared.refreshStatus()
+            await BridgeClient.shared.refreshStatus(lite: true)
             await BridgeClient.shared.scheduleNextBackgroundRefresh()
         }
     }
