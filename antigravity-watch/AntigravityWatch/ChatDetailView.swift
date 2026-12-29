@@ -28,6 +28,7 @@ struct ChatDetailView: View {
     @State private var awaitingObservedRunning = false
     @State private var agentError: AgentErrorInfo? = nil
     @State private var isRetryingError = false
+    @State private var isHandingOff = false
 
     private var effectiveAgentError: AgentErrorInfo? {
         if liveChat.isWorking || isOptimisticallyThinking { return nil }
@@ -74,6 +75,15 @@ struct ChatDetailView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(statusColor)
                                 .lineLimit(1)
+                            if liveChat.isClaudeCode {
+                                Text("Claude")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .padding(.horizontal, 3.5)
+                                    .padding(.vertical, 0.5)
+                                    .background(Color(red: 0.94, green: 0.58, blue: 0.38).opacity(0.24))
+                                    .foregroundStyle(Color(red: 0.96, green: 0.64, blue: 0.44))
+                                    .clipShape(Capsule())
+                            }
                             Spacer(minLength: 2)
                             Text(liveChat.phaseLabel)
                                 .font(.system(size: 9))
@@ -97,6 +107,26 @@ struct ChatDetailView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
+
+                            Button {
+                                guard !isHandingOff else { return }
+                                Task { await handoffFromWatch() }
+                            } label: {
+                                HStack(spacing: 2) {
+                                    if isHandingOff {
+                                        ProgressView().frame(width: 9, height: 9)
+                                    } else {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                    Text(liveChat.resolvedEngine.opposite.shortLabel)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(liveChat.isClaudeCode ? .cyan : Color(red: 0.94, green: 0.58, blue: 0.38))
+                            .controlSize(.mini)
+                            .disabled(isHandingOff)
 
                             if let lastAssistant = messages.last(where: { !$0.isUser && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                                 Button {
@@ -234,7 +264,28 @@ struct ChatDetailView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             .tint(.red)
-                            .disabled(isRetryingError)
+                            .disabled(isRetryingError || isHandingOff)
+
+                            Button {
+                                guard !isHandingOff else { return }
+                                Task { await handoffFromWatch() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isHandingOff {
+                                        ProgressView().frame(width: 11, height: 11)
+                                    } else {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .font(.system(size: 10, weight: .bold))
+                                    }
+                                    Text(isHandingOff ? "Switching..." : "Continue in \(liveChat.resolvedEngine.opposite.shortLabel)")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(liveChat.isClaudeCode ? .cyan : Color(red: 0.94, green: 0.58, blue: 0.38))
+                            .disabled(isHandingOff || isRetryingError)
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 6)
@@ -754,6 +805,28 @@ struct ChatDetailView: View {
         } else {
             feedbackIsError = true
             feedbackBanner = res.error ?? "Failed to stop"
+        }
+    }
+
+    private func handoffFromWatch() async {
+        let targetEngine = liveChat.resolvedEngine.opposite
+        isHandingOff = true
+        feedbackBanner = nil
+        let res = await client.handoffChat(
+            chatId: liveChat.id,
+            projectId: liveChat.projectId,
+            targetEngine: targetEngine
+        )
+        isHandingOff = false
+        if res.ok {
+            feedbackIsError = false
+            feedbackBanner = "✓ Continued in \(targetEngine.shortLabel)"
+            if let newCid = res.chatId, !newCid.isEmpty {
+                client.routeToChat(chatId: newCid)
+            }
+        } else {
+            feedbackIsError = true
+            feedbackBanner = res.error ?? "Handoff failed"
         }
     }
 

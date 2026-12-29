@@ -1374,27 +1374,65 @@ final class WalkAndTalkEngine: ObservableObject {
         let contextTerms = projectGroups.map(\.name).filter { !$0.isEmpty && $0 != "Global" }
 
         let resolvedHint = (languageHint != "auto" && !languageHint.isEmpty) ? languageHint : sessionLanguage
-        let stt = await LocalVoiceDaemonManager.shared.transcribe(
-            audioURL: audioURL,
-            languageHint: resolvedHint,
-            contextTerms: contextTerms
-        )
+        var rawTranscript: String? = nil
+        var usedModel = ""
+        var usedElapsedMs = 0
+        var detectedLang = resolvedHint
 
-        guard let transcript = stt.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !transcript.isEmpty else {
+        if HUDSettings.shared.voiceEngine == "parakeet_ultra", ParakeetUltraEngine.isAvailableOnDisk(),
+           let parakeetOut = try? await ParakeetUltraEngine.shared.transcribeAudioFile(url: audioURL),
+           !parakeetOut.text.isEmpty {
+            rawTranscript = parakeetOut.text
+            usedModel = parakeetOut.modelLabel
+            usedElapsedMs = parakeetOut.elapsedMs
+            detectedLang = LocalVoiceDaemonManager.detectLanguageCode(from: parakeetOut.text)
+        } else {
+            let stt = await LocalVoiceDaemonManager.shared.transcribe(
+                audioURL: audioURL,
+                languageHint: resolvedHint,
+                contextTerms: contextTerms
+            )
+            rawTranscript = stt.text
+            usedModel = stt.model
+            usedElapsedMs = stt.elapsedMs
+            detectedLang = stt.language
+            if (rawTranscript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return [
+                    "ok": false,
+                    "error": stt.error ?? "No speech detected",
+                    "sttModel": stt.model,
+                    "sttElapsedMs": stt.elapsedMs
+                ]
+            }
+        }
+
+        let cleanedRaw = (rawTranscript ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let transcript = VoiceVocabularyManager.shared.apply(to: cleanedRaw)
+        guard !transcript.isEmpty else {
             return [
                 "ok": false,
-                "error": stt.error ?? "No speech detected",
-                "sttModel": stt.model,
-                "sttElapsedMs": stt.elapsedMs
+                "error": "No speech detected",
+                "sttModel": usedModel,
+                "sttElapsedMs": usedElapsedMs
             ]
         }
 
+        _ = DictationHistoryArchiver.shared.archiveAudioFile(
+            sourceURL: audioURL,
+            source: "walk_and_talk",
+            engine: usedModel,
+            elapsedMs: usedElapsedMs,
+            targetApp: "Walk-and-Talk",
+            targetBundleId: "com.solotounicorn.AntigravityRemote",
+            rawTranscript: cleanedRaw,
+            correctedTranscript: transcript
+        )
+
         return await processTranscribedTurn(
             transcript: transcript,
-            detectedLanguage: stt.language,
-            sttModel: stt.model,
-            sttElapsedMs: stt.elapsedMs
+            detectedLanguage: detectedLang,
+            sttModel: usedModel,
+            sttElapsedMs: usedElapsedMs
         )
     }
 
@@ -1631,7 +1669,13 @@ final class WalkAndTalkEngine: ObservableObject {
             updateTaskRecord(id: recordId, status: .launching, detail: "Starting worker in \(action.projectName)...")
             WatchBridgeServer.shared.broadcastStatusUpdate()
 
-            let res = await monitor.createChatInProject(projectId: action.projectId, text: action.prompt)
+            let useClaude = HUDSettings.shared.agentProvider == .claudeCode
+            let res: (ok: Bool, chatId: String?, error: String?)
+            if useClaude {
+                res = await ClaudeCodeMonitor.shared.createChatInProject(projectId: action.projectId, text: action.prompt)
+            } else {
+                res = await monitor.createChatInProject(projectId: action.projectId, text: action.prompt)
+            }
             if res.ok {
                 let chatId = res.chatId ?? ""
                 if !chatId.isEmpty {
@@ -1641,7 +1685,7 @@ final class WalkAndTalkEngine: ObservableObject {
                     id: recordId,
                     chatId: chatId,
                     status: .running,
-                    detail: "Worker running on Mac"
+                    detail: useClaude ? "Claude Code worker running on Mac" : "Worker running on Mac"
                 )
             } else {
                 updateTaskRecord(
@@ -1656,6 +1700,7 @@ final class WalkAndTalkEngine: ObservableObject {
             let targetChatId = resolveTargetChatId(suggestedChatId: action.chatId, projectName: action.projectName, preferWaiting: true)
             guard !targetChatId.isEmpty else { return }
             trackedChatIds.insert(targetChatId)
+            let isClaude = ClaudeCodeMonitor.isClaudeChatId(targetChatId)
 
             let stream = monitor.readChatStreamState(conversationId: targetChatId, limit: 4)
             if !stream.pendingQuestions.isEmpty {
@@ -1666,11 +1711,26 @@ final class WalkAndTalkEngine: ObservableObject {
                     writeIn: writeIn,
                     skip: false
                 )
-                _ = await monitor.answerPendingQuestion(
-                    conversationId: targetChatId,
+                if isClaude {
+                    _ = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                        chatId: targetChatId,
+                        answers: [answerItem],
+                        action: "submit"
+                    )
+                } else {
+                    _ = await monitor.answerPendingQuestion(
+                        conversationId: targetChatId,
+                        projectId: action.projectId,
+                        answers: [answerItem],
+                        action: "submit"
+                    )
+                }
+            } else if isClaude {
+                _ = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                    chatId: targetChatId,
                     projectId: action.projectId,
-                    answers: [answerItem],
-                    action: "submit"
+                    text: action.prompt,
+                    forceSend: true
                 )
             } else {
                 _ = await monitor.sendMessageToConversation(
@@ -1687,25 +1747,46 @@ final class WalkAndTalkEngine: ObservableObject {
             let targetChatId = resolveTargetChatId(suggestedChatId: action.chatId, projectName: action.projectName, preferWaiting: false)
             guard !targetChatId.isEmpty else { return }
             trackedChatIds.insert(targetChatId)
-            _ = await monitor.sendMessageToConversation(
-                conversationId: targetChatId,
-                projectId: action.projectId,
-                text: action.prompt,
-                forceSend: true
-            )
+            if ClaudeCodeMonitor.isClaudeChatId(targetChatId) {
+                _ = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                    chatId: targetChatId,
+                    projectId: action.projectId,
+                    text: action.prompt,
+                    forceSend: true
+                )
+            } else {
+                _ = await monitor.sendMessageToConversation(
+                    conversationId: targetChatId,
+                    projectId: action.projectId,
+                    text: action.prompt,
+                    forceSend: true
+                )
+            }
             syncTaskRecordsWithLiveMonitor()
             WatchBridgeServer.shared.broadcastStatusUpdate()
 
         case .retryChat:
             let targetChatId = resolveTargetChatId(suggestedChatId: action.chatId, projectName: action.projectName, preferWaiting: true)
             guard !targetChatId.isEmpty else { return }
-            _ = await monitor.retryConversation(conversationId: targetChatId, projectId: action.projectId)
+            if ClaudeCodeMonitor.isClaudeChatId(targetChatId) {
+                _ = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                    chatId: targetChatId,
+                    projectId: action.projectId,
+                    text: "Continue from where the last step stopped."
+                )
+            } else {
+                _ = await monitor.retryConversation(conversationId: targetChatId, projectId: action.projectId)
+            }
             WatchBridgeServer.shared.broadcastStatusUpdate()
 
         case .stopChat:
             let targetChatId = resolveTargetChatId(suggestedChatId: action.chatId, projectName: action.projectName, preferWaiting: false)
             guard !targetChatId.isEmpty else { return }
-            _ = await monitor.stopConversation(conversationId: targetChatId, projectId: action.projectId)
+            if ClaudeCodeMonitor.isClaudeChatId(targetChatId) {
+                _ = ClaudeCodeMonitor.shared.stopConversation(chatId: targetChatId)
+            } else {
+                _ = await monitor.stopConversation(conversationId: targetChatId, projectId: action.projectId)
+            }
             WatchBridgeServer.shared.broadcastStatusUpdate()
 
         case .statusBrief:

@@ -424,9 +424,8 @@ final class HUDPanelController {
         }
 
         let hiddenByFullscreen = !settings.isPinnedOnTop && !settings.dockPosition.isDocked && isFullscreenWindowActive(on: screen)
-        let isClaudeMode = settings.isClaudeCodeMode
-        let hasCloudItems = !isClaudeMode && settings.showCloudAgentsInHUD && !CloudFleetMonitor.shared.activeItems.isEmpty
-        let hasProviderItems = isClaudeMode ? !ClaudeCodeMonitor.shared.items.isEmpty : !monitor.items.isEmpty
+        let hasCloudItems = settings.showCloudAgentsInHUD && !CloudFleetMonitor.shared.activeItems.isEmpty
+        let hasProviderItems = !monitor.items.isEmpty || !ClaudeCodeMonitor.shared.items.isEmpty
         let shouldShow = settings.isHUDVisible
             && !hiddenByFullscreen
             && (hasProviderItems || hasCloudItems || settings.alwaysShowWhenIdle || isComposingInline || settings.isDrawerPinnedOpen)

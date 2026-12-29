@@ -137,6 +137,22 @@ enum HUDFleetScope: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum HUDEngineFilter: String, CaseIterable, Codable, Identifiable {
+    case all = "all"
+    case antigravity = "antigravity"
+    case claudeCode = "claude_code"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .all:         return "All"
+        case .antigravity: return "AGY"
+        case .claudeCode:  return "Claude"
+        }
+    }
+}
+
 struct ChatActivity: Identifiable, Equatable {
     let id: String
     var title: String
@@ -498,6 +514,26 @@ final class HUDSettings: ObservableObject {
         didSet { defaults.set(showQuotaBarInHUD, forKey: "hudShowQuotaBarV1") }
     }
 
+    /// Unified engine filter inside the HUD drawer ("all", "antigravity", or "claude_code")
+    @Published var hudEngineFilter: HUDEngineFilter {
+        didSet { defaults.set(hudEngineFilter.rawValue, forKey: "hudEngineFilterV1") }
+    }
+
+    /// Selected Claude Code model slug (e.g. "default", "opus[1m]", "claude-fable-5-1[1m]", "sonnet", "haiku")
+    @Published var claudeSelectedModel: String {
+        didSet { defaults.set(claudeSelectedModel, forKey: "claudeSelectedModelV1") }
+    }
+
+    /// Selected Claude Code thinking effort ("low", "medium", "high", "xhigh", "max")
+    @Published var claudeSelectedEffort: String {
+        didSet { defaults.set(claudeSelectedEffort, forKey: "claudeSelectedEffortV1") }
+    }
+
+    /// Selected Claude Code permission mode ("auto", "acceptEdits", "plan", "manual", "bypassPermissions")
+    @Published var claudePermissionMode: String {
+        didSet { defaults.set(claudePermissionMode, forKey: "claudePermissionModeV1") }
+    }
+
     var savedTopRightX: Double? {
         get { defaults.object(forKey: "savedTopRightX") as? Double }
         set {
@@ -716,5 +752,10 @@ final class HUDSettings: ObservableObject {
         let rawScope = defaults.string(forKey: "hudFleetScopeV1") ?? HUDFleetScope.all.rawValue
         self.hudFleetScope = HUDFleetScope(rawValue: rawScope) ?? .all
         self.showQuotaBarInHUD = defaults.bool(forKey: "hudShowQuotaBarV1")
+        let rawEngineFilter = defaults.string(forKey: "hudEngineFilterV1") ?? HUDEngineFilter.all.rawValue
+        self.hudEngineFilter = HUDEngineFilter(rawValue: rawEngineFilter) ?? .all
+        self.claudeSelectedModel = defaults.string(forKey: "claudeSelectedModelV1") ?? "default"
+        self.claudeSelectedEffort = defaults.string(forKey: "claudeSelectedEffortV1") ?? "high"
+        self.claudePermissionMode = defaults.string(forKey: "claudePermissionModeV1") ?? "auto"
     }
 }

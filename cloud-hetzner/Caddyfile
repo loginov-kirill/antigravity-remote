@@ -1,10 +1,38 @@
 # ==============================================================================
-# Caddy v2 Automatic HTTPS + Edge Bearer Auth for Antigravity 24/7 Cloud Stack
+# Caddy v2 Automatic HTTPS + Edge Bearer Auth + Private Tailscale HQ Mesh Boards
 # - Terminates TLS 1.3 (Let's Encrypt / ZeroSSL) for {$AGY_DOMAIN}
 # - Enforces Bearer token auth at the edge before proxying to 127.0.0.1:17389
 # - Disables buffering (`flush_interval -1`) for real-time SSE (`/api/stream`, `/api/events`)
 # - Proxies `/lifelog/*` to `lifelog_daemon.py` on `127.0.0.1:17420`
+# - Serves private Tailscale-only `hq.solotounicorn.com` & `*.hq.solotounicorn.com`
+#   with real Let's Encrypt DNS-01 wildcard TLS bound strictly to `{$HQ_BIND_ADDR}`
 # ==============================================================================
+
+(hq_private_tls) {
+	bind {$HQ_BIND_ADDR}
+	tls /etc/caddy/certs/hq/fullchain.pem /etc/caddy/certs/hq/privkey.pem
+	encode zstd gzip
+
+	@not_tailscale {
+		not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48 127.0.0.1 ::1
+	}
+	abort @not_tailscale
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	handle /__hq_dock.js {
+		root * /srv/hq-boards/hq
+		rewrite * /dock.js
+		header Content-Type "application/javascript; charset=utf-8"
+		header Cache-Control "no-cache"
+		file_server
+	}
+}
 
 {$AGY_DOMAIN} {
 	encode zstd gzip
@@ -83,4 +111,133 @@
 		header Content-Type "application/json; charset=utf-8"
 		respond `{"ok":false,"error":"Unauthorized"}` 401
 	}
+}
+
+# ==============================================================================
+# Private Tailscale-Only HQ Command Center & Human-Readable Boards
+# ==============================================================================
+
+http://hq.solotounicorn.com, http://*.hq.solotounicorn.com {
+	bind {$HQ_BIND_ADDR}
+	redir https://{host}{uri} 308
+}
+
+https://hq.solotounicorn.com {
+	import hq_private_tls
+	handle /api/v1/personal-rules* {
+		reverse_proxy 127.0.0.1:17435
+	}
+	handle {
+		root * /srv/hq-boards/hq
+		header /dock.js Access-Control-Allow-Origin "*"
+		file_server
+	}
+}
+
+https://copilot.hq.solotounicorn.com, https://rules.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:17435
+	}
+}
+
+https://calendar.hq.solotounicorn.com, https://events.hq.solotounicorn.com {
+	import hq_private_tls
+	@cal_root path /
+	rewrite @cal_root /calendar
+	@cal_allowed path /calendar /events /api/v1/events /api/v1/events/*
+	handle @cal_allowed {
+		reverse_proxy {$LIFELOG_UPSTREAM:127.0.0.1:17420} {
+			header_up X-Lifelog-Token {env.LIFELOG_AUTH_TOKEN}
+		}
+	}
+	handle {
+		header Content-Type "application/json; charset=utf-8"
+		respond `{"ok":false,"error":"not_found"}` 404
+	}
+}
+
+https://cfo.hq.solotounicorn.com, https://finance.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:8765
+	}
+}
+
+https://network.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:8768
+	}
+}
+
+https://studio.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		redir https://agentsocialstudio.com/app 302
+	}
+}
+
+https://relocation.hq.solotounicorn.com, https://visa.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		root * /srv/hq-boards/relocation
+		file_server
+	}
+}
+
+https://dagu.hq.solotounicorn.com, https://cron.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:8085
+	}
+}
+
+https://vault.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:8222
+	}
+}
+
+https://uptime.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:3001
+	}
+}
+
+https://monitor.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:8090
+	}
+}
+
+https://search.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:18080
+	}
+}
+
+https://bridge.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy {$BRIDGE_UPSTREAM:127.0.0.1:17389} {
+			flush_interval -1
+		}
+	}
+}
+
+# Backwards-compatible MagicDNS endpoints for Vaultwarden (:8443) & Dagu (:8085)
+https://{$HQ_TAILNET_HOST}:8443, https://{$HQ_BIND_ADDR}:8443 {
+	bind {$HQ_BIND_ADDR}
+	tls internal
+	reverse_proxy 127.0.0.1:8222
+}
+
+http://{$HQ_TAILNET_HOST}:8085, http://{$HQ_BIND_ADDR}:8085 {
+	bind {$HQ_BIND_ADDR}
+	reverse_proxy 127.0.0.1:8085
 }

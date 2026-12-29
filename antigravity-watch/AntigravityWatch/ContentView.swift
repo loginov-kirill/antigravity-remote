@@ -327,11 +327,16 @@ struct WatchNewChatView: View {
 
     @ObservedObject var client = BridgeClient.shared
     @StateObject private var recorder = VoiceRecorder()
+    @AppStorage("watchLaunchEngineV1") private var selectedEngineRaw: String = AgentEngine.antigravity.rawValue
     @State private var draftText = ""
     @State private var isCreating = false
     @State private var feedbackBanner: String?
     @State private var feedbackIsError = false
     @State private var createdChat: WatchChatItem?
+
+    private var selectedEngine: AgentEngine {
+        AgentEngine(rawValue: selectedEngineRaw) ?? .antigravity
+    }
 
     private var formattedTimer: String {
         let mins = recorder.elapsedSeconds / 60
@@ -342,7 +347,7 @@ struct WatchNewChatView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                // Project badge
+                // Project badge + 1-tap Engine switcher (AGY / Claude)
                 HStack(spacing: 6) {
                     Image(systemName: "folder.fill")
                         .font(.caption2)
@@ -351,6 +356,19 @@ struct WatchNewChatView: View {
                         .font(.footnote)
                         .fontWeight(.semibold)
                         .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        selectedEngineRaw = selectedEngine.opposite.rawValue
+                    } label: {
+                        Text(selectedEngine.shortLabel)
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(selectedEngine == .claudeCode ? Color(red: 0.94, green: 0.58, blue: 0.38).opacity(0.28) : Color.cyan.opacity(0.25))
+                            .foregroundStyle(selectedEngine == .claudeCode ? Color(red: 0.96, green: 0.64, blue: 0.44) : .cyan)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -468,7 +486,8 @@ struct WatchNewChatView: View {
 
         let res = await client.createChatWithVoice(
             projectId: project.projectId,
-            audioData: audioData
+            audioData: audioData,
+            engine: selectedEngine
         )
 
         isCreating = false
@@ -492,7 +511,8 @@ struct WatchNewChatView: View {
 
         let res = await client.createChat(
             projectId: project.projectId,
-            text: trimmed
+            text: trimmed,
+            engine: selectedEngine
         )
 
         isCreating = false
@@ -570,6 +590,15 @@ struct ChatRowView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(phaseColor)
                     .lineLimit(1)
+                if chat.isClaudeCode {
+                    Text("Claude")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 0.5)
+                        .background(Color(red: 0.94, green: 0.58, blue: 0.38).opacity(0.24))
+                        .foregroundStyle(Color(red: 0.96, green: 0.64, blue: 0.44))
+                        .clipShape(Capsule())
+                }
                 if chat.activeSubagents > 0 {
                     Text("+\(chat.activeSubagents)")
                         .font(.system(size: 9, weight: .bold))

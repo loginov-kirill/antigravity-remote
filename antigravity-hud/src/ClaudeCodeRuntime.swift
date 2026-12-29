@@ -1,0 +1,1869 @@
+import Foundation
+import AppKit
+import Darwin
+
+// MARK: - Live Official Claude Code CLI (`stream-json` + `stdio` Control Protocol) Runtime
+
+/// Zero-dependency native Swift driver for the installed `claude` CLI on macOS.
+///
+/// Speaks the exact official Claude Agent SDK NDJSON `stream-json` + `--permission-prompt-tool stdio`
+/// protocol directly to `claude`, keeping 100% of the user's real Claude Code harness:
+/// - `CLAUDE.md` files (`--setting-sources user,project,local`)
+/// - User subscription OAuth login (`Claude Max` / `Pro` / `Team`)
+/// - Installed skills, slash commands, hooks, and MCP servers
+/// - Live model catalog (`Default`, `Opus`, `Fable`, `Sonnet`, `Haiku`) and effort levels
+/// - Interactive `can_use_tool` permission prompts, `AskUserQuestion`, and `ExitPlanMode` approvals
+final class ClaudeCodeRuntime: @unchecked Sendable {
+    static let shared = ClaudeCodeRuntime()
+
+    struct CatalogModel: Codable, Equatable {
+        let value: String
+        let displayName: String
+        let description: String
+        let resolvedModel: String?
+        let supportsEffort: Bool
+        let supportedEffortLevels: [String]
+    }
+
+    struct CatalogCommand: Codable, Equatable {
+        let name: String
+        let description: String
+        let category: String
+        let source: String
+        let icon: String
+    }
+
+    struct RateLimitWindowSnapshot: Codable, Equatable {
+        let windowKey: String
+        let utilization: Double
+        let resetsAtEpochSec: Double?
+    }
+
+    struct AccountSnapshot: Codable, Equatable {
+        let subscriptionType: String?
+        let organization: String?
+        let apiProvider: String?
+        var status: String?
+        var fiveHour: RateLimitWindowSnapshot?
+        var sevenDay: RateLimitWindowSnapshot?
+        var updatedAtEpochSec: Double
+    }
+
+    struct CatalogSnapshot: Codable {
+        var models: [CatalogModel]
+        var commands: [CatalogCommand]
+        var account: AccountSnapshot?
+        var fetchedAtEpochSec: Double
+    }
+
+    struct QueuedPromptItem: Equatable {
+        let id: String
+        let text: String
+        let attachmentPaths: [String]
+        let timestamp: String
+    }
+
+    struct PendingToolControl {
+        enum Kind {
+            case permission
+            case question
+            case plan
+        }
+        let requestId: String
+        let kind: Kind
+        let toolUseId: String
+        let toolName: String
+        let input: [String: Any]
+        let rawSuggestions: [[String: Any]]
+        let suggestionLabels: [String]
+        let pendingQuestions: [[String: Any]]
+        let summaryText: String
+    }
+
+    struct LiveSessionSnapshot {
+        let rawSessionId: String
+        let cwd: String
+        var titleHint: String
+        var isRunningTurn: Bool
+        var isWaitingForUser: Bool
+        var currentAction: String
+        var liveThinking: String
+        var liveTools: [String]
+        var activeSubagents: Int
+        var streamingAssistantText: String
+        var optimisticMessages: [[String: Any]]
+        var queuedMessages: [QueuedPromptItem]
+        var pendingQuestions: [[String: Any]]
+        var pendingSummaryText: String?
+        var errorText: String?
+        var startedAt: Date
+        var lastActivityAt: Date
+        var finishedTurnAt: Date?
+    }
+
+    private let lock = NSLock()
+    private var sessions: [String: LiveProcessBox] = [:]
+    private var catalogCache: CatalogSnapshot?
+    private var isProbingCatalog = false
+    private var idleReapTimer: DispatchSourceTimer?
+
+    /// Idle warm `claude` processes are closed after 15 minutes of inactivity to keep RAM near 0.
+    private static let idleProcessTTL: TimeInterval = 15 * 60
+
+    private let catalogCacheURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AntigravityHUD", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("claude_catalog_cache.json")
+    }()
+
+    static let fallbackModels: [CatalogModel] = [
+        CatalogModel(
+            value: "default",
+            displayName: "Default",
+            description: "Recommended Claude Code model",
+            resolvedModel: nil,
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"]
+        ),
+        CatalogModel(
+            value: "claude-fable-5-1[1m]",
+            displayName: "Fable",
+            description: "Most capable for your hardest and longest-running tasks",
+            resolvedModel: "claude-fable-5-1",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"]
+        ),
+        CatalogModel(
+            value: "opus[1m]",
+            displayName: "Opus (1M)",
+            description: "Opus with 1M context for complex tasks",
+            resolvedModel: "claude-opus-5[1m]",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"]
+        ),
+        CatalogModel(
+            value: "sonnet",
+            displayName: "Sonnet",
+            description: "Balanced and efficient for routine tasks",
+            resolvedModel: "claude-sonnet-5",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"]
+        ),
+        CatalogModel(
+            value: "haiku",
+            displayName: "Haiku",
+            description: "Fastest for quick answers",
+            resolvedModel: nil,
+            supportsEffort: false,
+            supportedEffortLevels: []
+        )
+    ]
+
+    static let fallbackCommands: [CatalogCommand] = [
+        CatalogCommand(name: "compact", description: "Compact conversation history to free context window.", category: "command", source: "builtin", icon: "arrow.down.right.and.arrow.up.left"),
+        CatalogCommand(name: "review", description: "Review recent code changes and git diff.", category: "command", source: "builtin", icon: "magnifyingglass"),
+        CatalogCommand(name: "init", description: "Initialize CLAUDE.md project instructions.", category: "command", source: "builtin", icon: "doc.badge.plus"),
+        CatalogCommand(name: "plan", description: "Draft an implementation plan before editing files.", category: "command", source: "builtin", icon: "list.bullet.rectangle")
+    ]
+
+    private init() {
+        if let data = try? Data(contentsOf: catalogCacheURL),
+           let decoded = try? JSONDecoder().decode(CatalogSnapshot.self, from: data) {
+            catalogCache = decoded
+        }
+        startIdleReaper()
+    }
+
+    // MARK: - Executable & Environment Discovery
+
+    static func findClaudeExecutable() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let fm = FileManager.default
+        let candidates = [
+            ProcessInfo.processInfo.environment["CLAUDE_PATH"] ?? "",
+            "\(home)/.local/bin/claude",
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude",
+            "\(home)/.npm-global/bin/claude",
+            "/usr/bin/claude"
+        ]
+        for path in candidates where !path.isEmpty && fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        // Fallback: check Claude Desktop's bundled CLI binary if standalone CLI is absent
+        let desktopDir = "\(home)/Library/Application Support/Claude/claude-code-fixed"
+        if let entries = try? fm.contentsOfDirectory(atPath: desktopDir) {
+            for sub in entries.sorted().reversed() {
+                let candidate = "\(desktopDir)/\(sub)/claude.app/Contents/MacOS/claude"
+                if fm.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    static func buildChildEnvironment() -> [String: String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var env = ProcessInfo.processInfo.environment
+        // Strip nested-session guards so child `claude` processes never refuse to launch
+        env.removeValue(forKey: "CLAUDECODE")
+        env.removeValue(forKey: "CLAUDE_CODE_ENTRYPOINT")
+        env.removeValue(forKey: "CLAUDE_CODE_SSE_PORT")
+
+        let requiredPaths = [
+            "\(home)/.local/bin",
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "\(home)/.npm-global/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin"
+        ]
+        let existing = (env["PATH"] ?? "").split(separator: ":").map(String.init)
+        var merged: [String] = []
+        var seen = Set<String>()
+        for p in requiredPaths + existing where !p.isEmpty && !seen.contains(p) {
+            seen.insert(p)
+            merged.append(p)
+        }
+        env["PATH"] = merged.joined(separator: ":")
+        env["HOME"] = home
+        return env
+    }
+
+    // MARK: - Model & Effort Formatting
+
+    static func canonicalEffort(_ raw: String?) -> String {
+        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch clean {
+        case "low": return "low"
+        case "med", "medium": return "medium"
+        case "high": return "high"
+        case "xhigh", "extra high", "extra": return "xhigh"
+        case "max": return "max"
+        default: return "high"
+        }
+    }
+
+    static func displayEffort(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "low": return "Low"
+        case "medium": return "Medium"
+        case "high": return "High"
+        case "xhigh": return "XHigh"
+        case "max": return "Max"
+        default: return raw.capitalized
+        }
+    }
+
+    static func canonicalPermissionMode(_ raw: String?) -> String {
+        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch clean {
+        case "", "auto": return "auto"
+        case "bypassPermissions", "bypass", "full": return "bypassPermissions"
+        case "acceptEdits": return "acceptEdits"
+        case "plan": return "plan"
+        case "manual", "default", "ask": return "manual"
+        case "dontAsk": return "dontAsk"
+        default: return clean
+        }
+    }
+
+    static func formatCurrentModelLabel(modelSlug: String, effort: String, catalog: [CatalogModel]) -> String {
+        let trimmed = modelSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matched = catalog.first(where: {
+            $0.value.caseInsensitiveCompare(trimmed) == .orderedSame
+                || $0.displayName.caseInsensitiveCompare(trimmed) == .orderedSame
+        })
+        let baseName: String = {
+            let lowerSlug = (matched?.value ?? trimmed).lowercased()
+            let lowerResolved = (matched?.resolvedModel ?? "").lowercased()
+            if lowerSlug.isEmpty || lowerSlug == "default" {
+                if lowerResolved.contains("fable") { return "Fable" }
+                if lowerResolved.contains("opus") { return "Opus 1M" }
+                if lowerResolved.contains("sonnet") { return "Sonnet" }
+                return "Opus 1M"
+            }
+            if lowerSlug.contains("fable") { return "Fable" }
+            if lowerSlug.contains("opus") { return "Opus 1M" }
+            if lowerSlug.contains("sonnet") { return "Sonnet" }
+            if lowerSlug.contains("haiku") { return "Haiku" }
+            return matched?.displayName ?? trimmed
+        }()
+        let supportsEff = matched?.supportsEffort ?? (trimmed.lowercased() != "haiku")
+        if supportsEff && !effort.isEmpty {
+            return "\(baseName) (\(displayEffort(effort)))"
+        }
+        return baseName
+    }
+
+    static func parseModelSelection(_ spec: String, catalog: [CatalogModel]) -> (modelSlug: String, effort: String?) {
+        var working = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working.isEmpty else { return ("default", nil) }
+
+        let knownEfforts: [String] = ["extra high", "xhigh", "medium", "med", "high", "low", "max"]
+        var parsedEffort: String? = nil
+        // Match trailing "(High)", "· High", or space-separated " high"
+        if let parenOpen = working.lastIndex(of: "("), working.hasSuffix(")") {
+            let inside = String(working[working.index(after: parenOpen)..<working.index(before: working.endIndex)])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if knownEfforts.contains(inside) {
+                parsedEffort = canonicalEffort(inside)
+                working = String(working[..<parenOpen]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else if let dotRange = working.range(of: "·", options: .backwards) {
+            let tail = String(working[dotRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if knownEfforts.contains(tail) {
+                parsedEffort = canonicalEffort(tail)
+                working = String(working[..<dotRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        } else {
+            let lowerWorking = working.lowercased()
+            for token in knownEfforts {
+                let suffix = " \(token)"
+                if lowerWorking.hasSuffix(suffix) {
+                    parsedEffort = canonicalEffort(token)
+                    working = String(working.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    break
+                }
+            }
+        }
+
+        let lower = working.lowercased()
+        if let exact = catalog.first(where: {
+            $0.value.lowercased() == lower || $0.displayName.lowercased() == lower
+        }) {
+            return (exact.value, exact.supportsEffort ? parsedEffort : nil)
+        }
+        if lower.contains("fable") {
+            let slug = catalog.first(where: { $0.value.lowercased().contains("fable") })?.value ?? "claude-fable-5-1[1m]"
+            return (slug, parsedEffort)
+        }
+        if lower.contains("opus") {
+            let slug = catalog.first(where: { $0.value.lowercased().contains("opus") })?.value ?? "opus[1m]"
+            return (slug, parsedEffort)
+        }
+        if lower.contains("sonnet") {
+            let slug = catalog.first(where: { $0.value.lowercased().contains("sonnet") })?.value ?? "sonnet"
+            return (slug, parsedEffort)
+        }
+        if lower.contains("haiku") {
+            let slug = catalog.first(where: { $0.value.lowercased().contains("haiku") })?.value ?? "haiku"
+            return (slug, nil)
+        }
+        if lower == "default" || lower.hasPrefix("default ") {
+            return ("default", parsedEffort)
+        }
+        return (working, parsedEffort)
+    }
+
+    // MARK: - Live Catalog Probe (`initialize` Handshake)
+
+    func cachedCatalogSnapshot() -> CatalogSnapshot {
+        lock.lock()
+        let snap = catalogCache
+        lock.unlock()
+        if let snap, !snap.models.isEmpty {
+            return snap
+        }
+        return CatalogSnapshot(
+            models: Self.fallbackModels,
+            commands: Self.fallbackCommands,
+            account: nil,
+            fetchedAtEpochSec: 0
+        )
+    }
+
+    func fetchCatalog(forceRefresh: Bool = false) async -> CatalogSnapshot {
+        let now = Date().timeIntervalSince1970
+        let earlyReturn: CatalogSnapshot? = lock.withLock {
+            let existing = catalogCache
+            let probing = isProbingCatalog
+            if !forceRefresh, let existing, !existing.models.isEmpty, (now - existing.fetchedAtEpochSec) < 900 {
+                return existing
+            }
+            if probing, let existing {
+                return existing
+            }
+            isProbingCatalog = true
+            return nil
+        }
+        if let earlyReturn {
+            return earlyReturn
+        }
+
+        defer {
+            lock.withLock {
+                isProbingCatalog = false
+            }
+        }
+
+        guard let bin = Self.findClaudeExecutable() else {
+            return cachedCatalogSnapshot()
+        }
+
+        let probed = await Task.detached(priority: .utility) { () -> CatalogSnapshot? in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"]
+            proc.environment = Self.buildChildEnvironment()
+            proc.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            proc.standardInput = inPipe
+            proc.standardOutput = outPipe
+            proc.standardError = Pipe()
+
+            do {
+                try proc.run()
+            } catch {
+                return nil
+            }
+            defer {
+                if proc.isRunning { proc.terminate() }
+            }
+
+            let initReq: [String: Any] = [
+                "request_id": "probe_init_1",
+                "type": "control_request",
+                "request": ["subtype": "initialize"]
+            ]
+            if let reqData = try? JSONSerialization.data(withJSONObject: initReq),
+               var line = String(data: reqData, encoding: .utf8) {
+                line.append("\n")
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data(line.utf8))
+            }
+
+            let deadline = Date().addingTimeInterval(4.5)
+            let fh = outPipe.fileHandleForReading
+            var buffer = Data()
+
+            while Date() < deadline {
+                let chunk = fh.availableData
+                if chunk.isEmpty {
+                    if !proc.isRunning { break }
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                    continue
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let lineData = Data(buffer[..<nl])
+                    buffer.removeSubrange(...nl)
+                    guard !lineData.isEmpty,
+                          let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                          (obj["type"] as? String) == "control_response",
+                          let respWrap = obj["response"] as? [String: Any],
+                          let payload = respWrap["response"] as? [String: Any] else {
+                        continue
+                    }
+
+                    var parsedModels: [CatalogModel] = []
+                    if let rawModels = payload["models"] as? [[String: Any]] {
+                        for rm in rawModels {
+                            let val = (rm["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            guard !val.isEmpty else { continue }
+                            let disp = (rm["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? val
+                            let desc = (rm["description"] as? String) ?? ""
+                            let resolved = rm["resolvedModel"] as? String
+                            let supEff = (rm["supportsEffort"] as? Bool) ?? false
+                            let effs = (rm["supportedEffortLevels"] as? [String]) ?? (supEff ? ["low", "medium", "high", "xhigh", "max"] : [])
+                            parsedModels.append(
+                                CatalogModel(
+                                    value: val,
+                                    displayName: disp,
+                                    description: desc,
+                                    resolvedModel: resolved,
+                                    supportsEffort: supEff,
+                                    supportedEffortLevels: effs
+                                )
+                            )
+                        }
+                    }
+
+                    var parsedCommands: [CatalogCommand] = []
+                    var seenCmd = Set<String>()
+                    if let rawCmds = payload["commands"] as? [[String: Any]] {
+                        for rc in rawCmds {
+                            let name = ((rc["name"] as? String) ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            guard !name.isEmpty, !seenCmd.contains(name) else { continue }
+                            seenCmd.insert(name)
+                            let desc = (rc["description"] as? String) ?? ""
+                            let isMcp = name.hasPrefix("mcp__")
+                            let isBuiltin = (rc["builtin"] as? Bool) == true
+                            let source = isMcp ? "mcp" : (isBuiltin ? "builtin" : "skill")
+                            let category = isBuiltin ? "command" : "skill"
+                            let icon = isMcp ? "puzzlepiece.extension" : (isBuiltin ? "command" : "sparkles")
+                            parsedCommands.append(
+                                CatalogCommand(
+                                    name: name,
+                                    description: desc,
+                                    category: category,
+                                    source: source,
+                                    icon: icon
+                                )
+                            )
+                        }
+                    }
+
+                    // Always ensure core built-in slash commands (/compact, /plan, /review, /init) remain available
+                    var mergedCommands: [CatalogCommand] = []
+                    for builtin in Self.fallbackCommands where !seenCmd.contains(builtin.name) {
+                        seenCmd.insert(builtin.name)
+                        mergedCommands.append(builtin)
+                    }
+                    mergedCommands.append(contentsOf: parsedCommands)
+
+                    var acctSnap: AccountSnapshot? = nil
+                    if let acct = payload["account"] as? [String: Any] {
+                        acctSnap = AccountSnapshot(
+                            subscriptionType: acct["subscriptionType"] as? String,
+                            organization: acct["organization"] as? String,
+                            apiProvider: acct["apiProvider"] as? String,
+                            status: "allowed",
+                            fiveHour: nil,
+                            sevenDay: nil,
+                            updatedAtEpochSec: Date().timeIntervalSince1970
+                        )
+                    }
+
+                    return CatalogSnapshot(
+                        models: parsedModels.isEmpty ? Self.fallbackModels : parsedModels,
+                        commands: mergedCommands.isEmpty ? Self.fallbackCommands : mergedCommands,
+                        account: acctSnap,
+                        fetchedAtEpochSec: Date().timeIntervalSince1970
+                    )
+                }
+            }
+            return nil
+        }.value
+
+        if let probedSnap = probed {
+            let saved: CatalogSnapshot = lock.withLock {
+                var fresh = probedSnap
+                if let prevAcct = catalogCache?.account {
+                    if var acct = fresh.account {
+                        acct.fiveHour = acct.fiveHour ?? prevAcct.fiveHour
+                        acct.sevenDay = acct.sevenDay ?? prevAcct.sevenDay
+                        acct.status = acct.status ?? prevAcct.status
+                        fresh.account = acct
+                    } else {
+                        fresh.account = prevAcct
+                    }
+                }
+                catalogCache = fresh
+                return fresh
+            }
+            saveCatalogCache(saved)
+            return saved
+        }
+
+        return cachedCatalogSnapshot()
+    }
+
+    private func saveCatalogCache(_ snapshot: CatalogSnapshot) {
+        if let data = try? JSONEncoder().encode(snapshot) {
+            try? data.write(to: catalogCacheURL, options: .atomic)
+        }
+    }
+
+    fileprivate func recordRateLimitEvent(_ rawInfo: [String: Any]) {
+        let status = (rawInfo["status"] as? String) ?? "allowed"
+        let windows = (rawInfo["unifiedWindows"] as? [String: Any]) ?? [:]
+
+        func parseWindow(_ key: String, _ raw: Any?) -> RateLimitWindowSnapshot? {
+            guard let dict = raw as? [String: Any] else { return nil }
+            let utilNum = (dict["utilization"] as? NSNumber)?.doubleValue
+            guard let u = utilNum, u >= 0 else { return nil }
+            let frac = min(1.0, u > 1.0 ? u / 100.0 : u)
+            var resetSec = (dict["resetsAt"] as? NSNumber)?.doubleValue
+            if let r = resetSec, r > 1e12 {
+                resetSec = r / 1000.0
+            }
+            return RateLimitWindowSnapshot(windowKey: key, utilization: frac, resetsAtEpochSec: resetSec)
+        }
+
+        let fiveH = parseWindow("5h", windows["five_hour"])
+        let sevenD = parseWindow("7d", windows["seven_day"])
+
+        var toPersist: CatalogSnapshot?
+        lock.lock()
+        var current = catalogCache ?? CatalogSnapshot(
+            models: Self.fallbackModels,
+            commands: Self.fallbackCommands,
+            account: nil,
+            fetchedAtEpochSec: 0
+        )
+        var acct = current.account ?? AccountSnapshot(
+            subscriptionType: "Claude Code",
+            organization: nil,
+            apiProvider: "firstParty",
+            status: status,
+            fiveHour: nil,
+            sevenDay: nil,
+            updatedAtEpochSec: Date().timeIntervalSince1970
+        )
+        acct.status = status
+        if let fiveH { acct.fiveHour = fiveH }
+        if let sevenD { acct.sevenDay = sevenD }
+        acct.updatedAtEpochSec = Date().timeIntervalSince1970
+        current.account = acct
+        catalogCache = current
+        toPersist = current
+        lock.unlock()
+
+        if let toPersist {
+            saveCatalogCache(toPersist)
+        }
+    }
+
+    // MARK: - Live Session Snapshots & Lifecycle
+
+    func liveSnapshots() -> [String: LiveSessionSnapshot] {
+        lock.lock()
+        let boxes = Array(sessions.values)
+        lock.unlock()
+        var out: [String: LiveSessionSnapshot] = [:]
+        for box in boxes {
+            out[box.rawSessionId] = box.snapshot()
+        }
+        return out
+    }
+
+    func snapshot(forRawSessionId rawId: String) -> LiveSessionSnapshot? {
+        lock.lock()
+        let box = sessions[rawId]
+        lock.unlock()
+        return box?.snapshot()
+    }
+
+    func createAndSend(
+        cwd: String,
+        text: String,
+        modelSlug: String,
+        effort: String,
+        permissionMode: String,
+        attachmentPaths: [String] = [],
+        titleOverride: String? = nil
+    ) async -> (ok: Bool, rawSessionId: String?, error: String?) {
+        guard let bin = Self.findClaudeExecutable() else {
+            return (false, nil, "Claude Code CLI is not installed on this Mac")
+        }
+        let sessionUuid = UUID().uuidString.lowercased()
+        let cleanTitleOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let box = LiveProcessBox(
+            rawSessionId: sessionUuid,
+            cwd: cwd,
+            executablePath: bin,
+            isResume: false,
+            modelSlug: modelSlug,
+            effort: effort,
+            permissionMode: permissionMode,
+            titleHint: (cleanTitleOverride?.isEmpty == false) ? cleanTitleOverride! : Self.deriveShortTitle(from: text)
+        )
+        lock.withLock {
+            sessions[sessionUuid] = box
+        }
+
+        let started = box.startIfNeeded()
+        guard started.ok else {
+            _ = lock.withLock { sessions.removeValue(forKey: sessionUuid) }
+            return (false, nil, started.error ?? "Failed to launch Claude Code")
+        }
+
+        box.enqueueOrSendUserPrompt(text: text, attachmentPaths: attachmentPaths, forceNow: false)
+        notifyMonitorChanged()
+        return (true, sessionUuid, nil)
+    }
+
+    func sendToSession(
+        rawSessionId: String,
+        cwd: String,
+        text: String,
+        modelSlug: String,
+        effort: String,
+        permissionMode: String,
+        forceSend: Bool,
+        attachmentPaths: [String] = []
+    ) async -> (ok: Bool, error: String?) {
+        guard let bin = Self.findClaudeExecutable() else {
+            return (false, "Claude Code CLI is not installed on this Mac")
+        }
+
+        var recycledIdleBox: LiveProcessBox? = nil
+        let activeBox: LiveProcessBox = lock.withLock {
+            if let existing = sessions[rawSessionId], existing.isProcessAlive {
+                if existing.canRecycleForEffortChange(targetEffort: effort) {
+                    sessions.removeValue(forKey: rawSessionId)
+                    recycledIdleBox = existing
+                } else {
+                    return existing
+                }
+            } else {
+                sessions.removeValue(forKey: rawSessionId)
+            }
+            let resumed = LiveProcessBox(
+                rawSessionId: rawSessionId,
+                cwd: cwd,
+                executablePath: bin,
+                isResume: true,
+                modelSlug: modelSlug,
+                effort: effort,
+                permissionMode: permissionMode,
+                titleHint: Self.deriveShortTitle(from: text)
+            )
+            sessions[rawSessionId] = resumed
+            return resumed
+        }
+        recycledIdleBox?.shutdown()
+
+        let started = activeBox.startIfNeeded()
+        guard started.ok else {
+            _ = lock.withLock { sessions.removeValue(forKey: rawSessionId) }
+            return (false, started.error ?? "Failed to resume Claude Code session")
+        }
+
+        if let modelOverride = modelSlug.isEmpty ? nil : modelSlug {
+            activeBox.setModelLive(modelOverride)
+        }
+        if !permissionMode.isEmpty {
+            activeBox.setPermissionModeLive(permissionMode)
+        }
+        activeBox.enqueueOrSendUserPrompt(text: text, attachmentPaths: attachmentPaths, forceNow: forceSend)
+        notifyMonitorChanged()
+        return (true, nil)
+    }
+
+    func answerPending(
+        rawSessionId: String,
+        answers: [AntigravityMonitor.QuestionAnswerItem],
+        action: String
+    ) -> (ok: Bool, error: String?) {
+        lock.lock()
+        let box = sessions[rawSessionId]
+        lock.unlock()
+        guard let box else {
+            return (false, "No active permission or question is waiting in this Claude Code session")
+        }
+        let res = box.answerPendingControl(answers: answers, action: action)
+        notifyMonitorChanged()
+        return res
+    }
+
+    func stopSession(rawSessionId: String) -> (ok: Bool, error: String?) {
+        lock.lock()
+        let box = sessions[rawSessionId]
+        lock.unlock()
+        guard let box else {
+            return (true, nil)
+        }
+        box.interruptTurn()
+        notifyMonitorChanged()
+        return (true, nil)
+    }
+
+    func cancelQueued(rawSessionId: String, text: String) -> (ok: Bool, error: String?) {
+        lock.lock()
+        let box = sessions[rawSessionId]
+        lock.unlock()
+        guard let box else { return (false, "No queued message found") }
+        let removed = box.removeQueuedMessage(matchingText: text)
+        notifyMonitorChanged()
+        return removed ? (true, nil) : (false, "Queued message already dispatched")
+    }
+
+    func sendQueuedNow(rawSessionId: String, text: String) -> (ok: Bool, error: String?) {
+        lock.lock()
+        let box = sessions[rawSessionId]
+        lock.unlock()
+        guard let box else { return (false, "Session is not active") }
+        let ok = box.promoteQueuedMessageNow(matchingText: text)
+        notifyMonitorChanged()
+        return ok ? (true, nil) : (false, "Queued message not found")
+    }
+
+    func applyLiveModelPreferences(modelSlug: String, effort: String? = nil, permissionMode: String?) {
+        var toRecycle: [LiveProcessBox] = []
+        var liveBoxes: [LiveProcessBox] = []
+        lock.lock()
+        for (sid, box) in Array(sessions) {
+            guard box.isProcessAlive else { continue }
+            if let effort, !effort.isEmpty, box.canRecycleForEffortChange(targetEffort: effort) {
+                sessions.removeValue(forKey: sid)
+                toRecycle.append(box)
+            } else {
+                liveBoxes.append(box)
+            }
+        }
+        lock.unlock()
+
+        for box in toRecycle {
+            box.shutdown()
+        }
+        for box in liveBoxes {
+            box.setModelLive(modelSlug)
+            if let effort, !effort.isEmpty {
+                box.setPendingEffortForNextRestart(effort)
+            }
+            if let permissionMode, !permissionMode.isEmpty {
+                box.setPermissionModeLive(permissionMode)
+            }
+        }
+    }
+
+    func closeAndRemove(rawSessionId: String) {
+        lock.lock()
+        let box = sessions.removeValue(forKey: rawSessionId)
+        lock.unlock()
+        box?.shutdown()
+    }
+
+    private func startIdleReaper() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 60, repeating: 60)
+        timer.setEventHandler { [weak self] in
+            self?.reapIdleProcesses()
+        }
+        timer.resume()
+        idleReapTimer = timer
+    }
+
+    private func reapIdleProcesses() {
+        let now = Date()
+        var toShutdown: [LiveProcessBox] = []
+        lock.lock()
+        for (id, box) in sessions {
+            let snap = box.snapshot()
+            if !box.isProcessAlive {
+                if !snap.isRunningTurn && !snap.isWaitingForUser && now.timeIntervalSince(snap.lastActivityAt) > 120 {
+                    sessions.removeValue(forKey: id)
+                }
+            } else if !snap.isRunningTurn && !snap.isWaitingForUser && snap.queuedMessages.isEmpty
+                        && now.timeIntervalSince(snap.lastActivityAt) > Self.idleProcessTTL {
+                sessions.removeValue(forKey: id)
+                toShutdown.append(box)
+            }
+        }
+        lock.unlock()
+        for box in toShutdown {
+            box.shutdown()
+        }
+    }
+
+    fileprivate func notifyMonitorChanged() {
+        Task { @MainActor in
+            ClaudeCodeMonitor.shared.triggerImmediateRefresh()
+        }
+    }
+
+    static func deriveShortTitle(from prompt: String) -> String {
+        let singleLine = prompt
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? "Claude Code session"
+        if singleLine.count <= 64 { return singleLine }
+        return String(singleLine.prefix(62)).trimmingCharacters(in: .whitespaces) + "..."
+    }
+}
+
+// MARK: - Per-Session Live Process Controller
+
+private final class LiveProcessBox: @unchecked Sendable {
+    let rawSessionId: String
+    let cwd: String
+    let executablePath: String
+    let isResume: Bool
+
+    private let stateLock = NSLock()
+    private var process: Process?
+    private var stdinPipe: Pipe?
+    private var stdoutPipe: Pipe?
+    private var isStarted = false
+    private var isClosed = false
+    private var reqCounter: Int = 0
+
+    private var modelSlug: String
+    private var effort: String
+    private var pendingRestartEffort: String? = nil
+    private var permissionMode: String
+    private var titleHint: String
+
+    private var isRunningTurn = false
+    private var currentAction = "Working..."
+    private var liveThinking = ""
+    private var liveTools: [String] = []
+    private var activeSubagentToolIds = Set<String>()
+    private var streamingAssistantText = ""
+    private var optimisticMessages: [[String: Any]] = []
+    private var queuedPrompts: [ClaudeCodeRuntime.QueuedPromptItem] = []
+    private var pendingControl: ClaudeCodeRuntime.PendingToolControl? = nil
+    private var errorText: String? = nil
+    private let startedAt = Date()
+    private var lastActivityAt = Date()
+    private var finishedTurnAt: Date? = nil
+    private var lastBroadcastAt: TimeInterval = 0
+
+    private static let inlineImageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+    private static let maxInlineImageBytes = 5 * 1024 * 1024
+
+    init(
+        rawSessionId: String,
+        cwd: String,
+        executablePath: String,
+        isResume: Bool,
+        modelSlug: String,
+        effort: String,
+        permissionMode: String,
+        titleHint: String
+    ) {
+        self.rawSessionId = rawSessionId
+        self.cwd = cwd
+        self.executablePath = executablePath
+        self.isResume = isResume
+        self.modelSlug = modelSlug
+        self.effort = effort
+        self.permissionMode = permissionMode
+        self.titleHint = titleHint
+    }
+
+    var isProcessAlive: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !isClosed && (process?.isRunning == true)
+    }
+
+    func snapshot() -> ClaudeCodeRuntime.LiveSessionSnapshot {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return ClaudeCodeRuntime.LiveSessionSnapshot(
+            rawSessionId: rawSessionId,
+            cwd: cwd,
+            titleHint: titleHint,
+            isRunningTurn: isRunningTurn,
+            isWaitingForUser: pendingControl != nil,
+            currentAction: currentAction,
+            liveThinking: liveThinking,
+            liveTools: liveTools,
+            activeSubagents: activeSubagentToolIds.count,
+            streamingAssistantText: streamingAssistantText,
+            optimisticMessages: optimisticMessages,
+            queuedMessages: queuedPrompts,
+            pendingQuestions: pendingControl?.pendingQuestions ?? [],
+            pendingSummaryText: pendingControl?.summaryText,
+            errorText: errorText,
+            startedAt: startedAt,
+            lastActivityAt: lastActivityAt,
+            finishedTurnAt: finishedTurnAt
+        )
+    }
+
+    func canRecycleForEffortChange(targetEffort: String) -> Bool {
+        let canonical = ClaudeCodeRuntime.canonicalEffort(targetEffort)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let current = ClaudeCodeRuntime.canonicalEffort(effort)
+        guard canonical != current else { return false }
+        return !isRunningTurn && pendingControl == nil && queuedPrompts.isEmpty
+    }
+
+    func setPendingEffortForNextRestart(_ targetEffort: String) {
+        let canonical = ClaudeCodeRuntime.canonicalEffort(targetEffort)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if canonical != ClaudeCodeRuntime.canonicalEffort(effort) {
+            pendingRestartEffort = canonical
+        } else {
+            pendingRestartEffort = nil
+        }
+    }
+
+    func startIfNeeded() -> (ok: Bool, error: String?) {
+        stateLock.lock()
+        if isStarted, let proc = process, proc.isRunning {
+            stateLock.unlock()
+            return (true, nil)
+        }
+        isStarted = true
+        isClosed = false
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executablePath)
+        var args = [
+            "--output-format", "stream-json",
+            "--verbose",
+            "--input-format", "stream-json",
+            "--include-partial-messages",
+            "--forward-subagent-text",
+            "--permission-prompt-tool", "stdio",
+            "--setting-sources", "user,project,local",
+            "--allow-dangerously-skip-permissions"
+        ]
+        let cleanMode = ClaudeCodeRuntime.canonicalPermissionMode(permissionMode)
+        args += ["--permission-mode", cleanMode]
+        if !modelSlug.isEmpty && modelSlug != "default" {
+            args += ["--model", modelSlug]
+        }
+        if !effort.isEmpty && modelSlug.lowercased() != "haiku" {
+            args += ["--effort", ClaudeCodeRuntime.canonicalEffort(effort)]
+        }
+        if isResume {
+            args += ["--resume", rawSessionId]
+        } else {
+            args += ["--session-id", rawSessionId]
+        }
+        proc.arguments = args
+        proc.environment = ClaudeCodeRuntime.buildChildEnvironment()
+
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        if !cwd.isEmpty, cwd.contains("/Claude/scratch-workspaces/"), !fm.fileExists(atPath: cwd) {
+            try? fm.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        }
+        if fm.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue {
+            proc.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
+        } else {
+            proc.currentDirectoryURL = fm.homeDirectoryForCurrentUser
+        }
+
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardInput = inPipe
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        do {
+            try proc.run()
+        } catch {
+            isStarted = false
+            stateLock.unlock()
+            return (false, error.localizedDescription)
+        }
+
+        self.process = proc
+        self.stdinPipe = inPipe
+        self.stdoutPipe = outPipe
+        stateLock.unlock()
+
+        sendControlRequest(request: ["subtype": "initialize"])
+        startStdoutReader(pipe: outPipe, errPipe: errPipe, process: proc)
+        return (true, nil)
+    }
+
+    private func nextRequestId() -> String {
+        stateLock.lock()
+        reqCounter += 1
+        let n = reqCounter
+        stateLock.unlock()
+        return "agy_cc_\(n)"
+    }
+
+    private func writeJSONLine(_ obj: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              var str = String(data: data, encoding: .utf8) else { return }
+        str.append("\n")
+        stateLock.lock()
+        let pipe = stdinPipe
+        let alive = !isClosed && (process?.isRunning == true)
+        stateLock.unlock()
+        guard alive, let pipe else { return }
+        try? pipe.fileHandleForWriting.write(contentsOf: Data(str.utf8))
+    }
+
+    private func sendControlRequest(request: [String: Any]) {
+        let frame: [String: Any] = [
+            "request_id": nextRequestId(),
+            "type": "control_request",
+            "request": request
+        ]
+        writeJSONLine(frame)
+    }
+
+    func setModelLive(_ nextModelSlug: String) {
+        let clean = nextModelSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        stateLock.lock()
+        let changed = (clean != modelSlug)
+        modelSlug = clean
+        stateLock.unlock()
+        if changed {
+            sendControlRequest(request: [
+                "subtype": "set_model",
+                "model": clean == "default" ? NSNull() : clean
+            ])
+        }
+    }
+
+    func setPermissionModeLive(_ mode: String) {
+        let clean = ClaudeCodeRuntime.canonicalPermissionMode(mode)
+        guard !clean.isEmpty else { return }
+        stateLock.lock()
+        let changed = (clean != permissionMode)
+        permissionMode = clean
+        stateLock.unlock()
+        if changed {
+            sendControlRequest(request: [
+                "subtype": "set_permission_mode",
+                "mode": clean
+            ])
+        }
+    }
+
+    func enqueueOrSendUserPrompt(text: String, attachmentPaths: [String], forceNow: Bool) {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let nowIso = iso.string(from: Date())
+
+        stateLock.lock()
+        let busy = isRunningTurn
+        if busy && !forceNow {
+            queuedPrompts.append(
+                ClaudeCodeRuntime.QueuedPromptItem(
+                    id: UUID().uuidString,
+                    text: text,
+                    attachmentPaths: attachmentPaths,
+                    timestamp: nowIso
+                )
+            )
+            lastActivityAt = Date()
+            stateLock.unlock()
+            return
+        }
+        stateLock.unlock()
+
+        if busy && forceNow {
+            interruptTurn(keepQueue: true)
+        }
+        dispatchUserTurnNow(text: text, attachmentPaths: attachmentPaths, timestampIso: nowIso)
+    }
+
+    private func dispatchUserTurnNow(text: String, attachmentPaths: [String], timestampIso: String) {
+        stateLock.lock()
+        isRunningTurn = true
+        errorText = nil
+        finishedTurnAt = nil
+        currentAction = "Thinking..."
+        liveThinking = ""
+        liveTools = []
+        streamingAssistantText = ""
+        lastActivityAt = Date()
+        if titleHint == "Claude Code session" && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            titleHint = ClaudeCodeRuntime.deriveShortTitle(from: text)
+        }
+        var mediaList: [[String: Any]] = []
+        for path in attachmentPaths {
+            let ext = (path as NSString).pathExtension.lowercased()
+            let mime = Self.mimeType(forExt: ext)
+            let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? path
+            mediaList.append([
+                "name": (path as NSString).lastPathComponent,
+                "mimeType": mime,
+                "url": "/api/chat/cc:\(rawSessionId)/media?path=\(encodedPath)"
+            ])
+        }
+        var optMsg: [String: Any] = [
+            "role": "user",
+            "text": text,
+            "timestamp": timestampIso
+        ]
+        if !mediaList.isEmpty {
+            optMsg["media"] = mediaList
+        }
+        optimisticMessages.append(optMsg)
+        if optimisticMessages.count > 6 {
+            optimisticMessages.removeFirst(optimisticMessages.count - 6)
+        }
+        stateLock.unlock()
+
+        let contentPayload = Self.buildMessageContent(text: text, attachmentPaths: attachmentPaths)
+        let frame: [String: Any] = [
+            "type": "user",
+            "message": [
+                "role": "user",
+                "content": contentPayload
+            ]
+        ]
+        writeJSONLine(frame)
+    }
+
+    private static func mimeType(forExt ext: String) -> String {
+        switch ext {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private static func buildMessageContent(text: String, attachmentPaths: [String]) -> Any {
+        guard !attachmentPaths.isEmpty else { return text }
+        var blocks: [[String: Any]] = []
+        var fileRefs: [String] = []
+
+        for path in attachmentPaths {
+            let ext = (path as NSString).pathExtension.lowercased()
+            if inlineImageExts.contains(ext),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               !data.isEmpty,
+               data.count <= maxInlineImageBytes {
+                blocks.append([
+                    "type": "image",
+                    "source": [
+                        "type": "base64",
+                        "media_type": mimeType(forExt: ext),
+                        "data": data.base64EncodedString()
+                    ]
+                ])
+            } else {
+                fileRefs.append("Attached file: \(path)")
+            }
+        }
+
+        var combinedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fileRefs.isEmpty {
+            let refsJoined = fileRefs.joined(separator: "\n")
+            combinedText = combinedText.isEmpty ? refsJoined : "\(combinedText)\n\n\(refsJoined)"
+        }
+        if !combinedText.isEmpty {
+            blocks.append([
+                "type": "text",
+                "text": combinedText
+            ])
+        }
+        return blocks.isEmpty ? text : blocks
+    }
+
+    func removeQueuedMessage(matchingText text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let idx = queuedPrompts.firstIndex(where: {
+            trimmed.isEmpty || $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        }) {
+            queuedPrompts.remove(at: idx)
+            return true
+        }
+        return false
+    }
+
+    func promoteQueuedMessageNow(matchingText text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        stateLock.lock()
+        guard let idx = queuedPrompts.firstIndex(where: {
+            trimmed.isEmpty || $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        }) else {
+            stateLock.unlock()
+            return false
+        }
+        let item = queuedPrompts.remove(at: idx)
+        stateLock.unlock()
+
+        interruptTurn(keepQueue: true)
+        dispatchUserTurnNow(text: item.text, attachmentPaths: item.attachmentPaths, timestampIso: item.timestamp)
+        return true
+    }
+
+    func interruptTurn(keepQueue: Bool = true) {
+        stateLock.lock()
+        let pending = pendingControl
+        pendingControl = nil
+        if !keepQueue {
+            queuedPrompts.removeAll()
+        }
+        currentAction = "Stopping..."
+        stateLock.unlock()
+
+        if let pending {
+            sendControlSuccess(
+                requestId: pending.requestId,
+                payload: [
+                    "behavior": "deny",
+                    "message": "Interrupted by user.",
+                    "toolUseID": pending.toolUseId
+                ]
+            )
+        }
+        sendControlRequest(request: ["subtype": "interrupt"])
+    }
+
+    func shutdown() {
+        stateLock.lock()
+        isClosed = true
+        isRunningTurn = false
+        pendingControl = nil
+        let proc = process
+        process = nil
+        stdinPipe = nil
+        stdoutPipe = nil
+        stateLock.unlock()
+
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    // MARK: - Answering `can_use_tool` / `AskUserQuestion` / `ExitPlanMode`
+
+    func answerPendingControl(
+        answers: [AntigravityMonitor.QuestionAnswerItem],
+        action: String
+    ) -> (ok: Bool, error: String?) {
+        stateLock.lock()
+        guard let pending = pendingControl else {
+            stateLock.unlock()
+            return (false, "No pending request in this Claude Code session")
+        }
+        pendingControl = nil
+        currentAction = "Working..."
+        lastActivityAt = Date()
+        stateLock.unlock()
+
+        let isSkip = (action.lowercased() == "skip") || (answers.first?.skip == true)
+
+        switch pending.kind {
+        case .question:
+            if isSkip {
+                sendControlSuccess(
+                    requestId: pending.requestId,
+                    payload: [
+                        "behavior": "deny",
+                        "message": "The user skipped this question. Continue with reasonable defaults.",
+                        "toolUseID": pending.toolUseId,
+                        "decisionClassification": "user_reject"
+                    ]
+                )
+                return (true, nil)
+            }
+            var answersMap: [String: String] = [:]
+            for (idx, qDict) in pending.pendingQuestions.enumerated() {
+                let qText = (qDict["question"] as? String) ?? "Question \(idx + 1)"
+                let opts = (qDict["options"] as? [String]) ?? []
+                let ans = idx < answers.count ? answers[idx] : answers.first
+                var picked: [String] = []
+                for optIdx in (ans?.optionIndices ?? []) where optIdx >= 0 && optIdx < opts.count {
+                    // Strip description suffix after " · " so Claude gets the clean option label
+                    let rawOpt = opts[optIdx]
+                    let cleanLabel = rawOpt.components(separatedBy: " · ").first ?? rawOpt
+                    picked.append(cleanLabel)
+                }
+                let writeIn = (ans?.writeIn ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !writeIn.isEmpty {
+                    picked.append(writeIn)
+                }
+                if !picked.isEmpty {
+                    answersMap[qText] = picked.joined(separator: ", ")
+                }
+            }
+            var updatedInput = pending.input
+            updatedInput["answers"] = answersMap
+            sendControlSuccess(
+                requestId: pending.requestId,
+                payload: [
+                    "behavior": "allow",
+                    "updatedInput": updatedInput,
+                    "toolUseID": pending.toolUseId,
+                    "decisionClassification": "user_temporary"
+                ]
+            )
+            return (true, nil)
+
+        case .plan:
+            let first = answers.first
+            let writeIn = (first?.writeIn ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosenIdx = first?.optionIndices.first ?? (writeIn.isEmpty ? 0 : 2)
+            if isSkip || chosenIdx == 2 || (!writeIn.isEmpty && first?.optionIndices.isEmpty == true) {
+                let msg = writeIn.isEmpty
+                    ? "The user did not approve the plan yet. Stay in plan mode and ask what should change."
+                    : "The user requested changes to the plan: \(writeIn)"
+                sendControlSuccess(
+                    requestId: pending.requestId,
+                    payload: [
+                        "behavior": "deny",
+                        "message": msg,
+                        "toolUseID": pending.toolUseId,
+                        "decisionClassification": "user_reject"
+                    ]
+                )
+            } else {
+                let targetMode = (chosenIdx == 1) ? "acceptEdits" : "auto"
+                sendControlSuccess(
+                    requestId: pending.requestId,
+                    payload: [
+                        "behavior": "allow",
+                        "updatedInput": pending.input,
+                        "toolUseID": pending.toolUseId,
+                        "decisionClassification": "user_temporary",
+                        "updatedPermissions": [
+                            ["type": "setMode", "mode": targetMode, "destination": "session"]
+                        ]
+                    ]
+                )
+            }
+            return (true, nil)
+
+        case .permission:
+            let first = answers.first
+            let writeIn = (first?.writeIn ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let totalOpts = 1 + pending.rawSuggestions.count + 1 // [Allow once, ...suggestions..., Deny]
+            let denyIndex = totalOpts - 1
+            let chosenIdx = first?.optionIndices.first ?? (writeIn.isEmpty ? 0 : denyIndex)
+
+            if isSkip || chosenIdx == denyIndex {
+                let msg = writeIn.isEmpty ? "The user denied this tool action." : writeIn
+                sendControlSuccess(
+                    requestId: pending.requestId,
+                    payload: [
+                        "behavior": "deny",
+                        "message": msg,
+                        "toolUseID": pending.toolUseId,
+                        "decisionClassification": "user_reject"
+                    ]
+                )
+            } else if chosenIdx >= 1 && (chosenIdx - 1) < pending.rawSuggestions.count {
+                let suggestion = pending.rawSuggestions[chosenIdx - 1]
+                sendControlSuccess(
+                    requestId: pending.requestId,
+                    payload: [
+                        "behavior": "allow",
+                        "updatedInput": pending.input,
+                        "toolUseID": pending.toolUseId,
+                        "decisionClassification": "user_permanent",
+                        "updatedPermissions": [suggestion]
+                    ]
+                )
+            } else {
+                sendControlSuccess(
+                    requestId: pending.requestId,
+                    payload: [
+                        "behavior": "allow",
+                        "updatedInput": pending.input,
+                        "toolUseID": pending.toolUseId,
+                        "decisionClassification": "user_temporary"
+                    ]
+                )
+            }
+            return (true, nil)
+        }
+    }
+
+    private func sendControlSuccess(requestId: String, payload: [String: Any]) {
+        let frame: [String: Any] = [
+            "type": "control_response",
+            "response": [
+                "subtype": "success",
+                "request_id": requestId,
+                "response": payload
+            ]
+        ]
+        writeJSONLine(frame)
+    }
+
+    // MARK: - Stdout Stream Reader
+
+    private func startStdoutReader(pipe: Pipe, errPipe: Pipe, process: Process) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fh = pipe.fileHandleForReading
+            var buffer = Data()
+
+            while true {
+                let chunk = fh.availableData
+                if chunk.isEmpty {
+                    if !process.isRunning { break }
+                    Thread.sleep(forTimeInterval: 0.02)
+                    continue
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let lineData = Data(buffer[..<nl])
+                    buffer.removeSubrange(...nl)
+                    guard !lineData.isEmpty else { continue }
+                    self?.handleStdoutLine(lineData)
+                }
+            }
+
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let errStr = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.handleProcessExit(status: process.terminationStatus, stderr: errStr)
+        }
+    }
+
+    private func handleStdoutLine(_ lineData: Data) {
+        guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+
+        var shouldNotifyImmediate = false
+
+        switch type {
+        case "stream_event":
+            let isSubagent = (obj["parent_tool_use_id"] as? String) != nil
+            if !isSubagent, let event = obj["event"] as? [String: Any], let evType = event["type"] as? String {
+                stateLock.lock()
+                lastActivityAt = Date()
+                if evType == "content_block_start", let cb = event["content_block"] as? [String: Any] {
+                    let cbType = (cb["type"] as? String) ?? ""
+                    if cbType == "thinking" {
+                        currentAction = "Thinking..."
+                    } else if cbType == "text" {
+                        currentAction = "Writing..."
+                    } else if cbType.hasSuffix("tool_use"), let name = cb["name"] as? String {
+                        currentAction = Self.humanToolLabel(toolName: name, input: nil, cwd: cwd)
+                    }
+                } else if evType == "content_block_delta", let delta = event["delta"] as? [String: Any] {
+                    let dType = (delta["type"] as? String) ?? ""
+                    if dType == "text_delta", let txt = delta["text"] as? String, !txt.isEmpty {
+                        streamingAssistantText += txt
+                        currentAction = "Writing..."
+                    } else if dType == "thinking_delta", let th = delta["thinking"] as? String, !th.isEmpty {
+                        liveThinking += th
+                        if liveThinking.count > 6000 {
+                            liveThinking = String(liveThinking.suffix(6000))
+                        }
+                        currentAction = "Thinking..."
+                    }
+                }
+                stateLock.unlock()
+            }
+
+        case "assistant":
+            let parentToolId = obj["parent_tool_use_id"] as? String
+            if let msg = obj["message"] as? [String: Any],
+               let blocks = msg["content"] as? [[String: Any]] {
+                stateLock.lock()
+                lastActivityAt = Date()
+                // Disk JSONL now holds the committed assistant block; clear optimistic user echo
+                optimisticMessages.removeAll()
+                for block in blocks {
+                    let bType = (block["type"] as? String) ?? ""
+                    if bType == "tool_use" {
+                        let name = (block["name"] as? String) ?? "Tool"
+                        let toolId = (block["id"] as? String) ?? ""
+                        let input = block["input"] as? [String: Any]
+                        let summary = Self.humanToolLabel(toolName: name, input: input, cwd: cwd)
+                        if name == "Agent" || name == "Task" {
+                            if !toolId.isEmpty { activeSubagentToolIds.insert(toolId) }
+                        }
+                        if parentToolId == nil {
+                            currentAction = summary
+                        }
+                        if !liveTools.contains(summary) {
+                            liveTools.append(summary)
+                            if liveTools.count > 8 { liveTools.removeFirst(liveTools.count - 8) }
+                        }
+                        shouldNotifyImmediate = true
+                    } else if bType == "text", parentToolId == nil, let txt = block["text"] as? String, !txt.isEmpty {
+                        streamingAssistantText = ""
+                    }
+                }
+                stateLock.unlock()
+            }
+
+        case "user":
+            if let msg = obj["message"] as? [String: Any],
+               let blocks = msg["content"] as? [[String: Any]] {
+                stateLock.lock()
+                for block in blocks where (block["type"] as? String) == "tool_result" {
+                    if let toolUseId = block["tool_use_id"] as? String {
+                        activeSubagentToolIds.remove(toolUseId)
+                    }
+                }
+                stateLock.unlock()
+            }
+
+        case "control_request":
+            guard let reqId = obj["request_id"] as? String,
+                  let req = obj["request"] as? [String: Any],
+                  (req["subtype"] as? String) == "can_use_tool" else { break }
+            let built = Self.buildPendingControl(requestId: reqId, req: req, cwd: cwd)
+            stateLock.lock()
+            pendingControl = built
+            currentAction = built.summaryText
+            lastActivityAt = Date()
+            stateLock.unlock()
+            shouldNotifyImmediate = true
+
+        case "control_cancel_request":
+            if let cancelId = obj["request_id"] as? String {
+                stateLock.lock()
+                if pendingControl?.requestId == cancelId {
+                    pendingControl = nil
+                }
+                stateLock.unlock()
+                shouldNotifyImmediate = true
+            }
+
+        case "rate_limit_event":
+            let info = (obj["rate_limit_info"] as? [String: Any]) ?? obj
+            ClaudeCodeRuntime.shared.recordRateLimitEvent(info)
+
+        case "result":
+            let isErr = (obj["is_error"] as? Bool) == true
+            let subtype = (obj["subtype"] as? String) ?? ""
+            var errMsg: String? = nil
+            if isErr || subtype.hasPrefix("error") {
+                if let resTxt = obj["result"] as? String, !resTxt.isEmpty {
+                    errMsg = resTxt
+                } else if let errs = obj["errors"] as? [String], !errs.isEmpty {
+                    errMsg = errs.joined(separator: "; ")
+                } else {
+                    errMsg = "Claude Code reported an error (\(subtype))"
+                }
+            }
+
+            var nextQueued: ClaudeCodeRuntime.QueuedPromptItem? = nil
+            var shouldRecycleAfterTurn = false
+            stateLock.lock()
+            pendingControl = nil
+            activeSubagentToolIds.removeAll()
+            streamingAssistantText = ""
+            liveThinking = ""
+            liveTools = []
+            optimisticMessages.removeAll()
+            lastActivityAt = Date()
+            if !queuedPrompts.isEmpty && errMsg == nil {
+                nextQueued = queuedPrompts.removeFirst()
+            } else {
+                isRunningTurn = false
+                errorText = errMsg
+                finishedTurnAt = Date()
+                currentAction = errMsg ?? "Turn finished"
+                if pendingRestartEffort != nil {
+                    pendingRestartEffort = nil
+                    shouldRecycleAfterTurn = true
+                }
+            }
+            stateLock.unlock()
+
+            if let nextQueued {
+                dispatchUserTurnNow(
+                    text: nextQueued.text,
+                    attachmentPaths: nextQueued.attachmentPaths,
+                    timestampIso: nextQueued.timestamp
+                )
+            } else if shouldRecycleAfterTurn {
+                shutdown()
+            }
+            shouldNotifyImmediate = true
+
+        default:
+            break
+        }
+
+        let now = Date().timeIntervalSince1970
+        stateLock.lock()
+        let shouldFire = shouldNotifyImmediate || (now - lastBroadcastAt >= 0.35)
+        if shouldFire { lastBroadcastAt = now }
+        stateLock.unlock()
+
+        if shouldFire {
+            ClaudeCodeRuntime.shared.notifyMonitorChanged()
+        }
+    }
+
+    private func handleProcessExit(status: Int32, stderr: String) {
+        stateLock.lock()
+        let wasRunning = isRunningTurn
+        isRunningTurn = false
+        pendingControl = nil
+        activeSubagentToolIds.removeAll()
+        streamingAssistantText = ""
+        if wasRunning && status != 0 && !isClosed && errorText == nil {
+            let tail = stderr.isEmpty ? "Claude Code exited with status \(status)" : String(stderr.suffix(280))
+            errorText = tail
+            currentAction = tail
+        }
+        finishedTurnAt = Date()
+        stateLock.unlock()
+        ClaudeCodeRuntime.shared.notifyMonitorChanged()
+    }
+
+    // MARK: - Human-Readable Tool & Permission Formatting
+
+    static func humanToolLabel(toolName: String, input: [String: Any]?, cwd: String) -> String {
+        func relPath(_ raw: String?) -> String {
+            guard let raw, !raw.isEmpty else { return "" }
+            if !cwd.isEmpty && raw.hasPrefix(cwd + "/") {
+                return String(raw.dropFirst(cwd.count + 1))
+            }
+            return (raw as NSString).lastPathComponent
+        }
+
+        switch toolName {
+        case "Bash":
+            if let desc = input?["description"] as? String, !desc.isEmpty {
+                return "Bash: \(String(desc.prefix(64)))"
+            }
+            if let cmd = input?["command"] as? String, !cmd.isEmpty {
+                let firstLine = cmd.components(separatedBy: .newlines).first ?? cmd
+                return "Bash: \(String(firstLine.prefix(56)))"
+            }
+            return "Running command"
+        case "Read":
+            let p = relPath(input?["file_path"] as? String)
+            return p.isEmpty ? "Reading file" : "Read \(p)"
+        case "Edit", "MultiEdit":
+            let p = relPath(input?["file_path"] as? String)
+            return p.isEmpty ? "Editing file" : "Edit \(p)"
+        case "Write":
+            let p = relPath(input?["file_path"] as? String)
+            return p.isEmpty ? "Writing file" : "Write \(p)"
+        case "Grep":
+            let pat = (input?["pattern"] as? String) ?? ""
+            return pat.isEmpty ? "Searching code" : "Grep \(String(pat.prefix(36)))"
+        case "Glob":
+            let pat = (input?["pattern"] as? String) ?? ""
+            return pat.isEmpty ? "Finding files" : "Glob \(String(pat.prefix(36)))"
+        case "Agent", "Task":
+            let desc = (input?["description"] as? String) ?? ""
+            return desc.isEmpty ? "Running subagent" : "Subagent: \(String(desc.prefix(48)))"
+        case "WebSearch":
+            let q = (input?["query"] as? String) ?? ""
+            return q.isEmpty ? "Searching web" : "Search: \(String(q.prefix(44)))"
+        case "WebFetch":
+            return "Fetching web page"
+        default:
+            if toolName.hasPrefix("mcp__") {
+                let parts = toolName.dropFirst(5).components(separatedBy: "__")
+                return parts.joined(separator: ": ")
+            }
+            return toolName
+        }
+    }
+
+    private static func describePermissionSuggestion(_ suggestion: [String: Any]) -> String {
+        let type = (suggestion["type"] as? String) ?? ""
+        let dest = (suggestion["destination"] as? String) ?? ""
+        let scopeSuffix: String = {
+            switch dest {
+            case "session", "cliArg": return " for this session"
+            case "localSettings", "projectSettings": return " in this project"
+            case "userSettings": return " across all projects"
+            default: return ""
+            }
+        }()
+        if type == "setMode", let mode = suggestion["mode"] as? String {
+            return "Switch to \(mode) mode\(scopeSuffix)"
+        }
+        if type == "addDirectories", let dirs = suggestion["directories"] as? [String], !dirs.isEmpty {
+            return "Allow directory access\(scopeSuffix)"
+        }
+        if let rules = suggestion["rules"] as? [[String: Any]], let first = rules.first {
+            let tName = (first["toolName"] as? String) ?? "tool"
+            let content = (first["ruleContent"] as? String) ?? ""
+            let label = content.isEmpty ? tName : "\(tName) (\(String(content.prefix(36))))"
+            return "Always allow \(label)\(scopeSuffix)"
+        }
+        return "Always allow\(scopeSuffix)"
+    }
+
+    private static func buildPendingControl(
+        requestId: String,
+        req: [String: Any],
+        cwd: String
+    ) -> ClaudeCodeRuntime.PendingToolControl {
+        let toolName = (req["tool_name"] as? String) ?? "Tool"
+        let toolUseId = (req["tool_use_id"] as? String) ?? requestId
+        let input = (req["input"] as? [String: Any]) ?? [:]
+
+        if toolName == "AskUserQuestion", let rawQs = input["questions"] as? [[String: Any]], !rawQs.isEmpty {
+            var pqList: [[String: Any]] = []
+            for (idx, q) in rawQs.enumerated() {
+                let qText = (q["question"] as? String) ?? "Question"
+                let multi = (q["multiSelect"] as? Bool) == true
+                let rawOpts = (q["options"] as? [[String: Any]]) ?? []
+                let optLabels: [String] = rawOpts.compactMap { o in
+                    let lbl = ((o["label"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !lbl.isEmpty else { return nil }
+                    let desc = ((o["description"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return desc.isEmpty ? lbl : "\(lbl) · \(desc)"
+                }
+                pqList.append([
+                    "index": idx,
+                    "question": qText,
+                    "isMultiSelect": multi,
+                    "options": optLabels
+                ])
+            }
+            let firstQuestion = (pqList.first?["question"] as? String) ?? "Question from Claude Code"
+            return ClaudeCodeRuntime.PendingToolControl(
+                requestId: requestId,
+                kind: .question,
+                toolUseId: toolUseId,
+                toolName: toolName,
+                input: input,
+                rawSuggestions: [],
+                suggestionLabels: [],
+                pendingQuestions: pqList,
+                summaryText: firstQuestion
+            )
+        }
+
+        if toolName == "ExitPlanMode" {
+            let planText = ((input["plan"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = planText.isEmpty
+                ? "Claude Code finished drafting a plan. Approve to start execution?"
+                : "Approve plan?\n\n\(String(planText.prefix(900)))"
+            let pq: [String: Any] = [
+                "index": 0,
+                "question": preview,
+                "isMultiSelect": false,
+                "options": [
+                    "Approve plan (Auto mode)",
+                    "Approve plan (Accept file edits)",
+                    "Request changes"
+                ]
+            ]
+            return ClaudeCodeRuntime.PendingToolControl(
+                requestId: requestId,
+                kind: .plan,
+                toolUseId: toolUseId,
+                toolName: toolName,
+                input: input,
+                rawSuggestions: [],
+                suggestionLabels: [],
+                pendingQuestions: [pq],
+                summaryText: "Plan ready for approval"
+            )
+        }
+
+        let summary = humanToolLabel(toolName: toolName, input: input, cwd: cwd)
+        let reason = (req["decision_reason"] as? String)
+            ?? (req["blocked_path"] as? String).map { "Needs access to \($0)" }
+            ?? ""
+        let rawSuggestions = ((req["permission_suggestions"] as? [[String: Any]]) ?? []).prefix(3)
+        let suggArray = Array(rawSuggestions)
+        let suggLabels = suggArray.map { describePermissionSuggestion($0) }
+
+        var options = ["Allow once"]
+        options.append(contentsOf: suggLabels)
+        options.append("Deny")
+
+        let questionPrompt = reason.isEmpty
+            ? "Allow Claude Code to run \(summary)?"
+            : "Allow Claude Code to run \(summary)? (\(reason))"
+
+        let pq: [String: Any] = [
+            "index": 0,
+            "question": questionPrompt,
+            "isMultiSelect": false,
+            "options": options
+        ]
+        return ClaudeCodeRuntime.PendingToolControl(
+            requestId: requestId,
+            kind: .permission,
+            toolUseId: toolUseId,
+            toolName: toolName,
+            input: input,
+            rawSuggestions: suggArray,
+            suggestionLabels: suggLabels,
+            pendingQuestions: [pq],
+            summaryText: "Permission needed: \(summary)"
+        )
+    }
+}

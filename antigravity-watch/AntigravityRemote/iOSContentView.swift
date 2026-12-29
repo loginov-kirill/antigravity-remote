@@ -110,16 +110,89 @@ private func makeDownsampledThumbnail(from data: Data, maxPixelSize: Int = 180) 
     return UIImage(cgImage: cgImage)
 }
 
-// MARK: - Compact Custom Model + Thinking Depth Selector (Neon, Hydrogen, Carbon)
+/// Normalizes PhotosPicker items for Antigravity Desktop (which accepts png/jpg/jpeg/gif/webp and mp4/webm,
+/// not HEIC/HEIF/MOV). Converts HEIC/HEIF/TIFF/BMP or oversized images (> 3 MB) to <= 2048px JPEG,
+/// enforces the 30 MB limit on videos, and returns a clear user-facing error instead of failing silently.
+private func preparePickedPhotoAttachment(
+    from item: PhotosPickerItem,
+    index: Int
+) async -> (attachment: PendingAttachment?, error: String?) {
+    let rawData: Data
+    do {
+        guard let loaded = try await item.loadTransferable(type: Data.self), !loaded.isEmpty else {
+            return (nil, "Could not load photo #\(index + 1)")
+        }
+        rawData = loaded
+    } catch {
+        return (nil, "Could not load photo #\(index + 1): \(error.localizedDescription)")
+    }
+
+    let contentType = item.supportedContentTypes.first
+    let rawExt = (contentType?.preferredFilenameExtension ?? "jpg").lowercased()
+    let isVideo = contentType?.conforms(to: .movie) == true || contentType?.conforms(to: .video) == true
+    let ts = Int(Date().timeIntervalSince1970)
+
+    if isVideo {
+        if rawData.count > 30 * 1024 * 1024 {
+            return (nil, "Video #\(index + 1) exceeds 30 MB")
+        }
+        let name = "video_\(ts)_\(index + 1).\(rawExt)"
+        let thumb = await Task.detached(priority: .userInitiated) {
+            makeDownsampledThumbnail(from: rawData, maxPixelSize: 180)
+        }.value
+        return (PendingAttachment(name: name, data: rawData, thumbnail: thumb), nil)
+    }
+
+    let acceptedWebImageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+    let needsJPEGConversion = !acceptedWebImageExts.contains(rawExt) || rawData.count > 3 * 1024 * 1024
+
+    let processed: (data: Data, ext: String, thumb: UIImage?) = await Task.detached(priority: .userInitiated) {
+        if needsJPEGConversion {
+            let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            if let src = CGImageSourceCreateWithData(rawData as CFData, options as CFDictionary) {
+                let resizeOptions: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 2048,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
+                if let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, resizeOptions as CFDictionary),
+                   let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85) {
+                    let thumb = makeDownsampledThumbnail(from: jpeg, maxPixelSize: 180)
+                    return (jpeg, "jpg", thumb)
+                }
+            }
+            if let uiImage = UIImage(data: rawData),
+               let jpeg = uiImage.jpegData(compressionQuality: 0.85) {
+                let thumb = makeDownsampledThumbnail(from: jpeg, maxPixelSize: 180)
+                return (jpeg, "jpg", thumb)
+            }
+        }
+        let normalizedExt = (rawExt == "jpeg") ? "jpg" : rawExt
+        let thumb = makeDownsampledThumbnail(from: rawData, maxPixelSize: 180)
+        return (rawData, normalizedExt, thumb)
+    }.value
+
+    if processed.data.count > 30 * 1024 * 1024 {
+        return (nil, "Photo #\(index + 1) exceeds 30 MB")
+    }
+
+    let name = "photo_\(ts)_\(index + 1).\(processed.ext)"
+    return (PendingAttachment(name: name, data: processed.data, thumbnail: processed.thumb), nil)
+}
+
+// MARK: - Compact Custom Model + Thinking Depth Selector (Neon, Helium, Carbon)
+
+private let claudeBrandAccent = Color(red: 0.94, green: 0.58, blue: 0.38)
 
 private struct AGYModelChoice: Identifiable {
-    let id: String          // Base name in Antigravity, e.g. "Gemini 4 Neon"
-    let shortName: String   // "Neon", "Hydrogen", "Carbon"
+    let id: String          // Base name in Antigravity or model slug in Claude Code
+    let shortName: String   // "Neon", "Helium", "Carbon", "Fable", "Opus 1M", "Sonnet", "Haiku"
     let tag: String         // Short tier badge label
     let subtitle: String    // Verified real description
     let icon: String
     let accent: Color
-    let efforts: [String]   // Exact API effort names sent to Antigravity
+    let efforts: [String]   // Exact API effort names sent to Antigravity / Claude Code
 }
 
 private func shortEffortLabel(_ effort: String) -> String {
@@ -128,13 +201,14 @@ private func shortEffortLabel(_ effort: String) -> String {
     case "medium": return "Med"
     case "high": return "High"
     case "xhigh", "extra high", "extra": return "XHigh"
+    case "max": return "Max"
     default: return effort
     }
 }
 
 private let curatedAGYModels: [AGYModelChoice] = [
     AGYModelChoice(
-        id: "Gemini 4 Neon",
+        id: "Gemini Neon",
         shortName: "Neon",
         tag: "Balanced",
         subtitle: "Best for coding, debugging, and agents",
@@ -143,16 +217,16 @@ private let curatedAGYModels: [AGYModelChoice] = [
         efforts: ["Low", "Medium", "High", "XHigh"]
     ),
     AGYModelChoice(
-        id: "Gemini 4 Hydrogen",
-        shortName: "Hydrogen",
+        id: "Gemini Helium",
+        shortName: "Helium",
         tag: "Fast",
-        subtitle: "Quick edits, scripts, and quota savings",
+        subtitle: "Quick edits, everyday tasks, and quota savings",
         icon: "bolt.fill",
         accent: Color(red: 0.24, green: 0.84, blue: 0.60),
         efforts: ["Low", "Medium", "High", "XHigh"]
     ),
     AGYModelChoice(
-        id: "Gemini 4 Carbon",
+        id: "Gemini Carbon",
         shortName: "Carbon",
         tag: "Flagship",
         subtitle: "Deep analysis, architecture, and long tasks",
@@ -162,18 +236,88 @@ private let curatedAGYModels: [AGYModelChoice] = [
     )
 ]
 
+private let curatedClaudeModels: [AGYModelChoice] = [
+    AGYModelChoice(
+        id: "claude-fable-5-1[1m]",
+        shortName: "Fable",
+        tag: "1M · Latest",
+        subtitle: "Deepest reasoning, architecture, and 1M context",
+        icon: "sparkles",
+        accent: claudeBrandAccent,
+        efforts: ["Low", "Medium", "High", "XHigh", "Max"]
+    ),
+    AGYModelChoice(
+        id: "opus[1m]",
+        shortName: "Opus 1M",
+        tag: "Default",
+        subtitle: "Opus 5 with 1M context for complex everyday coding",
+        icon: "flame.fill",
+        accent: Color(red: 0.96, green: 0.46, blue: 0.36),
+        efforts: ["Low", "Medium", "High", "XHigh", "Max"]
+    ),
+    AGYModelChoice(
+        id: "sonnet",
+        shortName: "Sonnet",
+        tag: "Balanced",
+        subtitle: "Fast everyday coding and multi-file edits",
+        icon: "bolt.fill",
+        accent: Color(red: 0.36, green: 0.76, blue: 0.98),
+        efforts: ["Low", "Medium", "High", "XHigh", "Max"]
+    ),
+    AGYModelChoice(
+        id: "haiku",
+        shortName: "Haiku",
+        tag: "Instant",
+        subtitle: "Ultra-fast lookups, quick edits, and low quota burn",
+        icon: "hare.fill",
+        accent: Color(red: 0.28, green: 0.84, blue: 0.62),
+        efforts: []
+    )
+]
+
+private let claudePermissionChoices: [(id: String, label: String)] = [
+    ("auto", "Auto"),
+    ("bypassPermissions", "Full"),
+    ("acceptEdits", "Edits"),
+    ("plan", "Plan"),
+    ("manual", "Ask")
+]
+
+private func normalizedClaudePermissionId(_ raw: String) -> String {
+    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty || clean == "auto" { return "auto" }
+    if clean == "default" || clean == "ask" { return "manual" }
+    return clean
+}
+
 private struct ModelPickerPill: View {
+    var engine: AgentEngine = .antigravity
     @ObservedObject var client = iOSBridgeClient.shared
     var onError: ((String) -> Void)? = nil
     @State private var showSheet = false
 
+    private var catalog: [AGYModelChoice] {
+        engine == .claudeCode ? curatedClaudeModels : curatedAGYModels
+    }
+
+    private var activeRawModel: String {
+        client.currentModel(for: engine).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var parsedCurrent: (model: AGYModelChoice?, effort: String) {
-        let cur = client.currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cur = activeRawModel
         let lower = cur.lowercased()
-        let matchedModel = curatedAGYModels.first(where: {
-            lower.contains($0.shortName.lowercased())
+        let matchedModel = catalog.first(where: { choice in
+            if lower.contains(choice.shortName.lowercased()) || lower.contains(choice.id.lowercased()) {
+                return true
+            }
+            if engine == .claudeCode && choice.id == "opus[1m]" && (lower.contains("opus") || lower.hasPrefix("default")) {
+                return true
+            }
+            return false
         })
         let matchedEffort: String = {
+            if lower.contains("max") { return "Max" }
             if lower.contains("xhigh") || lower.contains("extra high") || lower.hasSuffix(" extra") || lower.contains("(extra)") { return "XHigh" }
             if lower.contains("high") { return "High" }
             if lower.contains("medium") { return "Medium" }
@@ -186,15 +330,18 @@ private struct ModelPickerPill: View {
     private var pillLabel: String {
         let parsed = parsedCurrent
         if let m = parsed.model {
-            let effRu = parsed.effort.isEmpty ? "" : shortEffortLabel(parsed.effort)
-            return effRu.isEmpty ? m.shortName : "\(m.shortName) · \(effRu)"
+            let effShort = parsed.effort.isEmpty ? "" : shortEffortLabel(parsed.effort)
+            return effShort.isEmpty ? m.shortName : "\(m.shortName) · \(effShort)"
         }
-        let cur = client.currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cur.isEmpty ? "Model" : cur
+        let cur = activeRawModel
+        if cur.isEmpty {
+            return engine == .claudeCode ? "Claude Default" : "Model"
+        }
+        return cur
     }
 
     private var pillAccent: Color {
-        parsedCurrent.model?.accent ?? AGYTheme.accent
+        parsedCurrent.model?.accent ?? (engine == .claudeCode ? claudeBrandAccent : AGYTheme.accent)
     }
 
     private var pillIcon: String {
@@ -233,10 +380,10 @@ private struct ModelPickerPill: View {
         .buttonStyle(.plain)
         .disabled(client.isSwitchingModel)
         .sheet(isPresented: $showSheet) {
-            AGYModelEffortSheet(onError: onError)
+            AGYModelEffortSheet(engine: engine, onError: onError)
         }
         .onAppear {
-            if client.currentModel.isEmpty && client.isConnected {
+            if activeRawModel.isEmpty && client.isConnected {
                 Task { await client.fetchModels(forceRefresh: false) }
             }
         }
@@ -244,14 +391,37 @@ private struct ModelPickerPill: View {
 }
 
 private struct AGYModelEffortSheet: View {
+    var engine: AgentEngine = .antigravity
     @ObservedObject var client = iOSBridgeClient.shared
     @Environment(\.dismiss) private var dismiss
     var onError: ((String) -> Void)? = nil
 
+    private var catalog: [AGYModelChoice] {
+        engine == .claudeCode ? curatedClaudeModels : curatedAGYModels
+    }
+
+    private var activeRawLower: String {
+        client.currentModel(for: engine).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func isModelActive(_ model: AGYModelChoice) -> Bool {
+        let lower = activeRawLower
+        if lower.contains(model.shortName.lowercased()) || lower.contains(model.id.lowercased()) {
+            return true
+        }
+        if engine == .claudeCode && model.id == "opus[1m]" && (lower.contains("opus") || lower.hasPrefix("default")) {
+            return true
+        }
+        return false
+    }
+
     private func isActive(model: AGYModelChoice, effort: String) -> Bool {
-        let lower = client.currentModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard lower.contains(model.shortName.lowercased()) else { return false }
+        guard isModelActive(model) else { return false }
+        let lower = activeRawLower
         let effLower = effort.lowercased()
+        if effLower == "max" {
+            return lower.contains("max")
+        }
         if effLower == "xhigh" {
             return lower.contains("xhigh") || lower.contains("extra high") || lower.hasSuffix(" extra") || lower.contains("(extra)")
         }
@@ -261,17 +431,13 @@ private struct AGYModelEffortSheet: View {
         return lower.contains(effLower)
     }
 
-    private func isModelActive(_ model: AGYModelChoice) -> Bool {
-        client.currentModel.lowercased().contains(model.shortName.lowercased())
-    }
-
     var body: some View {
         ZStack {
             AGYTheme.bg.ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center) {
-                    Text("Model & Effort")
+                    Text(engine == .claudeCode ? "Claude Code Model & Effort" : "Model & Effort")
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(AGYTheme.textPrimary)
                     Spacer()
@@ -286,83 +452,141 @@ private struct AGYModelEffortSheet: View {
                 }
                 .padding(.bottom, 2)
 
-                ForEach(curatedAGYModels) { model in
-                    let activeCard = isModelActive(model)
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(model.accent.opacity(activeCard ? 0.24 : 0.14))
-                                    .frame(width: 24, height: 24)
-                                Image(systemName: model.icon)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(model.accent)
-                            }
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Text(model.shortName)
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(AGYTheme.textPrimary)
-                                    Text(model.tag)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(model.accent)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(model.accent.opacity(0.14))
-                                        .clipShape(Capsule())
-                                }
-                                Text(model.subtitle)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(AGYTheme.textSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer(minLength: 4)
-
-                            if activeCard {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(model.accent)
-                            }
-                        }
-
-                        // Compact segmented thinking-depth track
+                if engine == .claudeCode {
+                    HStack(spacing: 6) {
+                        Text("Permissions")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                        Spacer(minLength: 4)
                         HStack(spacing: 3) {
-                            ForEach(model.efforts, id: \.self) { effort in
-                                let selected = isActive(model: model, effort: effort)
+                            let activePermId = normalizedClaudePermissionId(client.claudePermissionMode)
+                            ForEach(claudePermissionChoices, id: \.id) { perm in
+                                let isPermSelected = (activePermId == perm.id)
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    let target = "\(model.id) \(effort)"
-                                    dismiss()
                                     Task {
-                                        let res = await client.selectModel(target)
+                                        let res = await client.selectClaudePermissionMode(perm.id)
                                         if !res.ok, let err = res.error {
                                             onError?(err)
                                         }
                                     }
                                 } label: {
-                                    Text(shortEffortLabel(effort))
-                                        .font(.system(size: 11, weight: selected ? .bold : .medium))
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 5.5)
+                                    Text(perm.label)
+                                        .font(.system(size: 10.5, weight: isPermSelected ? .bold : .medium))
+                                        .padding(.horizontal, 8.5)
+                                        .padding(.vertical, 4.5)
                                         .background(
-                                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                                .fill(selected ? model.accent : Color.clear)
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(isPermSelected ? claudeBrandAccent : Color.clear)
                                         )
-                                        .foregroundStyle(selected ? Color.black : AGYTheme.textPrimary.opacity(0.85))
+                                        .foregroundStyle(isPermSelected ? Color.black : AGYTheme.textSecondary)
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(2.5)
-                        .background(AGYTheme.bg.opacity(0.85))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .stroke(AGYTheme.border, lineWidth: 0.8)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                        .padding(2)
+                        .background(AGYTheme.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AGYTheme.border, lineWidth: 0.8))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .padding(.bottom, 2)
+                }
+
+                ForEach(catalog) { model in
+                    let activeCard = isModelActive(model)
+                    VStack(alignment: .leading, spacing: 7) {
+                        Button {
+                            guard model.efforts.isEmpty else { return }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismiss()
+                            Task {
+                                let res = await client.selectModel(model.id, engine: engine)
+                                if !res.ok, let err = res.error {
+                                    onError?(err)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(model.accent.opacity(activeCard ? 0.24 : 0.14))
+                                        .frame(width: 24, height: 24)
+                                    Image(systemName: model.icon)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(model.accent)
+                                }
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 5) {
+                                        Text(model.shortName)
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(AGYTheme.textPrimary)
+                                        Text(model.tag)
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(model.accent)
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(model.accent.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
+                                    Text(model.subtitle)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(AGYTheme.textSecondary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                if activeCard {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(model.accent)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if !model.efforts.isEmpty {
+                            // Compact segmented thinking-depth track
+                            HStack(spacing: 3) {
+                                ForEach(model.efforts, id: \.self) { effort in
+                                    let selected = isActive(model: model, effort: effort)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        let target = engine == .claudeCode
+                                            ? "\(model.id) \(effort.lowercased())"
+                                            : "\(model.id) \(effort)"
+                                        dismiss()
+                                        Task {
+                                            let res = await client.selectModel(target, engine: engine)
+                                            if !res.ok, let err = res.error {
+                                                onError?(err)
+                                            }
+                                        }
+                                    } label: {
+                                        Text(shortEffortLabel(effort))
+                                            .font(.system(size: 11, weight: selected ? .bold : .medium))
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 5.5)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                    .fill(selected ? model.accent : Color.clear)
+                                            )
+                                            .foregroundStyle(selected ? Color.black : AGYTheme.textPrimary.opacity(0.85))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(2.5)
+                            .background(AGYTheme.bg.opacity(0.85))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .stroke(AGYTheme.border, lineWidth: 0.8)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                        }
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8.5)
@@ -389,7 +613,7 @@ private struct AGYModelEffortSheet: View {
             .padding(.top, 12)
             .padding(.bottom, 10)
         }
-        .presentationDetents([.height(292)])
+        .presentationDetents([.height(engine == .claudeCode ? 452 : 292)])
         .presentationDragIndicator(.visible)
     }
 }
@@ -780,7 +1004,7 @@ struct iOSContentView: View {
         let chat: WatchChatItem
 
         init(section: String, index: Int = 0, chat: WatchChatItem, extraKey: String = "") {
-            self.id = "\(section):\(chat.id):\(chat.phase):\(chat.colorTag ?? ""):\(chat.done ? 1 : 0):\(chat.hasError ? 1 : 0):\(extraKey)"
+            self.id = "\(section):\(chat.resolvedEngine.rawValue):\(chat.id):\(chat.phase):\(chat.colorTag ?? ""):\(chat.done ? 1 : 0):\(chat.hasError ? 1 : 0):\(extraKey)"
             self.index = index
             self.chat = chat
         }
@@ -808,6 +1032,7 @@ struct iOSContentView: View {
     @State private var didRestoreExpandedProjects = false
     @State private var fullyExpandedProjects: Set<String> = []
     @State private var activeLabelFilter: ActiveLabelFilter = .all
+    @State private var activeEngineFilter: AgentEngine? = nil
     @State private var undoDoneNotice: UndoDoneNotice? = nil
     @State private var recentSearchDebounceTask: Task<Void, Never>?
 
@@ -915,6 +1140,7 @@ struct iOSContentView: View {
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return byId.values
             .filter { item in
+                guard matchesEngineFilter(item) else { return false }
                 guard !trimmedSearch.isEmpty else { return true }
                 if item.title.localizedCaseInsensitiveContains(trimmedSearch)
                     || item.projectName.localizedCaseInsensitiveContains(trimmedSearch)
@@ -948,6 +1174,25 @@ struct iOSContentView: View {
         }
     }
 
+    private func matchesEngineFilter(_ item: WatchChatItem) -> Bool {
+        guard let filter = activeEngineFilter else { return true }
+        return item.resolvedEngine == filter
+    }
+
+    private func handoffFromRow(_ chat: WatchChatItem) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task {
+            let res = await client.handoffChat(
+                chatId: chat.id,
+                projectId: chat.projectId,
+                targetEngine: chat.resolvedEngine.opposite
+            )
+            if res.ok, let newCid = res.newChatId, !newCid.isEmpty {
+                client.routeToChat(chatId: newCid)
+            }
+        }
+    }
+
     private func chatMatchesQuery(_ item: WatchChatItem, _ query: String) -> Bool {
         item.title.localizedCaseInsensitiveContains(query)
             || item.projectName.localizedCaseInsensitiveContains(query)
@@ -956,8 +1201,9 @@ struct iOSContentView: View {
     }
 
     private var filteredActiveChats: [WatchChatItem] {
-        guard !searchText.isEmpty else { return client.activeChats }
-        return client.activeChats.filter { chatMatchesQuery($0, searchText) }
+        let base = client.activeChats.filter(matchesEngineFilter)
+        guard !searchText.isEmpty else { return base }
+        return base.filter { chatMatchesQuery($0, searchText) }
     }
 
     private var filteredLiveChats: [WatchChatItem] {
@@ -970,36 +1216,42 @@ struct iOSContentView: View {
 
     private var filteredRecentChats: [WatchChatItem] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return client.recentChats }
-        let localMatches = client.recentChats.filter { chatMatchesQuery($0, trimmed) }
-        guard !client.searchedRecentChats.isEmpty else {
+        let baseRecent = client.recentChats.filter(matchesEngineFilter)
+        guard !trimmed.isEmpty else { return baseRecent }
+        let localMatches = baseRecent.filter { chatMatchesQuery($0, trimmed) }
+        let searchedFiltered = client.searchedRecentChats.filter(matchesEngineFilter)
+        guard !searchedFiltered.isEmpty else {
             return localMatches
         }
-        let serverIds = Set(client.searchedRecentChats.map(\.id))
+        let serverIds = Set(searchedFiltered.map(\.id))
         let unsyncedLocal = localMatches.filter { !serverIds.contains($0.id) }
-        return unsyncedLocal + client.searchedRecentChats
+        return unsyncedLocal + searchedFiltered
     }
 
     private var filteredPinnedChats: [WatchChatItem] {
-        guard !searchText.isEmpty else { return client.pinnedChats }
-        return client.pinnedChats.filter { chatMatchesQuery($0, searchText) }
+        let base = client.pinnedChats.filter(matchesEngineFilter)
+        guard !searchText.isEmpty else { return base }
+        return base.filter { chatMatchesQuery($0, searchText) }
     }
 
     private var filteredProjects: [WatchProjectGroup] {
         let base: [WatchProjectGroup]
-        if searchText.isEmpty {
+        if searchText.isEmpty && activeEngineFilter == nil {
             base = client.projects
         } else {
             base = client.projects.compactMap { proj in
-                if proj.name.localizedCaseInsensitiveContains(searchText) {
+                let engineMatched = proj.chats.filter(matchesEngineFilter)
+                if !searchText.isEmpty && proj.name.localizedCaseInsensitiveContains(searchText) && activeEngineFilter == nil {
                     return proj
                 }
-                let matching = proj.chats.filter { chatMatchesQuery($0, searchText) }
+                let matching = searchText.isEmpty
+                    ? engineMatched
+                    : engineMatched.filter { chatMatchesQuery($0, searchText) }
                 guard !matching.isEmpty else { return nil }
                 return proj.replacingChats(
                     matching,
                     activeCount: matching.filter(\.isLiveActive).count,
-                    totalCount: matching.count
+                    totalCount: activeEngineFilter == nil ? matching.count : matching.count
                 )
             }
         }
@@ -1416,6 +1668,8 @@ struct iOSContentView: View {
                                 }
                                 }
                             } else if selectedTab == .projects {
+                                projectsEngineFilterStrip
+
                                 // Projects tab: collapsible Pinned section + collapsible project folders
                                 if !filteredPinnedChats.isEmpty {
                                     pinnedSectionView
@@ -2283,6 +2537,70 @@ struct iOSContentView: View {
     }
 
     @ViewBuilder
+    private var projectsEngineFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                let allSelected = (activeEngineFilter == nil)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeEngineFilter = nil
+                    }
+                } label: {
+                    Text("All Engines")
+                        .font(.system(size: 11.5, weight: allSelected ? .bold : .medium))
+                        .foregroundStyle(allSelected ? Color.black : AGYTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(allSelected ? AGYTheme.accent : AGYTheme.surface)
+                        .overlay(Capsule().stroke(allSelected ? Color.clear : AGYTheme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                let agySelected = (activeEngineFilter == .antigravity)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeEngineFilter = agySelected ? nil : .antigravity
+                    }
+                } label: {
+                    Text("Antigravity")
+                        .font(.system(size: 11.5, weight: agySelected ? .bold : .medium))
+                        .foregroundStyle(agySelected ? Color.black : AGYTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(agySelected ? AGYTheme.accent : AGYTheme.surface)
+                        .overlay(Capsule().stroke(agySelected ? Color.clear : AGYTheme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                let claudeSelected = (activeEngineFilter == .claudeCode)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeEngineFilter = claudeSelected ? nil : .claudeCode
+                    }
+                } label: {
+                    Text("Claude Code")
+                        .font(.system(size: 11.5, weight: claudeSelected ? .bold : .medium))
+                        .foregroundStyle(claudeSelected ? Color.black : claudeBrandAccent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(claudeSelected ? claudeBrandAccent : claudeBrandAccent.opacity(0.10))
+                        .overlay(Capsule().stroke(claudeSelected ? Color.clear : claudeBrandAccent.opacity(0.38), lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 9)
+            .padding(.bottom, 3)
+        }
+    }
+
+    @ViewBuilder
     private var activeLabelFilterStrip: some View {
         let labeledList = allLabeledChats
         let colorCounts: [(tag: ChatColorTag, count: Int)] = ChatColorTag.allCases.compactMap { tag in
@@ -2295,11 +2613,12 @@ struct iOSContentView: View {
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                let allSelected = (activeLabelFilter == .all)
+                let allSelected = (activeLabelFilter == .all && activeEngineFilter == nil)
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     withAnimation(.easeInOut(duration: 0.15)) {
                         activeLabelFilter = .all
+                        activeEngineFilter = nil
                     }
                 } label: {
                     Text("All")
@@ -2309,6 +2628,42 @@ struct iOSContentView: View {
                         .padding(.vertical, 5)
                         .background(allSelected ? AGYTheme.accent : AGYTheme.surface)
                         .overlay(Capsule().stroke(allSelected ? Color.clear : AGYTheme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                let agySelected = (activeEngineFilter == .antigravity)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeEngineFilter = agySelected ? nil : .antigravity
+                    }
+                } label: {
+                    Text("AGY")
+                        .font(.system(size: 11.5, weight: agySelected ? .bold : .medium))
+                        .foregroundStyle(agySelected ? Color.black : AGYTheme.textSecondary)
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 5)
+                        .background(agySelected ? AGYTheme.accent : AGYTheme.surface)
+                        .overlay(Capsule().stroke(agySelected ? Color.clear : AGYTheme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                let claudeSelected = (activeEngineFilter == .claudeCode)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        activeEngineFilter = claudeSelected ? nil : .claudeCode
+                    }
+                } label: {
+                    Text("Claude")
+                        .font(.system(size: 11.5, weight: claudeSelected ? .bold : .medium))
+                        .foregroundStyle(claudeSelected ? Color.black : claudeBrandAccent)
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 5)
+                        .background(claudeSelected ? claudeBrandAccent : claudeBrandAccent.opacity(0.10))
+                        .overlay(Capsule().stroke(claudeSelected ? Color.clear : claudeBrandAccent.opacity(0.38), lineWidth: 1))
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -2569,7 +2924,7 @@ struct iOSContentView: View {
         }()
         let hasCompletedCallout = chat.isCompleted && (distinctSummary != nil || actionNeeded != nil)
         let hasIdlePreview = chat.isIdle && !hasDraft && ((!isDone && actionNeeded != nil) || distinctSummary != nil)
-        let rowVisualIdentity = "\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(distinctSummary ?? "")|\(actionNeeded ?? "")|\(chat.activeSubagents)|\(chat.lastModifiedAt)|\(chat.pinned)|\(chat.colorTag ?? "")|\(isDone)|\(chat.errorText ?? "")|\(unsentCount)|\(draftBadge ?? "")"
+        let rowVisualIdentity = "\(chat.resolvedEngine.rawValue)|\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(distinctSummary ?? "")|\(actionNeeded ?? "")|\(chat.activeSubagents)|\(chat.lastModifiedAt)|\(chat.pinned)|\(chat.colorTag ?? "")|\(isDone)|\(chat.errorText ?? "")|\(unsentCount)|\(draftBadge ?? "")"
 
         return HStack(alignment: hasCompletedCallout ? .top : .center, spacing: 8) {
             if chat.isLiveActive || chat.isCompleted {
@@ -2595,6 +2950,15 @@ struct iOSContentView: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(Color.green.opacity(0.85))
+                    }
+                    if chat.isClaudeCode && !showProject {
+                        Text("Claude")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(claudeBrandAccent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(claudeBrandAccent.opacity(0.16))
+                            .clipShape(Capsule())
                     }
                     Text(chat.title)
                         .font(.system(size: 14, weight: chat.isCompleted ? .semibold : .regular))
@@ -2657,6 +3021,15 @@ struct iOSContentView: View {
                             Text(chat.projectName)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(phaseColor(chat.phase))
+                            if chat.isClaudeCode {
+                                Text("Claude")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(claudeBrandAccent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(claudeBrandAccent.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
                         }
                         if let badge = draftBadge, unsentCount == 0 {
                             Text(badge)
@@ -2801,6 +3174,14 @@ struct iOSContentView: View {
                 Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) }
             } label: {
                 Label(chat.pinned ? "Unpin" : "Pin", systemImage: chat.pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                handoffFromRow(chat)
+            } label: {
+                Label(
+                    "Continue in \(chat.resolvedEngine.opposite.label)",
+                    systemImage: "arrow.triangle.2.circlepath"
+                )
             }
             if chat.hasError {
                 Button {
@@ -3045,6 +3426,7 @@ struct iOSNewChatSheet: View {
     @FocusState private var isInputFocused: Bool
 
     @State private var selectedProjectId: String
+    @State private var selectedEngine: AgentEngine
     @State private var promptText: String
     @State private var selectedSlashCommand: WatchSlashCommand? = nil
     @State private var isCreating = false
@@ -3069,11 +3451,20 @@ struct iOSNewChatSheet: View {
         self.onDismissOverride = onDismissOverride
         let resolvedProjectId = initialProjectId.isEmpty ? "outside-of-project" : initialProjectId
         _selectedProjectId = State(initialValue: resolvedProjectId)
+        _selectedEngine = State(initialValue: iOSBridgeClient.shared.selectedLaunchEngine)
         _promptText = State(initialValue: initialPrompt)
     }
 
+    private var activeCommands: [WatchSlashCommand] {
+        client.slashCommands(for: selectedEngine)
+    }
+
+    private var engineAccent: Color {
+        selectedEngine == .claudeCode ? claudeBrandAccent : AGYTheme.accent
+    }
+
     private var matchingSlashCommands: [WatchSlashCommand] {
-        filteredSlashCommands(text: promptText, forceShow: showSlashMenu, commands: client.slashCommands)
+        filteredSlashCommands(text: promptText, forceShow: showSlashMenu, commands: activeCommands)
     }
 
     private struct ProjectOption: Identifiable, Hashable {
@@ -3102,6 +3493,44 @@ struct iOSNewChatSheet: View {
                 AGYTheme.bg.ignoresSafeArea()
 
                 VStack(alignment: .leading, spacing: 12) {
+                    // 1-Tap Runtime Engine Switcher (Antigravity <-> Claude Code)
+                    HStack(spacing: 4) {
+                        ForEach(AgentEngine.allCases) { eng in
+                            let isSelected = (selectedEngine == eng)
+                            let accent: Color = (eng == .claudeCode) ? claudeBrandAccent : AGYTheme.accent
+                            Button {
+                                guard selectedEngine != eng else { return }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                selectedEngine = eng
+                                selectedSlashCommand = nil
+                                Task {
+                                    await client.selectDefaultEngine(eng)
+                                    await client.fetchSlashCommands(projectId: selectedProjectId, engine: eng)
+                                }
+                            } label: {
+                                HStack(spacing: 5.5) {
+                                    Image(systemName: eng == .claudeCode ? "terminal.fill" : "sparkles")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(eng.label)
+                                        .font(.system(size: 12.5, weight: isSelected ? .bold : .semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(isSelected ? accent : Color.clear)
+                                )
+                                .foregroundStyle(isSelected ? Color.black : AGYTheme.textSecondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(AGYTheme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 11.5, style: .continuous).stroke(AGYTheme.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 11.5, style: .continuous))
+                    .padding(.horizontal, 16)
+
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Project")
                             .font(.caption.weight(.semibold))
@@ -3125,7 +3554,7 @@ struct iOSNewChatSheet: View {
                                             }
                                             .padding(.horizontal, 11)
                                             .padding(.vertical, 7)
-                                            .background(isSelected ? AGYTheme.accent : AGYTheme.surface)
+                                            .background(isSelected ? engineAccent : AGYTheme.surface)
                                             .foregroundStyle(isSelected ? Color.black : AGYTheme.textPrimary)
                                             .overlay(
                                                 Capsule().stroke(AGYTheme.border, lineWidth: isSelected ? 0 : 1)
@@ -3195,7 +3624,7 @@ struct iOSNewChatSheet: View {
                                 if promptText == "/" { promptText = "" }
                             } else {
                                 showSlashMenu = true
-                                Task { await client.fetchSlashCommands(projectId: selectedProjectId) }
+                                Task { await client.fetchSlashCommands(projectId: selectedProjectId, engine: selectedEngine) }
                             }
                         } label: {
                             let isSlashActive = showSlashMenu || selectedSlashCommand != nil || slashCommandFilterQuery(for: promptText) != nil
@@ -3203,7 +3632,7 @@ struct iOSNewChatSheet: View {
                                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isSlashActive ? Color.black : AGYTheme.textSecondary)
                                 .frame(width: 28, height: 28)
-                                .background(isSlashActive ? AGYTheme.accent : AGYTheme.surfaceElevated)
+                                .background(isSlashActive ? engineAccent : AGYTheme.surfaceElevated)
                                 .overlay(Circle().stroke(AGYTheme.border, lineWidth: 1))
                                 .clipShape(Circle())
                         }
@@ -3212,7 +3641,7 @@ struct iOSNewChatSheet: View {
                         Text("Model")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(AGYTheme.textSecondary)
-                        ModelPickerPill { err in
+                        ModelPickerPill(engine: selectedEngine) { err in
                             errorText = err
                         }
                         Spacer()
@@ -3267,7 +3696,7 @@ struct iOSNewChatSheet: View {
                     if !matchingSlashCommands.isEmpty {
                         SlashCommandPopupView(commands: matchingSlashCommands) { cmd in
                             selectedSlashCommand = cmd
-                            promptText = stripSlashFilterPrefix(from: promptText, commands: client.slashCommands)
+                            promptText = stripSlashFilterPrefix(from: promptText, commands: activeCommands)
                             showSlashMenu = false
                             isInputFocused = true
                         }
@@ -3341,18 +3770,25 @@ struct iOSNewChatSheet: View {
                         Task { await submitNewChat() }
                     } label: {
                         let willRunInCloud = client.isUsingCloudFallback || (!client.isConnected && client.isCloudFallbackAllowed)
+                        let buttonLabel: String = {
+                            if isCreating { return "Starting..." }
+                            if willRunInCloud {
+                                return selectedEngine == .claudeCode ? "Create Cloud Claude Chat" : "Create Cloud Chat"
+                            }
+                            return selectedEngine == .claudeCode ? "Start Claude Code Chat" : "Create Chat"
+                        }()
                         HStack(spacing: 8) {
                             if isCreating {
                                 ProgressView().tint(.black)
                             } else {
-                                Image(systemName: willRunInCloud ? "icloud.bolt.fill" : "sparkles")
+                                Image(systemName: willRunInCloud ? "icloud.bolt.fill" : (selectedEngine == .claudeCode ? "terminal.fill" : "sparkles"))
                             }
-                            Text(isCreating ? "Starting..." : (willRunInCloud ? "Create Cloud Chat" : "Create Chat"))
+                            Text(buttonLabel)
                                 .font(.subheadline.weight(.bold))
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(canSubmit ? AGYTheme.accent : AGYTheme.surfaceElevated)
+                        .background(canSubmit ? engineAccent : AGYTheme.surfaceElevated)
                         .foregroundStyle(canSubmit ? Color.black : AGYTheme.textMuted)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
@@ -3383,7 +3819,7 @@ struct iOSNewChatSheet: View {
                     promptText = saved.text
                     pendingAttachments = saved.attachments
                     if let cmdName = saved.slashCommandName {
-                        selectedSlashCommand = client.slashCommands.first(where: { $0.name == cmdName })
+                        selectedSlashCommand = activeCommands.first(where: { $0.name == cmdName })
                     }
                 }
                 if isInstantLaunch {
@@ -3395,10 +3831,10 @@ struct iOSNewChatSheet: View {
                         }
                     }
                     Task(priority: .utility) {
-                        await client.fetchSlashCommands(projectId: selectedProjectId)
+                        await client.fetchSlashCommands(projectId: selectedProjectId, engine: selectedEngine)
                     }
                 } else {
-                    Task { await client.fetchSlashCommands(projectId: selectedProjectId) }
+                    Task { await client.fetchSlashCommands(projectId: selectedProjectId, engine: selectedEngine) }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                         isInputFocused = true
                     }
@@ -3417,14 +3853,14 @@ struct iOSNewChatSheet: View {
                         promptText = saved.text
                         pendingAttachments = saved.attachments
                         if let cmdName = saved.slashCommandName {
-                            selectedSlashCommand = client.slashCommands.first(where: { $0.name == cmdName })
+                            selectedSlashCommand = activeCommands.first(where: { $0.name == cmdName })
                         }
                     }
                 }
             }
             .onChange(of: promptText) { _, newValue in
                 if selectedSlashCommand == nil,
-                   let promoted = extractTypedSlashCommand(from: newValue, commands: client.slashCommands, requireTrailingWhitespace: true) {
+                   let promoted = extractTypedSlashCommand(from: newValue, commands: activeCommands, requireTrailingWhitespace: true) {
                     selectedSlashCommand = promoted.command
                     promptText = promoted.remainder
                     return
@@ -3473,9 +3909,9 @@ struct iOSNewChatSheet: View {
                 promptText = nextSaved.text
                 pendingAttachments = nextSaved.attachments
                 selectedSlashCommand = nextSaved.slashCommandName.flatMap { name in
-                    client.slashCommands.first(where: { $0.name == name })
+                    activeCommands.first(where: { $0.name == name })
                 }
-                Task { await client.fetchSlashCommands(projectId: newPid) }
+                Task { await client.fetchSlashCommands(projectId: newPid, engine: selectedEngine) }
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
             .onChange(of: selectedPhotoItems) { _, newItems in
@@ -3515,14 +3951,12 @@ struct iOSNewChatSheet: View {
     private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
         defer { selectedPhotoItems = [] }
         for (idx, item) in items.enumerated() {
-            if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                let thumb = await Task.detached(priority: .userInitiated) {
-                    makeDownsampledThumbnail(from: data, maxPixelSize: 180)
-                }.value
-                let name = "photo_\(Int(Date().timeIntervalSince1970))_\(idx + 1).\(ext)"
-                self.pendingAttachments.append(PendingAttachment(name: name, data: data, thumbnail: thumb))
+            let result = await preparePickedPhotoAttachment(from: item, index: idx)
+            if let attachment = result.attachment {
+                self.pendingAttachments.append(attachment)
                 self.errorText = nil
+            } else if let err = result.error {
+                self.errorText = err
             }
         }
     }
@@ -3573,7 +4007,8 @@ struct iOSNewChatSheet: View {
                     filename: item.name,
                     caption: isLast ? trimmedText : "",
                     autoSend: isLast,
-                    resetNewChat: isFirst
+                    resetNewChat: isFirst,
+                    engine: selectedEngine
                 )
                 if !res.ok {
                     allOK = false
@@ -3594,7 +4029,7 @@ struct iOSNewChatSheet: View {
                 errorText = lastErr ?? "Failed to upload files"
             }
         } else {
-            let res = await client.createChat(projectId: selectedProjectId, text: trimmedText)
+            let res = await client.createChat(projectId: selectedProjectId, text: trimmedText, engine: selectedEngine)
             isCreating = false
             if res.ok {
                 let projectKey = iOSBridgeClient.newChatDraftKey(for: selectedProjectId)
@@ -3664,6 +4099,15 @@ struct iOSProjectChatsView: View {
                                             Image(systemName: "pin.fill")
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.16))
+                                        }
+                                        if chat.isClaudeCode {
+                                            Text("Claude")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundStyle(claudeBrandAccent)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(claudeBrandAccent.opacity(0.16))
+                                                .clipShape(Capsule())
                                         }
                                         Text(chat.title)
                                             .font(.system(size: 14))
@@ -3826,6 +4270,7 @@ struct iOSChatDetailView: View {
     @State private var pendingQuestions: [PendingQuestion] = []
     @State private var agentError: AgentErrorInfo? = nil
     @State private var isRetryingError = false
+    @State private var isHandingOff = false
     @State private var copiedErrorFeedback = false
     @State private var selectedOptionsByQ: [Int: Set<Int>] = [:]
     @State private var writeInByQ: [Int: String] = [:]
@@ -3885,13 +4330,14 @@ struct iOSChatDetailView: View {
             _isLoading = State(initialValue: false)
         }
         let savedState = client.loadChatState(for: chat.id)
+        let activeCmds = client.slashCommands(for: resolvedChat.resolvedEngine)
         let resolvedCmd = savedState.slashCommandName.flatMap { name in
-            client.slashCommands.first(where: { $0.name == name })
+            activeCmds.first(where: { $0.name == name })
         }
         var restoredText = savedState.text
         var finalCmd = resolvedCmd
         if finalCmd == nil,
-           let promoted = extractTypedSlashCommand(from: restoredText, commands: client.slashCommands, requireTrailingWhitespace: false) {
+           let promoted = extractTypedSlashCommand(from: restoredText, commands: activeCmds, requireTrailingWhitespace: false) {
             finalCmd = promoted.command
             restoredText = promoted.remainder
         }
@@ -3929,8 +4375,12 @@ struct iOSChatDetailView: View {
         chatOutbox.filter { $0.status == .failed }
     }
 
+    private var activeSlashCommands: [WatchSlashCommand] {
+        client.slashCommands(for: liveChat.resolvedEngine)
+    }
+
     private var matchingSlashCommands: [WatchSlashCommand] {
-        filteredSlashCommands(text: draftText, forceShow: showSlashMenu, commands: client.slashCommands)
+        filteredSlashCommands(text: draftText, forceShow: showSlashMenu, commands: activeSlashCommands)
     }
 
     private var liveChat: WatchChatItem {
@@ -4045,6 +4495,15 @@ struct iOSChatDetailView: View {
                         .padding(.vertical, 1.5)
                         .background(AGYTheme.accent.opacity(0.16))
                         .clipShape(Capsule())
+                    }
+                    if liveChat.isClaudeCode {
+                        Text("Claude")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(claudeBrandAccent)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(claudeBrandAccent.opacity(0.16))
+                            .clipShape(Capsule())
                     }
                     Text(client.isConnected ? "\(liveChat.projectName) · \(effectivePhaseLabel)" : "Offline · auto-saved")
                         .font(.caption2.weight(.medium))
@@ -4804,7 +5263,7 @@ struct iOSChatDetailView: View {
                 if !matchingSlashCommands.isEmpty {
                     SlashCommandPopupView(commands: matchingSlashCommands) { cmd in
                         selectedSlashCommand = cmd
-                        draftText = stripSlashFilterPrefix(from: draftText, commands: client.slashCommands)
+                        draftText = stripSlashFilterPrefix(from: draftText, commands: activeSlashCommands)
                         showSlashMenu = false
                         isComposerFocused = true
                     }
@@ -4891,20 +5350,21 @@ struct iOSChatDetailView: View {
                                 if draftText == "/" { draftText = "" }
                             } else {
                                 showSlashMenu = true
-                                Task { await client.fetchSlashCommands(projectId: liveChat.projectId) }
+                                Task { await client.fetchSlashCommands(projectId: liveChat.projectId, engine: liveChat.resolvedEngine) }
                             }
                         } label: {
                             let isSlashActive = showSlashMenu || selectedSlashCommand != nil || slashCommandFilterQuery(for: draftText) != nil
+                            let slashAccent: Color = liveChat.isClaudeCode ? claudeBrandAccent : AGYTheme.accent
                             Text("/")
                                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isSlashActive ? Color.black : AGYTheme.textSecondary)
                                 .frame(width: 28, height: 28)
-                                .background(isSlashActive ? AGYTheme.accent : AGYTheme.surfaceElevated)
+                                .background(isSlashActive ? slashAccent : AGYTheme.surfaceElevated)
                                 .clipShape(Circle())
                         }
                         .disabled(isSending)
 
-                        ModelPickerPill { err in
+                        ModelPickerPill(engine: liveChat.resolvedEngine) { err in
                             bannerIsError = true
                             statusBanner = err
                         }
@@ -5021,7 +5481,7 @@ struct iOSChatDetailView: View {
                                     }
                                 }
                                 .frame(width: 30, height: 30)
-                                .background(canSend ? AGYTheme.accent : AGYTheme.surfaceElevated)
+                                .background(canSend ? (liveChat.isClaudeCode ? claudeBrandAccent : AGYTheme.accent) : AGYTheme.surfaceElevated)
                                 .clipShape(Circle())
                             }
                             .disabled(isSending || !canSend)
@@ -5110,6 +5570,36 @@ struct iOSChatDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    let targetEng = liveChat.resolvedEngine.opposite
+                    Button {
+                        Task { await performEngineHandoff() }
+                    } label: {
+                        Label(
+                            "Continue in \(targetEng.label)",
+                            systemImage: targetEng == .claudeCode ? "terminal.fill" : "sparkles"
+                        )
+                    }
+                    Divider()
+                    Button {
+                        Task {
+                            await client.openOnMac(chatId: liveChat.id, projectId: liveChat.projectId)
+                        }
+                    } label: {
+                        Label("Open on Mac", systemImage: "laptopcomputer")
+                    }
+                } label: {
+                    if isHandingOff {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(liveChat.isClaudeCode ? AGYTheme.accent : claudeBrandAccent)
+                    }
+                }
+                .disabled(isHandingOff)
+                .accessibilityLabel("Switch runtime engine")
                 Menu {
                     ForEach(ChatColorTag.allCases) { tag in
                         Button {
@@ -5213,10 +5703,10 @@ struct iOSChatDetailView: View {
             client.markCompletedAsSeenLocally(chatId: chat.id)
             restoreSavedChatStateIfNeeded()
             Task {
-                await client.fetchSlashCommands(projectId: liveChat.projectId)
+                await client.fetchSlashCommands(projectId: liveChat.projectId, engine: liveChat.resolvedEngine)
                 if selectedSlashCommand == nil,
                    let savedCmdName = client.chatDrafts[chat.id]?.slashCommandName {
-                    selectedSlashCommand = client.slashCommands.first(where: { $0.name == savedCmdName })
+                    selectedSlashCommand = activeSlashCommands.first(where: { $0.name == savedCmdName })
                 }
             }
             if messages.isEmpty {
@@ -5294,7 +5784,7 @@ struct iOSChatDetailView: View {
         }
         .onChange(of: draftText) { _, newValue in
             if selectedSlashCommand == nil,
-               let promoted = extractTypedSlashCommand(from: newValue, commands: client.slashCommands, requireTrailingWhitespace: true) {
+               let promoted = extractTypedSlashCommand(from: newValue, commands: activeSlashCommands, requireTrailingWhitespace: true) {
                 selectedSlashCommand = promoted.command
                 draftText = promoted.remainder
                 return
@@ -5504,14 +5994,14 @@ struct iOSChatDetailView: View {
                         copiedErrorFeedback = false
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: copiedErrorFeedback ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(copiedErrorFeedback ? "Copied!" : "Copy error")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(copiedErrorFeedback ? "Copied!" : "Copy")
+                            .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(copiedErrorFeedback ? Color.green : AGYTheme.textSecondary)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(AGYTheme.surfaceElevated)
                     .overlay(
@@ -5524,30 +6014,58 @@ struct iOSChatDetailView: View {
 
                 Spacer(minLength: 4)
 
+                let fallbackEngine = liveChat.resolvedEngine.opposite
+                let fallbackAccent: Color = fallbackEngine == .claudeCode ? claudeBrandAccent : AGYTheme.accent
+                Button {
+                    guard !isHandingOff else { return }
+                    Task { await performEngineHandoff() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isHandingOff {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.black)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11.5, weight: .bold))
+                        }
+                        Text(isHandingOff ? "Switching..." : "Continue in \(fallbackEngine.shortLabel)")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8.5)
+                    .background(fallbackAccent)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .disabled(isHandingOff || isRetryingError)
+
                 Button {
                     guard !isRetryingError else { return }
                     Task { await retryFromErrorCard() }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if isRetryingError {
                             ProgressView()
                                 .controlSize(.small)
                                 .tint(.white)
                         } else {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                         }
                         Text(isRetryingError ? "Retrying..." : "Retry")
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 8.5)
                     .background(errorAccent)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
-                .disabled(isRetryingError)
+                .disabled(isRetryingError || isHandingOff)
             }
         }
         .padding(13)
@@ -5557,6 +6075,28 @@ struct iOSChatDetailView: View {
                 .stroke(errorAccent.opacity(0.42), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func performEngineHandoff() async {
+        guard !isHandingOff else { return }
+        isHandingOff = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let targetEngine = liveChat.resolvedEngine.opposite
+        bannerIsError = false
+        statusBanner = "Handing off to \(targetEngine.label)..."
+        let res = await client.handoffChat(
+            chatId: liveChat.id,
+            projectId: liveChat.projectId,
+            targetEngine: targetEngine
+        )
+        isHandingOff = false
+        if res.ok, let newCid = res.newChatId, !newCid.isEmpty {
+            statusBanner = nil
+            client.routeToChat(chatId: newCid)
+        } else {
+            bannerIsError = true
+            statusBanner = res.error ?? "Failed to hand off to \(targetEngine.label)"
+        }
     }
 
     private func retryFromErrorCard() async {
@@ -5852,7 +6392,7 @@ struct iOSChatDetailView: View {
             draftText = saved.text
         }
         if selectedSlashCommand == nil, let cmdName = saved.slashCommandName {
-            selectedSlashCommand = client.slashCommands.first(where: { $0.name == cmdName })
+            selectedSlashCommand = activeSlashCommands.first(where: { $0.name == cmdName })
         }
         if pendingAttachments.isEmpty && !saved.attachments.isEmpty {
             pendingAttachments = saved.attachments
@@ -6409,14 +6949,14 @@ struct iOSChatDetailView: View {
     private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
         defer { selectedPhotoItems = [] }
         for (idx, item) in items.enumerated() {
-            if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                let thumb = await Task.detached(priority: .userInitiated) {
-                    makeDownsampledThumbnail(from: data, maxPixelSize: 180)
-                }.value
-                let name = "photo_\(Int(Date().timeIntervalSince1970))_\(idx + 1).\(ext)"
-                self.pendingAttachments.append(PendingAttachment(name: name, data: data, thumbnail: thumb))
+            let result = await preparePickedPhotoAttachment(from: item, index: idx)
+            if let attachment = result.attachment {
+                self.pendingAttachments.append(attachment)
+                self.bannerIsError = false
                 self.statusBanner = nil
+            } else if let err = result.error {
+                self.bannerIsError = true
+                self.statusBanner = err
             }
         }
     }
@@ -9092,6 +9632,7 @@ private struct AGYMarkdownInlineImageView: View {
 
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var retryTick = 0
 
     private var resolvedMedia: WatchMessageMedia? {
         AGYMediaHelper.makeWatchMedia(src: src, alt: alt, chatId: chatId)
@@ -9148,6 +9689,13 @@ private struct AGYMarkdownInlineImageView: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(AGYTheme.border, lineWidth: 1)
                     )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if media != nil {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            retryTick &+= 1
+                        }
+                    }
                 } else {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -9172,7 +9720,13 @@ private struct AGYMarkdownInlineImageView: View {
                     .lineLimit(2)
             }
         }
-        .task(id: media?.url ?? src) {
+        .onReceive(iOSBridgeClient.shared.$mediaReloadToken.removeDuplicates()) { _ in
+            if image == nil && failed {
+                retryTick &+= 1
+            }
+        }
+        .task(id: "\(media?.url ?? src)|\(retryTick)") {
+            guard image == nil || retryTick > 0 else { return }
             failed = false
             guard let url = media?.url else {
                 failed = true
@@ -9421,6 +9975,7 @@ private struct AGYCarouselSlidePhotoBox: View {
 
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var retryTick = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -9483,10 +10038,22 @@ private struct AGYCarouselSlidePhotoBox: View {
                 .stroke(AGYTheme.border, lineWidth: 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
-        .task(id: media?.url ?? "") {
+        .onTapGesture {
+            if image == nil && failed && media != nil {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                retryTick &+= 1
+            } else {
+                onTap()
+            }
+        }
+        .onReceive(iOSBridgeClient.shared.$mediaReloadToken.removeDuplicates()) { _ in
+            if image == nil && failed {
+                retryTick &+= 1
+            }
+        }
+        .task(id: "\(media?.url ?? "")|\(retryTick)") {
             failed = false
-            image = nil
+            if retryTick == 0 { image = nil }
             guard let url = media?.url, !url.isEmpty else {
                 failed = true
                 return
@@ -10493,6 +11060,7 @@ private struct AGYAssistantGridPhotoCell: View {
 
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var retryTick = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -10559,7 +11127,13 @@ private struct AGYAssistantGridPhotoCell: View {
                 .stroke(AGYTheme.border, lineWidth: 1)
         )
         .contentShape(Rectangle())
-        .task(id: media.url) {
+        .onReceive(iOSBridgeClient.shared.$mediaReloadToken.removeDuplicates()) { _ in
+            if image == nil && failed {
+                retryTick &+= 1
+            }
+        }
+        .task(id: "\(media.url)|\(retryTick)") {
+            guard image == nil else { return }
             failed = false
             if let loaded = await iOSBridgeClient.shared.fetchMediaImage(relativePath: media.url, maxWidth: 900) {
                 image = loaded
@@ -10578,6 +11152,7 @@ private struct AGYRemoteImageThumbnail: View {
 
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var retryTick = 0
 
     var body: some View {
         Group {
@@ -10624,7 +11199,13 @@ private struct AGYRemoteImageThumbnail: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(AGYTheme.border, lineWidth: 1)
         )
-        .task(id: media.url) {
+        .onReceive(iOSBridgeClient.shared.$mediaReloadToken.removeDuplicates()) { _ in
+            if image == nil && failed {
+                retryTick &+= 1
+            }
+        }
+        .task(id: "\(media.url)|\(retryTick)") {
+            guard image == nil else { return }
             failed = false
             if let loaded = await iOSBridgeClient.shared.fetchMediaImage(relativePath: media.url, maxWidth: 900) {
                 image = loaded
@@ -10818,8 +11399,13 @@ private struct AGYFullScreenImageSheet: View {
                 }
             }
         }
-        .task(id: current.url) {
-            failed = false
+        .onReceive(iOSBridgeClient.shared.$mediaReloadToken.removeDuplicates()) { _ in
+            if fullImage == nil && failed {
+                failed = false
+            }
+        }
+        .task(id: "\(current.url)|\(failed ? "retry" : "init")") {
+            guard !failed else { return }
             // Show cached thumbnail immediately if available, then upgrade to full-res
             if let thumb = await iOSBridgeClient.shared.fetchMediaImage(relativePath: current.url, maxWidth: 900) {
                 fullImage = thumb

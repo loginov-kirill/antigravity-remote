@@ -51,7 +51,14 @@ final class RemoteTunnelManager: ObservableObject {
     nonisolated private static let lastQuickTunnelURLKey = "remoteLastQuickTunnelURL"
     nonisolated private static let lastQuickTunnelPIDKey = "remoteLastQuickTunnelPID"
 
-    @Published private(set) var state: TunnelState = .stopped
+    @Published private(set) var state: TunnelState = .stopped {
+        didSet {
+            WatchBridgeServer.shared.updateCachedEndpoints(
+                tunnelURL: state.publicURL ?? "",
+                cloudFallbackURL: normalizedCloudFallbackURL() ?? ""
+            )
+        }
+    }
     @Published var isTunnelEnabled: Bool {
         didSet {
             UserDefaults.standard.set(isTunnelEnabled, forKey: Self.enabledKey)
@@ -85,6 +92,10 @@ final class RemoteTunnelManager: ObservableObject {
             let trimmed = cloudFallbackURL.trimmingCharacters(in: .whitespacesAndNewlines)
             UserDefaults.standard.set(trimmed, forKey: Self.cloudFallbackURLKey)
             Self.saveIdentityBackup(authToken: authToken, gistId: rendezvousGistId, cloudFallbackURL: trimmed)
+            WatchBridgeServer.shared.updateCachedEndpoints(
+                tunnelURL: state.publicURL ?? "",
+                cloudFallbackURL: normalizedCloudFallbackURL() ?? ""
+            )
             if let url = state.publicURL {
                 publishRendezvousBeacon(publicURL: url, force: true)
             }
@@ -160,6 +171,10 @@ final class RemoteTunnelManager: ObservableObject {
             UserDefaults.standard.set(true, forKey: Self.enabledKey)
         }
 
+        WatchBridgeServer.shared.updateCachedEndpoints(
+            tunnelURL: state.publicURL ?? "",
+            cloudFallbackURL: normalizedCloudFallbackURL() ?? ""
+        )
         setupSystemObservers()
     }
 
@@ -285,21 +300,22 @@ final class RemoteTunnelManager: ObservableObject {
         startWatchdogIfNeeded()
 
         Task {
-            // Seamlessly adopt an already-running quick-tunnel cloudflared process across HUD upgrades/restarts
-            // so active mobile clients on cellular/5G never lose their live tunnel URL.
-            if cfToken.isEmpty && customURL == nil {
-                let savedPID = Int32(UserDefaults.standard.integer(forKey: Self.lastQuickTunnelPIDKey))
-                let savedURL = (UserDefaults.standard.string(forKey: Self.lastQuickTunnelURLKey) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if savedPID > 0, !savedURL.isEmpty, kill(savedPID, 0) == 0 {
-                    let ok = await Self.probeTunnelReachable(url: savedURL, token: self.authToken, timeout: 4.0)
-                    if ok && !self.isStopping && self.isTunnelEnabled {
-                        self.adoptedPID = savedPID
-                        self.consecutiveFailures = 0
-                        self.lastVerifiedAt = Date()
-                        self.transitionToRunning(url: savedURL)
-                        return
-                    }
+            // Seamlessly adopt an already-running cloudflared process (both Named Tunnel and Quick Tunnel)
+            // across HUD upgrades/restarts so active mobile clients never lose their live tunnel connection,
+            // unless it was spawned with legacy `--token` CLI arguments (which must rotate once to `TUNNEL_TOKEN` env).
+            let savedPID = Int32(UserDefaults.standard.integer(forKey: Self.lastQuickTunnelPIDKey))
+            let savedURL = (UserDefaults.standard.string(forKey: Self.lastQuickTunnelURLKey) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let matchesExpectedURL = (customURL == nil) || (savedURL == customURL)
+            if savedPID > 0, !savedURL.isEmpty, matchesExpectedURL,
+               Self.isAdoptableCloudflaredProcess(pid: savedPID) {
+                let ok = await Self.probeTunnelReachable(url: savedURL, token: self.authToken, timeout: 4.0)
+                if ok && !self.isStopping && self.isTunnelEnabled {
+                    self.adoptedPID = savedPID
+                    self.consecutiveFailures = 0
+                    self.lastVerifiedAt = Date()
+                    self.transitionToRunning(url: savedURL)
+                    return
                 }
             }
 
@@ -534,9 +550,42 @@ final class RemoteTunnelManager: ObservableObject {
         return false
     }
 
+    nonisolated private static func inspectCloudflaredCommandLine(pid: Int32) -> String? {
+        guard pid > 0, kill(pid, 0) == 0 else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-p", "\(pid)", "-o", "command="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0,
+                  let cmd = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  cmd.contains("cloudflared") else {
+                return nil
+            }
+            return cmd
+        } catch {
+            return nil
+        }
+    }
+
+    nonisolated private static func isAdoptableCloudflaredProcess(pid: Int32) -> Bool {
+        guard let cmd = inspectCloudflaredCommandLine(pid: pid) else { return false }
+        // Never adopt a legacy process that exposed `--token` in its argv; replace it with `TUNNEL_TOKEN` env.
+        return !cmd.contains("--token")
+    }
+
     /// Terminates any orphaned main-bridge `cloudflared` processes left over from previous HUD crashes or `pkill` restarts,
-    /// without killing on-demand localhost dev preview tunnels.
+    /// without killing on-demand localhost dev preview tunnels or unrelated system tunnels.
     private func cleanupOrphanedCloudflaredProcesses() {
+        let savedPID = Int32(UserDefaults.standard.integer(forKey: Self.lastQuickTunnelPIDKey))
+        if savedPID > 0, Self.inspectCloudflaredCommandLine(pid: savedPID) != nil {
+            kill(savedPID, SIGTERM)
+        }
         let portPattern = "127.0.0.1:\(WatchBridgeServer.shared.port)"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
@@ -615,11 +664,14 @@ final class RemoteTunnelManager: ObservableObject {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
         if let token = namedToken, !token.isEmpty {
+            // Pass Cloudflare Named Tunnel secret via TUNNEL_TOKEN environment variable so it is NEVER visible in `ps aux`.
+            var env = ProcessInfo.processInfo.environment
+            env["TUNNEL_TOKEN"] = token
+            proc.environment = env
             proc.arguments = [
                 "tunnel",
                 "--no-autoupdate",
-                "run",
-                "--token", token
+                "run"
             ]
         } else {
             proc.arguments = [

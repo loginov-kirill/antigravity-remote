@@ -10,32 +10,12 @@ private func syncLiveActivitiesFromWidget(snapshot: SharedWidgetSnapshot?) async
     guard !activities.isEmpty else { return }
 
     guard let snapshot else { return }
-    let relevant = snapshot.activeChats.filter {
-        $0.isWaiting || $0.isWorking
-    }
-    guard let primary = relevant.first(where: { $0.isWaiting })
-        ?? relevant.first(where: { $0.isRunning })
-        ?? relevant.first else {
+    guard let state = AntigravityLiveActivityStateBuilder.makeContentState(from: snapshot) else {
         for activity in activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
         return
     }
-
-    let state = AntigravityActivityAttributes.ContentState(
-        activeCount: relevant.count,
-        waitingCount: relevant.filter(\.isWaiting).count,
-        primaryChatId: primary.id,
-        primaryProjectId: primary.projectId,
-        primaryProject: primary.projectName.isEmpty ? "Antigravity" : primary.projectName,
-        primaryTitle: primary.title,
-        currentAction: primary.isWaiting
-            ? ((primary.pendingQuestionText?.isEmpty == false) ? primary.pendingQuestionText! : "Waiting for input")
-            : (primary.currentAction.isEmpty ? (primary.isBackgroundTask ? "Background task" : "Working...") : primary.currentAction),
-        phase: primary.phase,
-        stepCount: primary.stepCount,
-        activeSubagents: primary.activeSubagents
-    )
     let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
     for activity in activities {
         await activity.update(content)

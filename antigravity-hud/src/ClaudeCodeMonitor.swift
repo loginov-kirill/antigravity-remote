@@ -2,21 +2,35 @@ import Foundation
 import AppKit
 import Darwin
 
-/// Read-only monitor for Claude desktop "Code" sessions.
+/// Unified monitor & session store for all local Claude Code sessions on macOS:
+/// 1. Live warm sessions spawned or resumed by `ClaudeCodeRuntime` (from iPhone, Watch, Mac HUD, Voice, or Web)
+/// 2. CLI & Agent SDK transcripts in `~/.claude/projects/<slug>/<sessionUuid>.jsonl`
+/// 3. Claude Desktop Code tab records in `~/Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json`
+///    + live process markers in `~/.claude/sessions/*.json`
 ///
-/// Data sources (never written to):
-/// - `~/Library/Application Support/Claude/claude-code-sessions/<account>/<org>/local_*.json`:
-///   one record per desktop Code session (title, cwd, archive flag, focus/activity times,
-///   `turnOpenAt` while a turn runs, and the post-turn summary with its status category).
-/// - `~/.claude/sessions/<pid>.json`: one file per live Claude Code process, with its
-///   `status` (`busy`, `idle`, ...) and the desktop `hostSessionId` it belongs to.
-///
-/// Navigation goes through the Claude desktop URL scheme:
-/// - `claude://code/continue?session=local_...` opens a session,
-/// - `claude://code/new?q=...` opens a new session with the prompt filled in.
+/// Every Claude Code chat uses canonical bridge ID `cc:<cliSessionId>` (or `cc:<local_id>` before first CLI turn)
+/// so it merges collision-free alongside Antigravity UUIDs across `/api/status`, projects, pins, color tags, and LWW Done states.
 @MainActor
 final class ClaudeCodeMonitor: ObservableObject {
     static let shared = ClaudeCodeMonitor()
+    static let chatIdPrefix = "cc:"
+
+    static func isClaudeChatId(_ id: String) -> Bool {
+        id.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(chatIdPrefix)
+    }
+
+    static func makeChatId(_ rawId: String) -> String {
+        let clean = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.hasPrefix(chatIdPrefix) ? clean : "\(chatIdPrefix)\(clean)"
+    }
+
+    static func rawSessionId(_ id: String) -> String {
+        let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix(chatIdPrefix) {
+            return String(clean.dropFirst(chatIdPrefix.count))
+        }
+        return clean
+    }
 
     @Published private(set) var items: [ChatActivity] = []
     @Published private(set) var runningCount: Int = 0
@@ -28,28 +42,73 @@ final class ClaudeCodeMonitor: ObservableObject {
 
     private static let claudeBundleId = "com.anthropic.claudefordesktop"
     private static let dismissedDefaultsKey = "claudeCodeDismissedEdgesV1"
+    private static let pinnedDefaultsKey = "claudeCodePinnedIdsV1"
+    private static let archivedDefaultsKey = "claudeCodeArchivedIdsV1"
+    private static let unarchivedOverridesKey = "claudeCodeUnarchivedIdsV1"
+    private static let deletedDefaultsKey = "claudeCodeDeletedIdsV1"
 
-    /// Waiting sessions older than this are treated as abandoned and hidden.
     private static let waitingMaxAge: TimeInterval = 48 * 3600
-    /// Unseen finished sessions stay in the strip for at most this long.
     private static let completedMaxAge: TimeInterval = 24 * 3600
-    /// A `turnOpenAt` without any activity for this long is treated as a dead turn.
     private static let staleTurnAge: TimeInterval = 30 * 60
 
     private var pollTimer: Timer?
     private let ioQueue = DispatchQueue(label: "com.solotounicorn.AntigravityHUD.ClaudeCodeMonitor", qos: .utility)
     private var isScanning = false
-    /// sessionId -> lastTurnEdgeAt (ms) at the moment the user dismissed the card.
+    private var pendingImmediateRescan = false
+
     private var dismissedEdges: [String: Double] = [:]
-    /// sessionId -> time the user opened it from the HUD (hides "completed" until Claude records focus).
     private var locallySeenAt: [String: Date] = [:]
+    private(set) var pinnedIds: Set<String> = []
+    private var archivedIds: Set<String> = []
+    private var unarchivedOverrideIds: Set<String> = []
+    private var deletedIds: Set<String> = []
     private var lastStatusCycleIdByPhase: [String: String] = [:]
+
+    /// Latest merged catalog of all discovered Claude sessions (active + idle + archived), keyed by canonical `cc:<id>`.
+    private var indexedByChatId: [String: MergedClaudeRecord] = [:]
+    /// Maps `local_<uuid>` -> canonical `cc:<cliSessionId>` when linked.
+    private var desktopLocalToChatId: [String: String] = [:]
 
     private nonisolated let reader = ClaudeCodeSessionReader()
 
+    struct MergedClaudeRecord {
+        let chatId: String
+        let rawSessionId: String
+        var desktopLocalId: String?
+        var transcriptPath: String?
+        var title: String
+        var cwd: String
+        var isAutomation: Bool
+        var isDesktopArchived: Bool
+        var stepCount: Int
+        var startedAt: Date
+        var lastModifiedAt: Date
+        var lastFocusedAtMs: Double
+        var lastTurnEdgeAtMs: Double
+        var turnOpenAtMs: Double?
+        var interruptedAwaitingPerson: Bool
+        var summaryCategory: String?
+        var summaryText: String?
+        var actionNeededText: String?
+        var liveProcessStatus: String?
+    }
+
     private init() {
-        if let saved = UserDefaults.standard.dictionary(forKey: Self.dismissedDefaultsKey) as? [String: Double] {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.dictionary(forKey: Self.dismissedDefaultsKey) as? [String: Double] {
             dismissedEdges = saved
+        }
+        if let arr = defaults.stringArray(forKey: Self.pinnedDefaultsKey) {
+            pinnedIds = Set(arr)
+        }
+        if let arr = defaults.stringArray(forKey: Self.archivedDefaultsKey) {
+            archivedIds = Set(arr)
+        }
+        if let arr = defaults.stringArray(forKey: Self.unarchivedOverridesKey) {
+            unarchivedOverrideIds = Set(arr)
+        }
+        if let arr = defaults.stringArray(forKey: Self.deletedDefaultsKey) {
+            deletedIds = Set(arr)
         }
     }
 
@@ -57,6 +116,7 @@ final class ClaudeCodeMonitor: ObservableObject {
 
     func start() {
         guard pollTimer == nil else { return }
+        importLegacyPodArchivedSessionsOnce()
         scan()
         let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.scan() }
@@ -64,17 +124,61 @@ final class ClaudeCodeMonitor: ObservableObject {
         timer.tolerance = 0.4
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+
+        ClaudeAutomationScheduler.shared.start()
+
+        // Warm model & command catalog quietly in background
+        Task {
+            _ = await ClaudeCodeRuntime.shared.fetchCatalog(forceRefresh: false)
+        }
     }
 
     func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
+        ClaudeAutomationScheduler.shared.stop()
     }
 
-    // MARK: - Scanning
+    private func importLegacyPodArchivedSessionsOnce() {
+        let migratedKey = "claudeCodeMigratedPodArchiveV1"
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: migratedKey) else { return }
+        defaults.set(true, forKey: migratedKey)
+        let stateURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".agent-pod/state.json")
+        guard let data = try? Data(contentsOf: stateURL),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sessions = root["sessions"] as? [[String: Any]] else { return }
+        var changed = false
+        for s in sessions where (s["archived"] as? Bool) == true {
+            if let ccId = s["claudeSessionId"] as? String, !ccId.isEmpty {
+                let cid = Self.makeChatId(ccId)
+                if !archivedIds.contains(cid) {
+                    archivedIds.insert(cid)
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            defaults.set(Array(archivedIds), forKey: Self.archivedDefaultsKey)
+        }
+    }
+
+    func triggerImmediateRefresh() {
+        if isScanning {
+            pendingImmediateRescan = true
+            return
+        }
+        scan()
+    }
+
+    // MARK: - Scanning & Unified Indexing
 
     private func scan() {
-        guard !isScanning else { return }
+        guard !isScanning else {
+            pendingImmediateRescan = true
+            return
+        }
         isScanning = true
         let reader = self.reader
         ioQueue.async { [weak self] in
@@ -83,48 +187,210 @@ final class ClaudeCodeMonitor: ObservableObject {
                 guard let self else { return }
                 self.isScanning = false
                 self.apply(snapshot)
+                if self.pendingImmediateRescan {
+                    self.pendingImmediateRescan = false
+                    self.scan()
+                }
             }
         }
     }
 
+    private func isRecordArchived(_ rec: MergedClaudeRecord) -> Bool {
+        if archivedIds.contains(rec.chatId) { return true }
+        if rec.isDesktopArchived && !unarchivedOverrideIds.contains(rec.chatId) { return true }
+        return false
+    }
+
     private func apply(_ snapshot: ClaudeCodeSessionReader.Snapshot) {
-        isAvailable = snapshot.rootExists
+        let cliExists = ClaudeCodeRuntime.findClaudeExecutable() != nil
+        isAvailable = cliExists || snapshot.rootExists || snapshot.transcriptsRootExists
+
+        let liveRuntimeMap = ClaudeCodeRuntime.shared.liveSnapshots()
+        var mergedMap: [String: MergedClaudeRecord] = [:]
+        var localMap: [String: String] = [:]
+
+        // 1. Seed from `~/.claude/projects/<slug>/*.jsonl` transcripts
+        for tr in snapshot.transcripts {
+            let cid = Self.makeChatId(tr.sessionId)
+            mergedMap[cid] = MergedClaudeRecord(
+                chatId: cid,
+                rawSessionId: tr.sessionId,
+                desktopLocalId: nil,
+                transcriptPath: tr.path,
+                title: tr.title,
+                cwd: tr.cwd,
+                isAutomation: tr.isAutomation,
+                isDesktopArchived: false,
+                stepCount: tr.stepCount,
+                startedAt: tr.startedAt,
+                lastModifiedAt: tr.lastModifiedAt,
+                lastFocusedAtMs: 0,
+                lastTurnEdgeAtMs: tr.lastModifiedAt.timeIntervalSince1970 * 1000.0,
+                turnOpenAtMs: nil,
+                interruptedAwaitingPerson: false,
+                summaryCategory: nil,
+                summaryText: tr.summaryText,
+                actionNeededText: tr.actionNeededText,
+                liveProcessStatus: nil
+            )
+        }
+
+        // 2. Overlay Claude Desktop `local_*.json` metadata (linking via `cliSessionId` when available)
+        for rec in snapshot.records {
+            let rawTarget = (rec.cliSessionId?.isEmpty == false) ? rec.cliSessionId! : rec.sessionId
+            let cid = Self.makeChatId(rawTarget)
+            localMap[rec.sessionId] = cid
+            let liveProc = snapshot.liveByHostId[rec.sessionId]
+
+            let desktopDetail = (rec.summaryDetail ?? rec.wrapUpDescription ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let desktopAction = (rec.summaryNeedsAction ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let desktopModDate = Date(timeIntervalSince1970: max(rec.lastActivityAt, rec.lastTurnEdgeAt) / 1000.0)
+
+            if var existing = mergedMap[cid] {
+                existing.desktopLocalId = rec.sessionId
+                if !rec.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    existing.title = rec.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if existing.cwd.isEmpty && !rec.cwd.isEmpty {
+                    existing.cwd = rec.cwd
+                }
+                if rec.isScheduledAutomation {
+                    existing.isAutomation = true
+                }
+                existing.isDesktopArchived = rec.isArchived
+                existing.stepCount = max(existing.stepCount, rec.completedTurns)
+                if desktopModDate > existing.lastModifiedAt {
+                    existing.lastModifiedAt = desktopModDate
+                }
+                existing.lastFocusedAtMs = rec.lastFocusedAt
+                existing.lastTurnEdgeAtMs = max(existing.lastTurnEdgeAtMs, rec.lastTurnEdgeAt)
+                existing.turnOpenAtMs = rec.turnOpenAt
+                existing.interruptedAwaitingPerson = rec.interruptedAwaitingPerson
+                existing.summaryCategory = rec.summaryCategory
+                if !desktopDetail.isEmpty {
+                    existing.summaryText = desktopDetail
+                }
+                if !desktopAction.isEmpty {
+                    existing.actionNeededText = desktopAction
+                }
+                existing.liveProcessStatus = liveProc?.status
+                mergedMap[cid] = existing
+            } else {
+                // Skip empty unstarted scratch placeholders with 0 turns and no live process
+                if rec.cwd.contains("/Claude/scratch-workspaces/") && rec.completedTurns == 0 && rec.turnOpenAt == nil && liveProc == nil {
+                    continue
+                }
+                mergedMap[cid] = MergedClaudeRecord(
+                    chatId: cid,
+                    rawSessionId: rawTarget,
+                    desktopLocalId: rec.sessionId,
+                    transcriptPath: nil,
+                    title: rec.title.isEmpty ? (liveProc?.name.isEmpty == false ? liveProc!.name : "Claude Code session") : rec.title,
+                    cwd: rec.cwd,
+                    isAutomation: rec.isScheduledAutomation,
+                    isDesktopArchived: rec.isArchived,
+                    stepCount: rec.completedTurns,
+                    startedAt: desktopModDate,
+                    lastModifiedAt: desktopModDate,
+                    lastFocusedAtMs: rec.lastFocusedAt,
+                    lastTurnEdgeAtMs: rec.lastTurnEdgeAt,
+                    turnOpenAtMs: rec.turnOpenAt,
+                    interruptedAwaitingPerson: rec.interruptedAwaitingPerson,
+                    summaryCategory: rec.summaryCategory,
+                    summaryText: desktopDetail.isEmpty ? nil : desktopDetail,
+                    actionNeededText: desktopAction.isEmpty ? nil : desktopAction,
+                    liveProcessStatus: liveProc?.status
+                )
+            }
+        }
+
+        // 3. Overlay live `ClaudeCodeRuntime` warm sessions (e.g. brand-new sessions before first JSONL flush)
+        for (rawId, liveSnap) in liveRuntimeMap {
+            let cid = Self.makeChatId(rawId)
+            if var existing = mergedMap[cid] {
+                if liveSnap.lastActivityAt > existing.lastModifiedAt {
+                    existing.lastModifiedAt = liveSnap.lastActivityAt
+                }
+                if existing.cwd.isEmpty { existing.cwd = liveSnap.cwd }
+                if existing.title == "Claude Code session" && !liveSnap.titleHint.isEmpty {
+                    existing.title = liveSnap.titleHint
+                }
+                if let finished = liveSnap.finishedTurnAt {
+                    existing.lastTurnEdgeAtMs = max(existing.lastTurnEdgeAtMs, finished.timeIntervalSince1970 * 1000.0)
+                }
+                mergedMap[cid] = existing
+            } else {
+                mergedMap[cid] = MergedClaudeRecord(
+                    chatId: cid,
+                    rawSessionId: rawId,
+                    desktopLocalId: nil,
+                    transcriptPath: nil,
+                    title: liveSnap.titleHint,
+                    cwd: liveSnap.cwd,
+                    isAutomation: liveSnap.cwd.contains("claude-sidecars"),
+                    isDesktopArchived: false,
+                    stepCount: 1,
+                    startedAt: liveSnap.startedAt,
+                    lastModifiedAt: liveSnap.lastActivityAt,
+                    lastFocusedAtMs: 0,
+                    lastTurnEdgeAtMs: (liveSnap.finishedTurnAt ?? liveSnap.lastActivityAt).timeIntervalSince1970 * 1000.0,
+                    turnOpenAtMs: liveSnap.isRunningTurn ? liveSnap.startedAt.timeIntervalSince1970 * 1000.0 : nil,
+                    interruptedAwaitingPerson: liveSnap.isWaitingForUser,
+                    summaryCategory: nil,
+                    summaryText: nil,
+                    actionNeededText: liveSnap.pendingSummaryText,
+                    liveProcessStatus: liveSnap.isRunningTurn ? "busy" : "idle"
+                )
+            }
+        }
+
+        self.indexedByChatId = mergedMap
+        self.desktopLocalToChatId = localMap
+        self.cachedIdleChatsAll = nil
+
         let now = Date()
         let holdSeconds = HUDSettings.shared.completionHoldSeconds
-        var built: [ChatActivity] = []
+        var builtActive: [ChatActivity] = []
 
-        for rec in snapshot.records where !rec.isArchived {
-            let live = snapshot.liveByHostId[rec.sessionId]
-            guard let phase = resolvePhase(rec, live: live, now: now, holdSeconds: holdSeconds) else { continue }
-            if let dismissedEdge = dismissedEdges[rec.sessionId], dismissedEdge >= rec.lastTurnEdgeAt, !phase.isActiveRunning {
+        for rec in mergedMap.values {
+            if deletedIds.contains(rec.chatId) || isRecordArchived(rec) { continue }
+            let liveRuntime = liveRuntimeMap[rec.rawSessionId]
+            guard let phase = resolvePhase(rec, liveRuntime: liveRuntime, now: now, holdSeconds: holdSeconds) else {
                 continue
             }
-            built.append(makeActivity(rec, live: live, phase: phase))
+            let dismissedKey = rec.desktopLocalId ?? rec.chatId
+            if let dismissedEdge = dismissedEdges[rec.chatId] ?? dismissedEdges[dismissedKey],
+               dismissedEdge >= rec.lastTurnEdgeAtMs,
+               !phase.isActiveRunning {
+                continue
+            }
+            builtActive.append(makeActivity(rec, liveRuntime: liveRuntime, phase: phase, isIdle: false))
         }
 
-        // Forget dismissals that no longer match any session state
-        let knownIds = Set(snapshot.records.map(\.sessionId))
-        let prunedDismissed = dismissedEdges.filter { knownIds.contains($0.key) }
-        if prunedDismissed.count != dismissedEdges.count {
-            dismissedEdges = prunedDismissed
-            persistDismissed()
-        }
         locallySeenAt = locallySeenAt.filter { now.timeIntervalSince($0.value) < Self.completedMaxAge }
 
-        built.sort { lhs, rhs in
+        builtActive.sort { lhs, rhs in
             let l = Self.rank(lhs.phase), r = Self.rank(rhs.phase)
             if l != r { return l < r }
             if lhs.lastModifiedAt != rhs.lastModifiedAt { return lhs.lastModifiedAt > rhs.lastModifiedAt }
             return lhs.id < rhs.id
         }
 
-        if built != items { items = built }
-        let running = built.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
-        let waiting = built.filter { $0.phase == .waitingForUser }.count
-        let completed = built.filter { $0.phase.isCompleted }.count
+        let didChangeItems = (builtActive != items)
+        if didChangeItems { items = builtActive }
+
+        let running = builtActive.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
+        let waiting = builtActive.filter { $0.phase == .waitingForUser }.count
+        let completed = builtActive.filter { $0.phase.isCompleted }.count
         if running != runningCount { runningCount = running }
         if waiting != waitingCount { waitingCount = waiting }
         if completed != completedCount { completedCount = completed }
+
+        if didChangeItems {
+            WatchBridgeServer.shared.broadcastStatusUpdate()
+        }
     }
 
     private static func rank(_ phase: ChatPhase) -> Int {
@@ -137,42 +403,72 @@ final class ClaudeCodeMonitor: ObservableObject {
     }
 
     private func resolvePhase(
-        _ rec: ClaudeCodeSessionReader.Record,
-        live: ClaudeCodeSessionReader.LiveProcess?,
+        _ rec: MergedClaudeRecord,
+        liveRuntime: ClaudeCodeRuntime.LiveSessionSnapshot?,
         now: Date,
         holdSeconds: Int
     ) -> ChatPhase? {
-        let liveStatus = live?.status.lowercased() ?? ""
-        let lastActivity = Date(timeIntervalSince1970: rec.lastActivityAt / 1000)
-        let edge = Date(timeIntervalSince1970: rec.lastTurnEdgeAt / 1000)
+        if let liveRuntime {
+            if liveRuntime.isWaitingForUser {
+                return .waitingForUser
+            }
+            if liveRuntime.isRunningTurn {
+                return .running
+            }
+            if let err = liveRuntime.errorText, !err.isEmpty {
+                let edge = liveRuntime.finishedTurnAt ?? liveRuntime.lastActivityAt
+                let seenLocally = (locallySeenAt[rec.chatId].map { $0 >= edge }) ?? false
+                if !seenLocally && now.timeIntervalSince(edge) < Self.completedMaxAge {
+                    return .completed(finishedAt: edge)
+                }
+            }
+            if let finished = liveRuntime.finishedTurnAt {
+                let seenLocally = (locallySeenAt[rec.chatId].map { $0 >= finished }) ?? false
+                let age = now.timeIntervalSince(finished)
+                if !seenLocally && age <= Self.completedMaxAge && (holdSeconds <= 0 || age <= Double(holdSeconds)) {
+                    return .completed(finishedAt: finished)
+                }
+            }
+        }
 
-        if Self.isWaitingStatus(liveStatus) || rec.interruptedAwaitingPerson {
+        let liveStatus = (rec.liveProcessStatus ?? "").lowercased()
+        let lastActivity = rec.lastModifiedAt
+        let edge = Date(timeIntervalSince1970: rec.lastTurnEdgeAtMs / 1000.0)
+        let focusedAfterEdge = rec.lastTurnEdgeAtMs > 0 && rec.lastFocusedAtMs >= rec.lastTurnEdgeAtMs
+        let seenLocally = (locallySeenAt[rec.chatId].map { $0 >= edge }) ?? false
+        let supersededByNewerTurn = rec.lastTurnEdgeAtMs > 0 && lastActivity > edge.addingTimeInterval(5.0)
+
+        if Self.isWaitingStatus(liveStatus) {
             return .waitingForUser
+        }
+        if rec.interruptedAwaitingPerson && !focusedAfterEdge && !seenLocally && !supersededByNewerTurn {
+            if now.timeIntervalSince(lastActivity) < Self.waitingMaxAge {
+                return .waitingForUser
+            }
         }
         if liveStatus == "busy" || liveStatus.contains("run") || liveStatus.contains("work") {
             return .running
         }
-        if live == nil || liveStatus.isEmpty {
-            // No live process file: fall back to the desktop record's open-turn marker
-            if rec.turnOpenAt != nil && now.timeIntervalSince(lastActivity) < Self.staleTurnAge {
+        if liveStatus.isEmpty {
+            if rec.turnOpenAtMs != nil && now.timeIntervalSince(lastActivity) < Self.staleTurnAge {
                 return .running
             }
-        } else if rec.turnOpenAt != nil && liveStatus != "idle" {
+        } else if rec.turnOpenAtMs != nil && liveStatus != "idle" {
             return .running
         }
 
-        let category = rec.summaryCategory?.lowercased() ?? ""
+        let category = (rec.summaryCategory ?? "").lowercased()
         if category == "blocked" || category.contains("need") || category.contains("wait") {
-            if now.timeIntervalSince(lastActivity) < Self.waitingMaxAge {
+            if !focusedAfterEdge && !seenLocally && !supersededByNewerTurn
+                && rec.lastTurnEdgeAtMs > 0 && now.timeIntervalSince(edge) < 12 * 3600 {
                 return .waitingForUser
             }
             return nil
         }
 
-        // Finished turn the user has not looked at yet
-        guard rec.lastTurnEdgeAt > 0, rec.completedTurns > 0 || rec.summaryCategory != nil else { return nil }
-        let focusedAfterEdge = rec.lastFocusedAt >= rec.lastTurnEdgeAt
-        let seenLocally = (locallySeenAt[rec.sessionId].map { $0 >= edge }) ?? false
+        // Only surface Desktop/Runtime unread completions (historical terminal JSONLs without focus tracking stay in Recent)
+        guard rec.desktopLocalId != nil || liveRuntime?.finishedTurnAt != nil else { return nil }
+        guard rec.lastTurnEdgeAtMs > 0, rec.stepCount > 0 || rec.summaryCategory != nil else { return nil }
         if focusedAfterEdge || seenLocally { return nil }
         let age = now.timeIntervalSince(edge)
         if age > Self.completedMaxAge { return nil }
@@ -186,74 +482,664 @@ final class ClaudeCodeMonitor: ObservableObject {
             || s.contains("approval") || s.contains("blocked") || s.contains("ask")
     }
 
+    private var cachedProjectMetaByCwd: [String: (at: Date, projectId: String, projectName: String, isAutomation: Bool)] = [:]
+    private var cachedIdleChatsAll: (at: Date, activeIds: Set<String>, countKey: Int, items: [(chat: ChatActivity, isAutomation: Bool)])?
+
+    private func resolveProjectMeta(for rec: MergedClaudeRecord) -> (projectId: String, projectName: String, isAutomation: Bool) {
+        let now = Date()
+        if let hit = cachedProjectMetaByCwd[rec.cwd], now.timeIntervalSince(hit.at) < 20.0 {
+            return (
+                projectId: hit.projectId,
+                projectName: hit.projectName,
+                isAutomation: rec.isAutomation || hit.isAutomation
+            )
+        }
+        let matched = AntigravityMonitor.shared.matchProjectForWorkspacePath(rec.cwd)
+        cachedProjectMetaByCwd[rec.cwd] = (
+            at: now,
+            projectId: matched.projectId,
+            projectName: matched.projectName,
+            isAutomation: matched.isAutomation
+        )
+        return (
+            projectId: matched.projectId,
+            projectName: matched.projectName,
+            isAutomation: rec.isAutomation || matched.isAutomation
+        )
+    }
+
     private func makeActivity(
-        _ rec: ClaudeCodeSessionReader.Record,
-        live: ClaudeCodeSessionReader.LiveProcess?,
-        phase: ChatPhase
+        _ rec: MergedClaudeRecord,
+        liveRuntime: ClaudeCodeRuntime.LiveSessionSnapshot?,
+        phase: ChatPhase,
+        isIdle: Bool,
+        precomputedProj: (projectId: String, projectName: String, isAutomation: Bool)? = nil
     ) -> ChatActivity {
-        let title: String = {
-            let t = rec.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty { return t }
-            if let n = live?.name, !n.isEmpty { return n }
-            return "Claude Code session"
-        }()
-        let projectName = Self.projectName(for: rec.cwd)
-        let needsAction = rec.summaryNeedsAction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let detail = (rec.summaryDetail ?? rec.wrapUpDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let proj = precomputedProj ?? resolveProjectMeta(for: rec)
+        let title = rec.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Claude Code session"
+            : rec.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let needsAction = (liveRuntime?.pendingSummaryText ?? rec.actionNeededText ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = (rec.summaryText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let runtimeErr = liveRuntime?.errorText
 
         let action: String
         let icon: String
-        switch phase {
-        case .running, .backgroundTask:
-            action = "Working..."
-            icon = "sparkles"
-        case .waitingForUser:
-            action = needsAction.isEmpty ? "Needs your input" : needsAction
-            icon = "exclamationmark.bubble.fill"
-        case .completed:
-            action = detail.isEmpty ? "Turn finished" : detail
-            icon = "checkmark.circle.fill"
+        if isIdle {
+            action = detail.isEmpty ? "Idle" : detail
+            icon = "chevron.left.forwardslash.chevron.right"
+        } else {
+            switch phase {
+            case .running, .backgroundTask:
+                action = liveRuntime?.currentAction ?? "Working..."
+                icon = "sparkles"
+            case .waitingForUser:
+                action = needsAction.isEmpty ? "Needs your input" : needsAction
+                icon = "exclamationmark.bubble.fill"
+            case .completed:
+                if let runtimeErr, !runtimeErr.isEmpty {
+                    action = runtimeErr
+                    icon = "exclamationmark.triangle.fill"
+                } else {
+                    action = detail.isEmpty ? "Turn finished" : detail
+                    icon = "checkmark.circle.fill"
+                }
+            }
         }
 
         var chat = ChatActivity(
-            id: rec.sessionId,
+            id: rec.chatId,
             title: title,
-            projectName: projectName,
-            projectId: rec.cwd,
-            workspacePath: rec.cwd,
-            stepCount: rec.completedTurns,
-            activeSubagents: 0,
+            projectName: proj.projectName,
+            projectId: proj.projectId,
+            workspacePath: rec.cwd.isEmpty ? nil : rec.cwd,
+            stepCount: max(rec.stepCount, 1),
+            activeSubagents: liveRuntime?.activeSubagents ?? 0,
             currentAction: action,
             actionIcon: icon,
             phase: phase,
-            startedAt: rec.turnOpenAt.map { Date(timeIntervalSince1970: $0 / 1000) },
-            lastModifiedAt: Date(timeIntervalSince1970: rec.lastActivityAt / 1000),
-            appDataDir: ""
+            startedAt: rec.startedAt,
+            lastModifiedAt: rec.lastModifiedAt,
+            appDataDir: rec.transcriptPath ?? ""
         )
         chat.runtimeSource = .claudeCode
-        if phase == .waitingForUser, !needsAction.isEmpty {
-            chat.pendingQuestionText = needsAction
+        chat.isPinned = pinnedIds.contains(rec.chatId)
+        chat.colorTag = AntigravityMonitor.shared.colorTag(for: rec.chatId)
+        chat.isDone = AntigravityMonitor.shared.isChatDone(for: rec.chatId)
+        chat.errorText = runtimeErr
+        if phase == .waitingForUser {
+            if !needsAction.isEmpty {
+                chat.pendingQuestionText = needsAction
+            }
+            if let firstQ = liveRuntime?.pendingQuestions.first,
+               let opts = firstQ["options"] as? [String],
+               !opts.isEmpty {
+                chat.pendingQuestionOptions = opts
+                if let qText = firstQ["question"] as? String, !qText.isEmpty {
+                    chat.pendingQuestionText = qText
+                }
+            }
         }
-        if phase.isCompleted {
-            chat.summaryText = detail.isEmpty ? nil : detail
-            chat.actionNeededText = needsAction.isEmpty ? nil : needsAction
+        if !detail.isEmpty {
+            chat.summaryText = detail
+        }
+        if !needsAction.isEmpty {
+            chat.actionNeededText = needsAction
         }
         return chat
     }
 
-    private static func projectName(for cwd: String) -> String {
-        if cwd.contains("/Claude/scratch-workspaces/") { return "Scratch" }
-        let name = (cwd as NSString).lastPathComponent
-        return name.isEmpty ? "Claude Code" : name
+    // MARK: - Unified Feed Queries (Used by AntigravityMonitor & WatchBridgeServer)
+
+    func fetchIdleChats(includeAutomations: Bool = true) -> [(chat: ChatActivity, isAutomation: Bool)] {
+        let activeIds = Set(items.map(\.id))
+        let now = Date()
+        let countKey = indexedByChatId.count ^ (archivedIds.count << 8) ^ (deletedIds.count << 16) ^ (pinnedIds.count << 20)
+
+        let allItems: [(chat: ChatActivity, isAutomation: Bool)]
+        if let cached = cachedIdleChatsAll,
+           now.timeIntervalSince(cached.at) < 1.5,
+           cached.activeIds == activeIds,
+           cached.countKey == countKey {
+            allItems = cached.items.map { entry in
+                var updated = entry.chat
+                updated.isPinned = pinnedIds.contains(updated.id)
+                updated.colorTag = AntigravityMonitor.shared.colorTag(for: updated.id)
+                updated.isDone = AntigravityMonitor.shared.isChatDone(for: updated.id)
+                return (updated, entry.isAutomation)
+            }
+        } else {
+            let liveMap = ClaudeCodeRuntime.shared.liveSnapshots()
+            var out: [(chat: ChatActivity, isAutomation: Bool)] = []
+            out.reserveCapacity(indexedByChatId.count)
+
+            for rec in indexedByChatId.values {
+                if activeIds.contains(rec.chatId) || deletedIds.contains(rec.chatId) || isRecordArchived(rec) {
+                    continue
+                }
+                // Hide empty 0-step scratch sessions from Recent feed
+                if rec.cwd.contains("/Claude/scratch-workspaces/") && rec.stepCount == 0 {
+                    continue
+                }
+                let proj = resolveProjectMeta(for: rec)
+                let chat = makeActivity(
+                    rec,
+                    liveRuntime: liveMap[rec.rawSessionId],
+                    phase: .completed(finishedAt: rec.lastModifiedAt),
+                    isIdle: true,
+                    precomputedProj: proj
+                )
+                out.append((chat, proj.isAutomation))
+            }
+            out.sort { $0.chat.lastModifiedAt > $1.chat.lastModifiedAt }
+            cachedIdleChatsAll = (at: now, activeIds: activeIds, countKey: countKey, items: out)
+            allItems = out
+        }
+
+        if includeAutomations {
+            return allItems
+        }
+        return allItems.filter { !$0.isAutomation }
     }
 
-    // MARK: - Actions
+    func fetchArchivedChats() -> [ChatActivity] {
+        let liveMap = ClaudeCodeRuntime.shared.liveSnapshots()
+        var out: [ChatActivity] = []
+        for rec in indexedByChatId.values where !deletedIds.contains(rec.chatId) && isRecordArchived(rec) {
+            var chat = makeActivity(
+                rec,
+                liveRuntime: liveMap[rec.rawSessionId],
+                phase: .completed(finishedAt: rec.lastModifiedAt),
+                isIdle: true
+            )
+            chat.currentAction = "Archived"
+            chat.actionIcon = "archivebox"
+            out.append(chat)
+        }
+        out.sort { $0.lastModifiedAt > $1.lastModifiedAt }
+        return out
+    }
 
-    /// Opens the session in the Claude desktop app.
+    func fetchChatById(_ chatId: String) -> (chat: ChatActivity, isIdle: Bool)? {
+        let canonicalId: String
+        let raw = Self.rawSessionId(chatId)
+        if raw.hasPrefix("local_"), let mapped = desktopLocalToChatId[raw] {
+            canonicalId = mapped
+        } else {
+            canonicalId = Self.makeChatId(raw)
+        }
+        guard !deletedIds.contains(canonicalId) else { return nil }
+        if let active = items.first(where: { $0.id == canonicalId }) {
+            return (active, false)
+        }
+        guard let rec = indexedByChatId[canonicalId] else { return nil }
+        let liveSnap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: rec.rawSessionId)
+        let chat = makeActivity(
+            rec,
+            liveRuntime: liveSnap,
+            phase: .completed(finishedAt: rec.lastModifiedAt),
+            isIdle: true
+        )
+        return (chat, true)
+    }
+
+    func isAutomationChat(_ chatId: String) -> Bool {
+        guard let rec = indexedByChatId[Self.makeChatId(Self.rawSessionId(chatId))] else { return false }
+        return resolveProjectMeta(for: rec).isAutomation
+    }
+
+    func workspacePath(for chatId: String) -> String? {
+        let cid = Self.makeChatId(Self.rawSessionId(chatId))
+        if let rec = indexedByChatId[cid], !rec.cwd.isEmpty {
+            return rec.cwd
+        }
+        let raw = Self.rawSessionId(chatId)
+        if let snap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: raw), !snap.cwd.isEmpty {
+            return snap.cwd
+        }
+        return nil
+    }
+
+    func analyticsSourceRows() -> [(id: String, title: String, projectName: String, projectId: String, stepCount: Int, lastModified: Date, transcriptPath: String)] {
+        var rows: [(String, String, String, String, Int, Date, String)] = []
+        for rec in indexedByChatId.values where !deletedIds.contains(rec.chatId) {
+            guard let path = rec.transcriptPath, !path.isEmpty else { continue }
+            let proj = resolveProjectMeta(for: rec)
+            rows.append((
+                rec.chatId,
+                rec.title,
+                proj.projectName,
+                proj.projectId,
+                rec.stepCount,
+                rec.lastModifiedAt,
+                path
+            ))
+        }
+        return rows
+    }
+
+    // MARK: - Full Transcript Stream Reader (`GET /api/chat/cc:<id>/messages`)
+
+    func readChatStreamState(chatId: String, limit: Int = 14) -> (
+        messages: [[String: Any]],
+        liveThinking: String,
+        liveTools: [String],
+        queuedMessages: [[String: Any]],
+        pendingQuestions: [[String: Any]],
+        agentError: [String: Any]?
+    ) {
+        let raw = Self.rawSessionId(chatId)
+        let canonicalId = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
+        let rec = indexedByChatId[canonicalId]
+        let resolvedRaw = rec?.rawSessionId ?? raw
+        let liveSnap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: resolvedRaw)
+
+        var parsedMessages: [[String: Any]] = []
+        if let path = rec?.transcriptPath ?? reader.locateTranscriptPath(sessionId: resolvedRaw) {
+            parsedMessages = ClaudeCodeSessionReader.readMessagesFromTranscript(
+                path: path,
+                chatId: canonicalId,
+                cwd: rec?.cwd ?? liveSnap?.cwd ?? "",
+                limit: max(1, min(limit, 40))
+            )
+        }
+
+        if let liveSnap {
+            for opt in liveSnap.optimisticMessages {
+                let optText = (opt["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let alreadyInTail = parsedMessages.suffix(3).contains { m in
+                    (m["role"] as? String) == "user"
+                        && ((m["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == optText)
+                }
+                if !alreadyInTail {
+                    parsedMessages.append(opt)
+                }
+            }
+            if !liveSnap.streamingAssistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                parsedMessages.append([
+                    "role": "assistant",
+                    "text": liveSnap.streamingAssistantText,
+                    "timestamp": iso.string(from: liveSnap.lastActivityAt)
+                ])
+            }
+        }
+
+        if parsedMessages.count > limit {
+            parsedMessages = Array(parsedMessages.suffix(limit))
+        }
+
+        let queued: [[String: Any]] = (liveSnap?.queuedMessages ?? []).map {
+            ["text": $0.text, "timestamp": $0.timestamp]
+        }
+        var errDict: [String: Any]? = nil
+        if let err = liveSnap?.errorText, !err.isEmpty {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            errDict = [
+                "title": "Claude Code error",
+                "message": err,
+                "timestamp": iso.string(from: liveSnap?.lastActivityAt ?? Date())
+            ]
+        }
+
+        return (
+            messages: parsedMessages,
+            liveThinking: liveSnap?.liveThinking ?? "",
+            liveTools: liveSnap?.liveTools ?? [],
+            queuedMessages: queued,
+            pendingQuestions: liveSnap?.pendingQuestions ?? [],
+            agentError: errDict
+        )
+    }
+
+    // MARK: - Live Runtime Actions (Models, Commands, Create, Send, Answer, Stop, Handoff)
+
+    func fetchAvailableModels(forceRefresh: Bool = false) async -> (
+        ok: Bool,
+        currentModel: String,
+        models: [[String: Any]],
+        permissionMode: String,
+        error: String?
+    ) {
+        let snap = await ClaudeCodeRuntime.shared.fetchCatalog(forceRefresh: forceRefresh)
+        let settings = HUDSettings.shared
+        let currentLabel = ClaudeCodeRuntime.formatCurrentModelLabel(
+            modelSlug: settings.claudeSelectedModel,
+            effort: settings.claudeSelectedEffort,
+            catalog: snap.models
+        )
+
+        var options: [[String: Any]] = []
+        for m in snap.models {
+            if m.supportsEffort && !m.supportedEffortLevels.isEmpty {
+                for eff in m.supportedEffortLevels {
+                    let dispEff = ClaudeCodeRuntime.displayEffort(eff)
+                    options.append([
+                        "id": "\(m.value) (\(dispEff))",
+                        "name": m.displayName,
+                        "effort": dispEff,
+                        "badge": "Claude"
+                    ])
+                }
+            } else {
+                options.append([
+                    "id": m.value,
+                    "name": m.displayName,
+                    "badge": "Claude"
+                ])
+            }
+        }
+        return (true, currentLabel, options, settings.claudePermissionMode, nil)
+    }
+
+    func selectModel(_ spec: String, permissionMode: String? = nil) async -> (ok: Bool, currentModel: String?, error: String?) {
+        let snap = ClaudeCodeRuntime.shared.cachedCatalogSnapshot()
+        let parsed = ClaudeCodeRuntime.parseModelSelection(spec, catalog: snap.models)
+        let settings = HUDSettings.shared
+        settings.claudeSelectedModel = parsed.modelSlug
+        if let eff = parsed.effort {
+            settings.claudeSelectedEffort = eff
+        }
+        if let mode = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines), !mode.isEmpty {
+            settings.claudePermissionMode = ClaudeCodeRuntime.canonicalPermissionMode(mode)
+        }
+        ClaudeCodeRuntime.shared.applyLiveModelPreferences(
+            modelSlug: settings.claudeSelectedModel,
+            effort: settings.claudeSelectedEffort,
+            permissionMode: permissionMode.map { ClaudeCodeRuntime.canonicalPermissionMode($0) }
+        )
+        let label = ClaudeCodeRuntime.formatCurrentModelLabel(
+            modelSlug: settings.claudeSelectedModel,
+            effort: settings.claudeSelectedEffort,
+            catalog: snap.models
+        )
+        return (true, label, nil)
+    }
+
+    func fetchSlashCommands(projectId: String? = nil) -> [[String: Any]] {
+        let snap = ClaudeCodeRuntime.shared.cachedCatalogSnapshot()
+        var out: [[String: Any]] = []
+        var seen = Set<String>()
+        for cmd in snap.commands where !seen.contains(cmd.name) {
+            seen.insert(cmd.name)
+            out.append([
+                "id": "cc_cmd:\(cmd.name)",
+                "name": cmd.name,
+                "description": cmd.description,
+                "category": cmd.category,
+                "source": cmd.source,
+                "icon": cmd.icon
+            ])
+        }
+
+        // Also scan `<workspace>/.claude/commands/*.md` if a project is selected
+        if let projectId, !projectId.isEmpty {
+            let cwd = AntigravityMonitor.shared.resolveWorkspaceDirectory(forProjectId: projectId)
+            let cmdDir = "\(cwd)/.claude/commands"
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: cmdDir) {
+                for file in files.sorted() where file.hasSuffix(".md") {
+                    let name = (file as NSString).deletingPathExtension
+                    guard !name.isEmpty, !seen.contains(name) else { continue }
+                    seen.insert(name)
+                    out.append([
+                        "id": "cc_cmd:\(name)",
+                        "name": name,
+                        "description": "Project Claude command (\(name))",
+                        "category": "command",
+                        "source": "project",
+                        "icon": "terminal"
+                    ])
+                }
+            }
+        }
+        return out
+    }
+
+    func createChatInProject(
+        projectId: String,
+        text: String,
+        model: String? = nil,
+        permissionMode: String? = nil,
+        attachmentPaths: [String] = []
+    ) async -> (ok: Bool, chatId: String?, error: String?) {
+        let cwd = AntigravityMonitor.shared.resolveWorkspaceDirectory(forProjectId: projectId)
+        let settings = HUDSettings.shared
+        let catalog = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().models
+
+        var modelSlug = settings.claudeSelectedModel
+        var effort = settings.claudeSelectedEffort
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = ClaudeCodeRuntime.parseModelSelection(model, catalog: catalog)
+            modelSlug = parsed.modelSlug
+            if let parsedEff = parsed.effort { effort = parsedEff }
+        }
+        let mode = (permissionMode?.isEmpty == false) ? permissionMode! : settings.claudePermissionMode
+
+        let res = await ClaudeCodeRuntime.shared.createAndSend(
+            cwd: cwd,
+            text: text,
+            modelSlug: modelSlug,
+            effort: effort,
+            permissionMode: mode,
+            attachmentPaths: attachmentPaths
+        )
+        guard res.ok, let rawId = res.rawSessionId else {
+            return (false, nil, res.error ?? "Failed to create Claude Code session")
+        }
+        let cid = Self.makeChatId(rawId)
+        triggerImmediateRefresh()
+        return (true, cid, nil)
+    }
+
+    func sendMessageToConversation(
+        chatId: String,
+        projectId: String,
+        text: String,
+        model: String? = nil,
+        forceSend: Bool? = nil,
+        attachmentPaths: [String] = []
+    ) async -> (ok: Bool, error: String?) {
+        let rawInput = Self.rawSessionId(chatId)
+        let canonicalId = (rawInput.hasPrefix("local_") ? desktopLocalToChatId[rawInput] : nil) ?? Self.makeChatId(rawInput)
+        let rec = indexedByChatId[canonicalId]
+        let resolvedRaw = rec?.rawSessionId ?? rawInput
+
+        // Cannot `--resume` a `local_...` session that has no CLI UUID yet; start fresh in its cwd
+        if resolvedRaw.hasPrefix("local_") {
+            let cwd = rec?.cwd.isEmpty == false
+                ? rec!.cwd
+                : AntigravityMonitor.shared.resolveWorkspaceDirectory(forProjectId: projectId)
+            let created = await ClaudeCodeRuntime.shared.createAndSend(
+                cwd: cwd,
+                text: text,
+                modelSlug: HUDSettings.shared.claudeSelectedModel,
+                effort: HUDSettings.shared.claudeSelectedEffort,
+                permissionMode: HUDSettings.shared.claudePermissionMode,
+                attachmentPaths: attachmentPaths
+            )
+            triggerImmediateRefresh()
+            return (created.ok, created.error)
+        }
+
+        let cwd = (rec?.cwd.isEmpty == false)
+            ? rec!.cwd
+            : AntigravityMonitor.shared.resolveWorkspaceDirectory(forProjectId: projectId)
+        let settings = HUDSettings.shared
+        let catalog = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().models
+        var modelSlug = settings.claudeSelectedModel
+        var effort = settings.claudeSelectedEffort
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = ClaudeCodeRuntime.parseModelSelection(model, catalog: catalog)
+            modelSlug = parsed.modelSlug
+            if let parsedEff = parsed.effort { effort = parsedEff }
+        }
+
+        if AntigravityMonitor.shared.isChatDone(for: canonicalId) {
+            _ = AntigravityMonitor.shared.setChatDone(conversationId: canonicalId, done: false)
+        }
+
+        let res = await ClaudeCodeRuntime.shared.sendToSession(
+            rawSessionId: resolvedRaw,
+            cwd: cwd,
+            text: text,
+            modelSlug: modelSlug,
+            effort: effort,
+            permissionMode: settings.claudePermissionMode,
+            forceSend: forceSend == true,
+            attachmentPaths: attachmentPaths
+        )
+        triggerImmediateRefresh()
+        return res
+    }
+
+    func answerPendingQuestion(
+        chatId: String,
+        answers: [AntigravityMonitor.QuestionAnswerItem],
+        action: String
+    ) -> (ok: Bool, error: String?) {
+        let raw = Self.rawSessionId(chatId)
+        let canonical = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
+        let resolvedRaw = indexedByChatId[canonical]?.rawSessionId ?? raw
+        return ClaudeCodeRuntime.shared.answerPending(rawSessionId: resolvedRaw, answers: answers, action: action)
+    }
+
+    func stopConversation(chatId: String) -> (ok: Bool, error: String?) {
+        let raw = Self.rawSessionId(chatId)
+        let canonical = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
+        let resolvedRaw = indexedByChatId[canonical]?.rawSessionId ?? raw
+        return ClaudeCodeRuntime.shared.stopSession(rawSessionId: resolvedRaw)
+    }
+
+    func cancelQueuedMessage(chatId: String, text: String) -> (ok: Bool, error: String?) {
+        let raw = Self.rawSessionId(chatId)
+        return ClaudeCodeRuntime.shared.cancelQueued(rawSessionId: raw, text: text)
+    }
+
+    func sendQueuedMessageNow(chatId: String, text: String) -> (ok: Bool, error: String?) {
+        let raw = Self.rawSessionId(chatId)
+        return ClaudeCodeRuntime.shared.sendQueuedNow(rawSessionId: raw, text: text)
+    }
+
+    // MARK: - Pin, Archive, Delete, Seen & Mac Desktop Actions
+
+    func setChatPinned(chatId: String, pinned: Bool?) -> Bool {
+        let cid = Self.makeChatId(Self.rawSessionId(chatId))
+        let next = pinned ?? !pinnedIds.contains(cid)
+        if next {
+            pinnedIds.insert(cid)
+        } else {
+            pinnedIds.remove(cid)
+        }
+        UserDefaults.standard.set(Array(pinnedIds), forKey: Self.pinnedDefaultsKey)
+        if let idx = items.firstIndex(where: { $0.id == cid }) {
+            items[idx].isPinned = next
+        }
+        WatchBridgeServer.shared.broadcastStatusUpdate()
+        return next
+    }
+
+    func performChatAction(chatId: String, action: String) -> (ok: Bool, error: String?) {
+        let cid = Self.makeChatId(Self.rawSessionId(chatId))
+        switch action.lowercased() {
+        case "archive":
+            archivedIds.insert(cid)
+            unarchivedOverrideIds.remove(cid)
+            UserDefaults.standard.set(Array(archivedIds), forKey: Self.archivedDefaultsKey)
+            UserDefaults.standard.set(Array(unarchivedOverrideIds), forKey: Self.unarchivedOverridesKey)
+            items.removeAll { $0.id == cid }
+            recount()
+            WatchBridgeServer.shared.broadcastStatusUpdate()
+            return (true, nil)
+        case "unarchive":
+            archivedIds.remove(cid)
+            unarchivedOverrideIds.insert(cid)
+            UserDefaults.standard.set(Array(archivedIds), forKey: Self.archivedDefaultsKey)
+            UserDefaults.standard.set(Array(unarchivedOverrideIds), forKey: Self.unarchivedOverridesKey)
+            triggerImmediateRefresh()
+            WatchBridgeServer.shared.broadcastStatusUpdate()
+            return (true, nil)
+        case "delete":
+            deletedIds.insert(cid)
+            pinnedIds.remove(cid)
+            UserDefaults.standard.set(Array(deletedIds), forKey: Self.deletedDefaultsKey)
+            UserDefaults.standard.set(Array(pinnedIds), forKey: Self.pinnedDefaultsKey)
+            ClaudeCodeRuntime.shared.closeAndRemove(rawSessionId: Self.rawSessionId(cid))
+            items.removeAll { $0.id == cid }
+            recount()
+            WatchBridgeServer.shared.broadcastStatusUpdate()
+            return (true, nil)
+        default:
+            return (false, "Unsupported action: \(action)")
+        }
+    }
+
+    func applyExternalColorOrDoneChange(chatId: String) {
+        let cid = Self.makeChatId(Self.rawSessionId(chatId))
+        let nextColor = AntigravityMonitor.shared.colorTag(for: cid)
+        let nextDone = AntigravityMonitor.shared.isChatDone(for: cid)
+        if let idx = items.firstIndex(where: { $0.id == cid }) {
+            items[idx].colorTag = nextColor
+            items[idx].isDone = nextDone
+        }
+        cachedIdleChatsAll = nil
+    }
+
+    @discardableResult
+    func markCompletedAsSeen(_ chatId: String) -> Bool {
+        let cid = Self.makeChatId(Self.rawSessionId(chatId))
+        locallySeenAt[cid] = Date()
+        if let idx = items.firstIndex(where: { $0.id == cid }) {
+            let liveWaiting = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: Self.rawSessionId(cid))?.isWaitingForUser == true
+            if items[idx].phase.isCompleted || (items[idx].phase == .waitingForUser && !liveWaiting) {
+                items.remove(at: idx)
+                cachedIdleChatsAll = nil
+                recount()
+                WatchBridgeServer.shared.broadcastStatusUpdate()
+                return true
+            }
+        }
+        return false
+    }
+
     func activateConversation(_ chat: ChatActivity) {
-        locallySeenAt[chat.id] = Date()
-        openSession(id: chat.id)
+        let cid = Self.makeChatId(Self.rawSessionId(chat.id))
+        locallySeenAt[cid] = Date()
+        if let rec = indexedByChatId[cid], let localId = rec.desktopLocalId {
+            openSession(id: localId)
+        } else if chat.id.hasPrefix("local_") {
+            openSession(id: chat.id)
+        } else {
+            // Open session in Terminal via `claude --resume <id>` or bring Claude Desktop forward
+            openInTerminalOrClaudeDesktop(rawSessionId: Self.rawSessionId(cid), cwd: chat.workspacePath)
+        }
         scheduleRescan()
+    }
+
+    private func openInTerminalOrClaudeDesktop(rawSessionId: String, cwd: String?) {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.claudeBundleId).first {
+            app.activate()
+            return
+        }
+        guard let bin = ClaudeCodeRuntime.findClaudeExecutable() else { return }
+        let dir = (cwd?.isEmpty == false) ? cwd! : FileManager.default.homeDirectoryForCurrentUser.path
+        let escapedDir = dir.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedBin = bin.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedId = rawSessionId.replacingOccurrences(of: "'", with: "")
+        let cmd = "cd '\(escapedDir)' && '\(escapedBin)' --resume '\(escapedId)'"
+        let appleScript = """
+        tell application "Terminal"
+            activate
+            do script "\(cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))"
+        end tell
+        """
+        if let script = NSAppleScript(source: appleScript) {
+            var err: NSDictionary?
+            script.executeAndReturnError(&err)
+        }
     }
 
     func openSession(id: String) {
@@ -266,51 +1152,58 @@ final class ClaudeCodeMonitor: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    /// Opens a new Claude Code session, with `prompt` filled in when given.
     @discardableResult
-    func openNewSession(prompt: String? = nil) -> (ok: Bool, error: String?) {
+    func openNewSession(prompt: String? = nil, projectId: String = "") -> (ok: Bool, error: String?) {
+        let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty, ClaudeCodeRuntime.findClaudeExecutable() != nil {
+            Task {
+                _ = await self.createChatInProject(projectId: projectId, text: trimmed)
+            }
+            return (true, nil)
+        }
         var comps = URLComponents()
         comps.scheme = "claude"
         comps.host = "code"
         comps.path = "/new"
-        let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty {
             comps.queryItems = [URLQueryItem(name: "q", value: trimmed)]
         }
         guard let url = comps.url else { return (false, "Could not build Claude link") }
         guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else {
-            return (false, "Claude desktop app is not installed")
+            return (false, "Claude Code CLI and Claude Desktop are not installed")
         }
         let ok = NSWorkspace.shared.open(url)
         return ok ? (true, nil) : (false, "Claude did not open the link")
     }
 
-    /// Hides the card until the session's next turn edge.
     func dismissChat(_ id: String) {
-        guard let chat = items.first(where: { $0.id == id }) else { return }
+        let cid = Self.makeChatId(Self.rawSessionId(id))
+        guard let chat = items.first(where: { $0.id == cid || $0.id == id }) else { return }
         let edgeMs: Double
         if case .completed(let finishedAt) = chat.phase {
             edgeMs = finishedAt.timeIntervalSince1970 * 1000
         } else {
             edgeMs = chat.lastModifiedAt.timeIntervalSince1970 * 1000
         }
-        dismissedEdges[id] = edgeMs
+        dismissedEdges[cid] = edgeMs
         persistDismissed()
-        items.removeAll { $0.id == id }
+        items.removeAll { $0.id == cid || $0.id == id }
         recount()
+        WatchBridgeServer.shared.broadcastStatusUpdate()
     }
 
     @discardableResult
     func clearAllCompleted() -> Int {
         let done = items.filter { $0.phase.isCompleted }
+        guard !done.isEmpty else { return 0 }
         let now = Date()
         for chat in done { locallySeenAt[chat.id] = now }
         items.removeAll { $0.phase.isCompleted }
         recount()
+        WatchBridgeServer.shared.broadcastStatusUpdate()
         return done.count
     }
 
-    /// Cycles through sessions of one status category and opens the next one.
     @discardableResult
     func cycle(_ category: AntigravityMonitor.QuickStatusCategory) -> Bool {
         let key: String
@@ -351,7 +1244,7 @@ final class ClaudeCodeMonitor: ObservableObject {
     }
 
     private func scheduleRescan() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.scan() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.scan() }
     }
 
     private func persistDismissed() {
@@ -365,14 +1258,16 @@ private extension ChatPhase {
     }
 }
 
-// MARK: - Disk Reader (background queue only)
+// MARK: - Background Disk Reader (`~/.claude/projects` + `claude-code-sessions` + `~/.claude/sessions`)
 
 final class ClaudeCodeSessionReader: @unchecked Sendable {
     struct Record {
         let sessionId: String
+        let cliSessionId: String?
         let title: String
         let cwd: String
         let isArchived: Bool
+        let isScheduledAutomation: Bool
         let lastFocusedAt: Double
         let lastActivityAt: Double
         let lastTurnEdgeAt: Double
@@ -385,6 +1280,19 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         let wrapUpDescription: String?
     }
 
+    struct TranscriptSummary {
+        let sessionId: String
+        let path: String
+        let title: String
+        let cwd: String
+        let isAutomation: Bool
+        let stepCount: Int
+        let startedAt: Date
+        let lastModifiedAt: Date
+        let summaryText: String?
+        let actionNeededText: String?
+    }
+
     struct LiveProcess {
         let pid: Int32
         let hostSessionId: String
@@ -394,20 +1302,60 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
 
     struct Snapshot {
         var rootExists: Bool
+        var transcriptsRootExists: Bool
         var records: [Record]
+        var transcripts: [TranscriptSummary]
         var liveByHostId: [String: LiveProcess]
     }
 
     private let fm = FileManager.default
     private let recordsRoot: String
     private let liveRoot: String
+    private let transcriptsRoot: String
     private var recordCache: [String: (mtime: Date, size: Int, record: Record?)] = [:]
+    private var transcriptCache: [String: (mtime: Date, size: Int64, summary: TranscriptSummary?)] = [:]
+    private var sessionIdToPath: [String: String] = [:]
     private let lock = NSLock()
+
+    private static let syntheticPrefixes: [String] = [
+        "<command-name>",
+        "<command-message>",
+        "<command-args>",
+        "<local-command-",
+        "<system-reminder>",
+        "<task-notification>",
+        "<bash-input>",
+        "<bash-stdout>",
+        "<bash-stderr>",
+        "[Request interrupted by user",
+        "Caveat: The messages below were generated by the user while running local commands"
+    ]
 
     init() {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         recordsRoot = "\(home)/Library/Application Support/Claude/claude-code-sessions"
         liveRoot = "\(home)/.claude/sessions"
+        transcriptsRoot = "\(home)/.claude/projects"
+    }
+
+    func locateTranscriptPath(sessionId: String) -> String? {
+        lock.lock()
+        let cached = sessionIdToPath[sessionId]
+        lock.unlock()
+        if let cached, fm.fileExists(atPath: cached) {
+            return cached
+        }
+        guard let projectDirs = try? fm.contentsOfDirectory(atPath: transcriptsRoot) else { return nil }
+        for dir in projectDirs where !dir.hasPrefix(".") {
+            let candidate = "\(transcriptsRoot)/\(dir)/\(sessionId).jsonl"
+            if fm.fileExists(atPath: candidate) {
+                lock.lock()
+                sessionIdToPath[sessionId] = candidate
+                lock.unlock()
+                return candidate
+            }
+        }
+        return nil
     }
 
     func readSnapshot() -> Snapshot {
@@ -415,12 +1363,473 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         defer { lock.unlock() }
         var isDir: ObjCBool = false
         let rootExists = fm.fileExists(atPath: recordsRoot, isDirectory: &isDir) && isDir.boolValue
+        var isTrDir: ObjCBool = false
+        let trExists = fm.fileExists(atPath: transcriptsRoot, isDirectory: &isTrDir) && isTrDir.boolValue
         return Snapshot(
             rootExists: rootExists,
+            transcriptsRootExists: trExists,
             records: rootExists ? readRecords() : [],
+            transcripts: trExists ? readTranscripts() : [],
             liveByHostId: readLiveProcesses()
         )
     }
+
+    private func readTranscripts() -> [TranscriptSummary] {
+        var paths: [(path: String, dirSlug: String, sessionId: String)] = []
+        for dirSlug in (try? fm.contentsOfDirectory(atPath: transcriptsRoot)) ?? [] where !dirSlug.hasPrefix(".") {
+            let fullDir = "\(transcriptsRoot)/\(dirSlug)"
+            for file in (try? fm.contentsOfDirectory(atPath: fullDir)) ?? [] where file.hasSuffix(".jsonl") {
+                let stem = (file as NSString).deletingPathExtension
+                guard !stem.isEmpty else { continue }
+                paths.append(("\(fullDir)/\(file)", dirSlug, stem))
+            }
+        }
+
+        var out: [TranscriptSummary] = []
+        var seen = Set<String>()
+        for entry in paths {
+            seen.insert(entry.path)
+            sessionIdToPath[entry.sessionId] = entry.path
+            guard let attrs = try? fm.attributesOfItem(atPath: entry.path),
+                  let mtime = attrs[.modificationDate] as? Date else { continue }
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if size < 16 { continue }
+            if let cached = transcriptCache[entry.path], cached.mtime == mtime, cached.size == size {
+                if let s = cached.summary { out.append(s) }
+                continue
+            }
+            let parsed = parseTranscriptSummary(
+                path: entry.path,
+                dirSlug: entry.dirSlug,
+                sessionId: entry.sessionId,
+                mtime: mtime,
+                fileSize: size
+            )
+            transcriptCache[entry.path] = (mtime, size, parsed)
+            if let parsed { out.append(parsed) }
+        }
+        transcriptCache = transcriptCache.filter { seen.contains($0.key) }
+        return out
+    }
+
+    private func parseTranscriptSummary(
+        path: String,
+        dirSlug: String,
+        sessionId: String,
+        mtime: Date,
+        fileSize: Int64
+    ) -> TranscriptSummary? {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+
+        let headLimit = Int(min(fileSize, 32_768))
+        let headData = (try? fh.read(upToCount: headLimit)) ?? Data()
+        let headStr = String(decoding: headData, as: UTF8.self)
+
+        var tailStr = ""
+        if fileSize > 32_768 {
+            let tailStart = UInt64(max(0, fileSize - 49_152))
+            try? fh.seek(toOffset: tailStart)
+            if let rawTail = try? fh.readToEnd(), !rawTail.isEmpty {
+                if let nl = rawTail.firstIndex(of: 0x0A) {
+                    tailStr = String(decoding: rawTail[rawTail.index(after: nl)...], as: UTF8.self)
+                } else {
+                    tailStr = String(decoding: rawTail, as: UTF8.self)
+                }
+            }
+        }
+
+        // Check sibling `<sessionId>/custom-title.json` if present
+        let siblingTitlePath = ((path as NSString).deletingPathExtension) + "/custom-title.json"
+        var customTitle: String? = nil
+        if let ctData = fm.contents(atPath: siblingTitlePath),
+           let ctObj = try? JSONSerialization.jsonObject(with: ctData) as? [String: Any],
+           let ct = (ctObj["customTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ct.isEmpty {
+            customTitle = ct
+        }
+
+        var cwd = ""
+        var firstUserTitle: String? = nil
+        var isAutomation = dirSlug.contains("claude-sidecars")
+        var startedAt: Date? = nil
+        var stepCount = 0
+        var lastAssistantText: String? = nil
+        var hasRealConversationTurn = false
+
+        let isoBasic = ISO8601DateFormatter()
+        isoBasic.formatOptions = [.withInternetDateTime]
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        func parseTs(_ raw: Any?) -> Date? {
+            if let s = raw as? String {
+                return isoFrac.date(from: s) ?? isoBasic.date(from: s)
+            }
+            if let n = raw as? NSNumber {
+                let d = n.doubleValue
+                return Date(timeIntervalSince1970: d > 1e12 ? d / 1000.0 : d)
+            }
+            return nil
+        }
+
+        func inspectLines(_ lines: [String], isTail: Bool) {
+            for line in lines where !line.isEmpty && line.first == "{" {
+                guard let data = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if cwd.isEmpty, let c = obj["cwd"] as? String, !c.isEmpty {
+                    cwd = c
+                }
+                if startedAt == nil, !isTail, let ts = parseTs(obj["timestamp"]) {
+                    startedAt = ts
+                }
+                let type = (obj["type"] as? String) ?? ""
+                if type == "custom-title",
+                   let ct = (obj["customTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !ct.isEmpty {
+                    customTitle = ct
+                } else if type == "user" {
+                    if let msg = obj["message"] {
+                        let rawContent = (msg as? [String: Any])?["content"]
+                        if let str = rawContent as? String, str.contains("<scheduled-task ") {
+                            isAutomation = true
+                        }
+                        if let clean = Self.extractCleanUserText(from: msg) {
+                            hasRealConversationTurn = true
+                            if firstUserTitle == nil {
+                                firstUserTitle = ClaudeCodeRuntime.deriveShortTitle(from: clean)
+                            }
+                        }
+                    }
+                } else if type == "assistant" {
+                    hasRealConversationTurn = true
+                    stepCount += 1
+                    if let msg = obj["message"] as? [String: Any],
+                       let txt = Self.extractAssistantVisibleText(from: msg),
+                       !txt.isEmpty {
+                        lastAssistantText = txt
+                    }
+                }
+            }
+        }
+
+        let headLines = headStr.components(separatedBy: "\n")
+        inspectLines(headLines, isTail: false)
+        if !tailStr.isEmpty {
+            let tailLines = tailStr.components(separatedBy: "\n")
+            inspectLines(tailLines, isTail: true)
+        }
+
+        guard hasRealConversationTurn else { return nil }
+        if cwd.isEmpty {
+            cwd = Self.inferPathFromSlug(dirSlug)
+        }
+
+        let resolvedTitle = customTitle ?? firstUserTitle ?? "Claude Code session"
+        let (tldr, actionNeeded) = Self.extractOutcomeCallouts(from: lastAssistantText)
+
+        return TranscriptSummary(
+            sessionId: sessionId,
+            path: path,
+            title: resolvedTitle,
+            cwd: cwd,
+            isAutomation: isAutomation,
+            stepCount: max(stepCount, 1),
+            startedAt: startedAt ?? mtime,
+            lastModifiedAt: mtime,
+            summaryText: tldr,
+            actionNeededText: actionNeeded
+        )
+    }
+
+    private static func inferPathFromSlug(_ slug: String) -> String {
+        if slug.contains("Claude-scratch-workspaces") {
+            return "/Claude/scratch-workspaces/inferred"
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let homeSlug = home.replacingOccurrences(of: "/", with: "-")
+        if slug.hasPrefix(homeSlug + "-") {
+            let remainder = String(slug.dropFirst(homeSlug.count + 1))
+            if remainder.hasPrefix("Projects-") {
+                let projName = String(remainder.dropFirst("Projects-".count))
+                let candidate = "\(home)/Projects/\(projName)"
+                if FileManager.default.fileExists(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return ""
+    }
+
+    static func isSyntheticUserString(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        for p in syntheticPrefixes where trimmed.hasPrefix(p) {
+            return true
+        }
+        return false
+    }
+
+    static func extractCleanUserText(from messageObj: Any) -> String? {
+        guard let msg = messageObj as? [String: Any], let content = msg["content"] else { return nil }
+        if let str = content as? String {
+            if str.contains("<scheduled-task ") {
+                if let closeIdx = str.range(of: "</scheduled-task>") {
+                    let after = String(str[closeIdx.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return after.isEmpty ? "Scheduled task" : after
+                }
+                let lines = str.components(separatedBy: "\n").dropFirst()
+                let body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                return body.isEmpty ? "Scheduled task" : body
+            }
+            return isSyntheticUserString(str) ? nil : str.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let blocks = content as? [[String: Any]] {
+            var parts: [String] = []
+            var imageCount = 0
+            for b in blocks {
+                let bType = (b["type"] as? String) ?? ""
+                if bType == "text", let t = b["text"] as? String, !isSyntheticUserString(t) {
+                    parts.append(t.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else if bType == "image" {
+                    imageCount += 1
+                }
+            }
+            if parts.isEmpty {
+                return imageCount > 0 ? "[\(imageCount) image\(imageCount == 1 ? "" : "s") attached]" : nil
+            }
+            let joined = parts.joined(separator: "\n\n")
+            return imageCount > 0 ? "\(joined)\n\n[\(imageCount) image\(imageCount == 1 ? "" : "s") attached]" : joined
+        }
+        return nil
+    }
+
+    static func extractAssistantVisibleText(from msg: [String: Any]) -> String? {
+        guard let blocks = msg["content"] as? [[String: Any]] else { return nil }
+        var parts: [String] = []
+        for b in blocks where (b["type"] as? String) == "text" {
+            if let t = (b["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                parts.append(t)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    static func extractOutcomeCallouts(from markdown: String?) -> (summary: String?, action: String?) {
+        guard let markdown, !markdown.isEmpty else { return (nil, nil) }
+        var summary: String? = nil
+        var action: String? = nil
+
+        let lines = markdown.components(separatedBy: "\n")
+        for raw in lines {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("- ") || s.hasPrefix("* ") { s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+            if s.hasPrefix("**") { s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+            let lower = s.lowercased()
+            if summary == nil, (lower.hasPrefix("tl;dr:") || lower.hasPrefix("tl;dr**:")) {
+                if let colon = s.firstIndex(of: ":") {
+                    let val = String(s[s.index(after: colon)...])
+                        .replacingOccurrences(of: "**", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty { summary = val }
+                }
+            } else if action == nil, (lower.hasPrefix("от тебя:") || lower.hasPrefix("от тебя**:") || lower.hasPrefix("action:") || lower.hasPrefix("action**:")) {
+                if let colon = s.firstIndex(of: ":") {
+                    let val = String(s[s.index(after: colon)...])
+                        .replacingOccurrences(of: "**", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty { action = val }
+                }
+            }
+        }
+
+        if summary == nil {
+            for raw in lines {
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.isEmpty || clean.hasPrefix("```") || clean.hasPrefix("#") || clean.hasPrefix("|") {
+                    continue
+                }
+                let stripped = clean
+                    .replacingOccurrences(of: "**", with: "")
+                    .replacingOccurrences(of: "`", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if stripped.count >= 8 {
+                    summary = stripped.count > 180 ? String(stripped.prefix(177)) + "..." : stripped
+                    break
+                }
+            }
+        }
+        return (summary, action)
+    }
+
+    static func readMessagesFromTranscript(
+        path: String,
+        chatId: String,
+        cwd: String,
+        limit: Int
+    ) -> [[String: Any]] {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? fh.close() }
+
+        let fileSize = (try? fh.seekToEnd()) ?? 0
+        let tailWindow: UInt64 = 786_432
+        let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
+        try? fh.seek(toOffset: startOffset)
+        guard let rawData = try? fh.readToEnd(), !rawData.isEmpty else { return [] }
+
+        let aligned: Data
+        if startOffset > 0, let nl = rawData.firstIndex(of: 0x0A) {
+            aligned = rawData[rawData.index(after: nl)...]
+        } else {
+            aligned = rawData
+        }
+
+        let contentStr = String(decoding: aligned, as: UTF8.self)
+        let lines = contentStr.components(separatedBy: "\n")
+
+        var messages: [[String: Any]] = []
+        let isoNow = ISO8601DateFormatter().string(from: Date())
+
+        for line in lines where !line.isEmpty && line.first == "{" {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            // Skip nested subagent sidechain turns so main timeline stays crisp
+            if (obj["parent_tool_use_id"] as? String) != nil || (obj["isSidechain"] as? Bool) == true {
+                continue
+            }
+            let type = (obj["type"] as? String) ?? ""
+            let ts = (obj["timestamp"] as? String) ?? isoNow
+
+            if type == "user", let msg = obj["message"] {
+                if let clean = extractCleanUserText(from: msg), !clean.isEmpty {
+                    var item: [String: Any] = [
+                        "role": "user",
+                        "text": clean,
+                        "timestamp": ts
+                    ]
+                    let media = extractMediaAttachments(fromText: clean, messageObj: msg, chatId: chatId, cwd: cwd)
+                    if !media.isEmpty {
+                        item["media"] = media
+                    }
+                    messages.append(item)
+                }
+            } else if type == "assistant", let msg = obj["message"] as? [String: Any] {
+                if let visible = extractAssistantVisibleText(from: msg), !visible.isEmpty {
+                    if let last = messages.last, (last["role"] as? String) == "assistant" {
+                        // Coalesce consecutive assistant text segments within the same multi-tool turn
+                        let prevText = (last["text"] as? String) ?? ""
+                        let mergedText = prevText != visible ? "\(prevText)\n\n\(visible)" : prevText
+                        messages[messages.count - 1]["text"] = mergedText
+                        messages[messages.count - 1]["timestamp"] = ts
+                        let media = extractMediaAttachments(fromText: mergedText, messageObj: msg, chatId: chatId, cwd: cwd)
+                        if !media.isEmpty {
+                            messages[messages.count - 1]["media"] = media
+                        }
+                    } else {
+                        var item: [String: Any] = [
+                            "role": "assistant",
+                            "text": visible,
+                            "timestamp": ts
+                        ]
+                        let media = extractMediaAttachments(fromText: visible, messageObj: msg, chatId: chatId, cwd: cwd)
+                        if !media.isEmpty {
+                            item["media"] = media
+                        }
+                        messages.append(item)
+                    }
+                }
+            }
+        }
+
+        if messages.count > limit {
+            return Array(messages.suffix(limit))
+        }
+        return messages
+    }
+
+    private static func extractMediaAttachments(
+        fromText text: String,
+        messageObj: Any,
+        chatId: String,
+        cwd: String
+    ) -> [[String: Any]] {
+        var candidates: [String] = []
+        if let dict = messageObj as? [String: Any],
+           let blocks = dict["content"] as? [[String: Any]] {
+            for b in blocks {
+                if let src = (b["path"] as? String) ?? ((b["source"] as? [String: Any])?["path"] as? String), !src.isEmpty {
+                    candidates.append(src)
+                }
+            }
+        }
+
+        if !text.isEmpty {
+            let pattern = #"(?:!\[[^\]]*\]\(([^)\n]+)\)|\[[^\]]+\]\((file://[^)\n]+)\)|((?:/Users/|~/Library/Caches/AntigravityHUD/uploads/)[^\s)\]`"'<>]+\.(?:png|jpg|jpeg|webp|gif|heic|heif)))"#
+            if let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let ns = text as NSString
+                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    for g in 1...3 where m.range(at: g).location != NSNotFound {
+                        candidates.append(ns.substring(with: m.range(at: g)))
+                    }
+                }
+            }
+        }
+
+        guard !candidates.isEmpty else { return [] }
+        let fm = FileManager.default
+        var allowedQueryChars = CharacterSet.urlQueryAllowed
+        allowedQueryChars.remove(charactersIn: "&+=#?")
+        let encodedChatId = chatId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chatId
+
+        var out: [[String: Any]] = []
+        var seen = Set<String>()
+        for raw in candidates {
+            var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let hashIdx = cleaned.firstIndex(of: "#") {
+                cleaned = String(cleaned[..<hashIdx])
+            }
+            if cleaned.hasPrefix("http://") || cleaned.hasPrefix("https://") { continue }
+            if cleaned.hasPrefix("file://") {
+                cleaned = URL(string: cleaned)?.path
+                    ?? (String(cleaned.dropFirst(7)).removingPercentEncoding ?? String(cleaned.dropFirst(7)))
+            } else if cleaned.hasPrefix("~/") {
+                cleaned = (cleaned as NSString).expandingTildeInPath
+            } else if !cleaned.hasPrefix("/") && !cwd.isEmpty {
+                cleaned = (cwd as NSString).appendingPathComponent(cleaned)
+            }
+            if let unescaped = cleaned.removingPercentEncoding, unescaped.hasPrefix("/") && fm.fileExists(atPath: unescaped) {
+                cleaned = unescaped
+            }
+            guard cleaned.hasPrefix("/"), !seen.contains(cleaned) else { continue }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: cleaned, isDirectory: &isDir), !isDir.boolValue else { continue }
+            let mime: String = {
+                switch (cleaned as NSString).pathExtension.lowercased() {
+                case "png": return "image/png"
+                case "jpg", "jpeg": return "image/jpeg"
+                case "webp": return "image/webp"
+                case "gif": return "image/gif"
+                case "heic", "heif": return "image/heic"
+                case "bmp": return "image/bmp"
+                case "tiff", "tif": return "image/tiff"
+                case "svg": return "image/svg+xml"
+                default: return ""
+                }
+            }()
+            guard mime.hasPrefix("image/") else { continue }
+            seen.insert(cleaned)
+            let encodedPath = cleaned.addingPercentEncoding(withAllowedCharacters: allowedQueryChars) ?? cleaned
+            out.append([
+                "name": (cleaned as NSString).lastPathComponent,
+                "mimeType": mime,
+                "url": "/api/chat/\(encodedChatId)/media?path=\(encodedPath)"
+            ])
+            if out.count >= 12 { break }
+        }
+        return out
+    }
+
+    // MARK: - Claude Desktop `local_*.json` & `~/.claude/sessions` Readers
 
     private func readRecords() -> [Record] {
         var paths: [String] = []
@@ -461,17 +1870,31 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         let summary = obj["postTurnSummary"] as? [String: Any]
         let wrap = obj["turnWrapUp"] as? [String: Any]
         let interrupted = obj["interruptedAwaitingPerson"]
+        let isInterrupted: Bool = {
+            if let b = interrupted as? Bool { return b }
+            if let n = interrupted as? NSNumber { return n.boolValue }
+            if let s = interrupted as? String {
+                let clean = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !clean.isEmpty && clean != "false" && clean != "0"
+            }
+            if let d = interrupted as? [String: Any] { return !d.isEmpty }
+            return false
+        }()
+        let cliId = (obj["cliSessionId"] as? String) ?? (obj["lastAssistantCliSessionId"] as? String)
+        let schedId = (obj["scheduledTaskId"] as? String) ?? ""
         return Record(
             sessionId: sessionId,
+            cliSessionId: cliId,
             title: obj["title"] as? String ?? "",
             cwd: (obj["originCwd"] as? String) ?? (obj["cwd"] as? String) ?? "",
             isArchived: obj["isArchived"] as? Bool ?? false,
+            isScheduledAutomation: !schedId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             lastFocusedAt: Self.num(obj["lastFocusedAt"]) ?? 0,
             lastActivityAt: Self.num(obj["lastActivityAt"]) ?? 0,
             lastTurnEdgeAt: Self.num(obj["lastTurnEdgeAt"]) ?? 0,
             turnOpenAt: Self.num(obj["turnOpenAt"]),
             completedTurns: Int(Self.num(obj["completedTurns"]) ?? 0),
-            interruptedAwaitingPerson: interrupted != nil && !(interrupted is NSNull),
+            interruptedAwaitingPerson: isInterrupted,
             summaryCategory: summary?["status_category"] as? String,
             summaryDetail: summary?["status_detail"] as? String,
             summaryNeedsAction: summary?["needs_action"] as? String,
@@ -509,5 +1932,285 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         if let d = v as? Double { return d }
         if let i = v as? Int { return Double(i) }
         return nil
+    }
+}
+
+// MARK: - Native Claude Code Scheduled Automation Runner (Migrated from Legacy Pod)
+
+@MainActor
+final class ClaudeAutomationScheduler {
+    static let shared = ClaudeAutomationScheduler()
+
+    struct ScheduleSpec: Codable, Equatable {
+        var type: String // "daily" | "interval" | "manual"
+        var hour: Int?
+        var minute: Int?
+        var weekdays: [Int]? // JS 0=Sun..6=Sat
+        var everyMinutes: Int?
+    }
+
+    struct AutomationEntry: Codable, Identifiable {
+        var id: String
+        var name: String
+        var cwd: String
+        var prompt: String
+        var schedule: ScheduleSpec
+        var enabled: Bool
+        var model: String?
+        var effort: String?
+        var permissionMode: String?
+        var createdAtMs: Double
+        var lastRunAtMs: Double?
+        var nextRunAtMs: Double?
+        var lastSessionId: String?
+        var runCount: Int
+    }
+
+    private var entries: [AutomationEntry] = []
+    private var tickTimer: Timer?
+    private var isTicking = false
+    private var startingIds: Set<String> = []
+
+    private let storeURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AntigravityHUD", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("claude_automations.json")
+    }()
+
+    private static let migratedDefaultsKey = "claudeCodeMigratedPodAutomationsV1"
+    private static let monthShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    private init() {
+        loadFromDisk()
+        importFromLegacyPodOnceIfNeeded()
+    }
+
+    func start() {
+        guard tickTimer == nil else { return }
+        // Organic non-round interval (31.7s) with zero idle polling overhead
+        let timer = Timer(timeInterval: 31.7, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.tick() }
+        }
+        timer.tolerance = 4.0
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_200_000_000)
+            await self.tick()
+        }
+    }
+
+    func stop() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+    }
+
+    private func loadFromDisk() {
+        guard let data = try? Data(contentsOf: storeURL),
+              let decoded = try? JSONDecoder().decode([AutomationEntry].self, from: data) else {
+            return
+        }
+        entries = decoded
+    }
+
+    private func saveToDisk() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(entries) {
+            try? data.write(to: storeURL, options: .atomic)
+        }
+    }
+
+    private func importFromLegacyPodOnceIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.migratedDefaultsKey) else { return }
+        defaults.set(true, forKey: Self.migratedDefaultsKey)
+
+        let podStateURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".agent-pod/state.json")
+        guard let data = try? Data(contentsOf: podStateURL),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawAutos = root["automations"] as? [[String: Any]],
+              !rawAutos.isEmpty else {
+            return
+        }
+
+        var projectPathById: [String: String] = [:]
+        if let rawProjects = root["projects"] as? [[String: Any]] {
+            for p in rawProjects {
+                if let pid = p["id"] as? String, let path = p["path"] as? String, !path.isEmpty {
+                    projectPathById[pid] = path
+                }
+            }
+        }
+
+        let existingIds = Set(entries.map(\.id))
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        var importedCount = 0
+
+        for raw in rawAutos {
+            guard let id = raw["id"] as? String, !id.isEmpty, !existingIds.contains(id),
+                  let name = raw["name"] as? String,
+                  let prompt = raw["prompt"] as? String, !prompt.isEmpty,
+                  let schedDict = raw["schedule"] as? [String: Any] else { continue }
+
+            let pid = (raw["projectId"] as? String) ?? ""
+            let cwd = projectPathById[pid] ?? FileManager.default.homeDirectoryForCurrentUser.path
+            let schedType = (schedDict["type"] as? String) ?? "daily"
+            let sched = ScheduleSpec(
+                type: schedType,
+                hour: (schedDict["hour"] as? NSNumber)?.intValue,
+                minute: (schedDict["minute"] as? NSNumber)?.intValue,
+                weekdays: (schedDict["weekdays"] as? [NSNumber])?.map(\.intValue),
+                everyMinutes: (schedDict["everyMinutes"] as? NSNumber)?.intValue
+            )
+            let enabled = (raw["enabled"] as? Bool) ?? true
+            let lastRunMs = (raw["lastRunAt"] as? NSNumber)?.doubleValue
+            let rawNextMs = (raw["nextRunAt"] as? NSNumber)?.doubleValue
+            let nextMs = rawNextMs ?? (enabled ? Self.computeNextRunAtMs(schedule: sched, enabled: enabled, lastRunAtMs: lastRunMs, nowMs: nowMs) : nil)
+
+            let entry = AutomationEntry(
+                id: id,
+                name: name,
+                cwd: cwd,
+                prompt: prompt,
+                schedule: sched,
+                enabled: enabled,
+                model: raw["model"] as? String,
+                effort: raw["effort"] as? String,
+                permissionMode: (raw["permissionMode"] as? String) ?? "bypassPermissions",
+                createdAtMs: (raw["createdAt"] as? NSNumber)?.doubleValue ?? nowMs,
+                lastRunAtMs: lastRunMs,
+                nextRunAtMs: nextMs,
+                lastSessionId: nil,
+                runCount: (raw["runCount"] as? NSNumber)?.intValue ?? 0
+            )
+            entries.append(entry)
+            importedCount += 1
+        }
+
+        if importedCount > 0 {
+            saveToDisk()
+        }
+    }
+
+    private func tick() async {
+        guard !isTicking else { return }
+        guard ClaudeCodeRuntime.findClaudeExecutable() != nil else { return }
+        isTicking = true
+        defer { isTicking = false }
+
+        let orderedIds = entries
+            .sorted { ($0.nextRunAtMs ?? .infinity) < ($1.nextRunAtMs ?? .infinity) }
+            .map(\.id)
+
+        for entryId in orderedIds {
+            guard let idx = entries.firstIndex(where: { $0.id == entryId }) else { continue }
+            var auto = entries[idx]
+            guard auto.enabled, auto.schedule.type != "manual", !startingIds.contains(auto.id) else { continue }
+
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            guard let nextMs = auto.nextRunAtMs else {
+                auto.nextRunAtMs = Self.computeNextRunAtMs(schedule: auto.schedule, enabled: true, lastRunAtMs: auto.lastRunAtMs, nowMs: nowMs)
+                entries[idx] = auto
+                saveToDisk()
+                continue
+            }
+            guard nextMs <= nowMs else { continue }
+
+            // Skip slot if previous run is still actively executing
+            if let prevRawId = auto.lastSessionId,
+               let snap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: prevRawId),
+               (snap.isRunningTurn || snap.isWaitingForUser) {
+                auto.nextRunAtMs = Self.nextSlotAfterMs(schedule: auto.schedule, afterMs: nowMs)
+                entries[idx] = auto
+                saveToDisk()
+                continue
+            }
+
+            startingIds.insert(auto.id)
+            let runTitle = Self.formatRunTitle(name: auto.name, nowMs: nowMs)
+            let res = await ClaudeCodeRuntime.shared.createAndSend(
+                cwd: auto.cwd,
+                text: auto.prompt,
+                modelSlug: (auto.model?.isEmpty == false) ? auto.model! : "default",
+                effort: (auto.effort?.isEmpty == false) ? auto.effort! : "high",
+                permissionMode: (auto.permissionMode?.isEmpty == false) ? auto.permissionMode! : "bypassPermissions",
+                titleOverride: runTitle
+            )
+            startingIds.remove(auto.id)
+
+            let postMs = Date().timeIntervalSince1970 * 1000.0
+            if let currentIdx = entries.firstIndex(where: { $0.id == entryId }) {
+                if res.ok {
+                    entries[currentIdx].lastRunAtMs = postMs
+                    entries[currentIdx].lastSessionId = res.rawSessionId
+                    entries[currentIdx].runCount += 1
+                    entries[currentIdx].nextRunAtMs = Self.computeNextRunAtMs(
+                        schedule: entries[currentIdx].schedule,
+                        enabled: entries[currentIdx].enabled,
+                        lastRunAtMs: postMs,
+                        nowMs: postMs
+                    )
+                } else {
+                    entries[currentIdx].nextRunAtMs = entries[currentIdx].enabled
+                        ? Self.nextSlotAfterMs(schedule: entries[currentIdx].schedule, afterMs: postMs)
+                        : nil
+                }
+                saveToDisk()
+            }
+        }
+    }
+
+    static func nextSlotAfterMs(schedule: ScheduleSpec, afterMs: Double) -> Double? {
+        if schedule.type == "manual" { return nil }
+        if schedule.type == "interval" {
+            let mins = max(1, schedule.everyMinutes ?? 60)
+            return afterMs + Double(mins) * 60_000.0
+        }
+        let hour = max(0, min(23, schedule.hour ?? 9))
+        let minute = max(0, min(59, schedule.minute ?? 0))
+        let allowedDays = Set(schedule.weekdays ?? [0, 1, 2, 3, 4, 5, 6])
+        guard !allowedDays.isEmpty else { return nil }
+
+        let cal = Calendar.current
+        let baseDate = Date(timeIntervalSince1970: afterMs / 1000.0)
+        let startOfToday = cal.startOfDay(for: baseDate)
+
+        for offset in 0...8 {
+            guard let dayDate = cal.date(byAdding: .day, value: offset, to: startOfToday),
+                  let noonDate = cal.date(bySettingHour: 12, minute: 0, second: 0, of: dayDate) else {
+                continue
+            }
+            let jsWeekday = cal.component(.weekday, from: noonDate) - 1 // 0=Sun..6=Sat
+            guard allowedDays.contains(jsWeekday),
+                  let candidate = cal.date(bySettingHour: hour, minute: minute, second: 0, of: dayDate) else {
+                continue
+            }
+            let candMs = candidate.timeIntervalSince1970 * 1000.0
+            if candMs > afterMs {
+                return candMs
+            }
+        }
+        return nil
+    }
+
+    static func computeNextRunAtMs(schedule: ScheduleSpec, enabled: Bool, lastRunAtMs: Double?, nowMs: Double) -> Double? {
+        guard enabled else { return nil }
+        if schedule.type == "interval" {
+            return nextSlotAfterMs(schedule: schedule, afterMs: lastRunAtMs ?? nowMs)
+        }
+        return nextSlotAfterMs(schedule: schedule, afterMs: nowMs)
+    }
+
+    static func formatRunTitle(name: String, nowMs: Double) -> String {
+        let cal = Calendar.current
+        let d = Date(timeIntervalSince1970: nowMs / 1000.0)
+        let mIdx = max(1, min(12, cal.component(.month, from: d))) - 1
+        let day = cal.component(.day, from: d)
+        let hr = cal.component(.hour, from: d)
+        let min = cal.component(.minute, from: d)
+        return String(format: "%@, %@ %d %02d:%02d", name, monthShort[mIdx], day, hr, min)
     }
 }

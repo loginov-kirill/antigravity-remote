@@ -416,7 +416,10 @@ actor AnalyticsEngine {
 
             for row in sourceRows {
                 let existing = existingMap[row.id]
-                let transcriptPath = "\(row.dataDir)/brain/\(row.id)/.system_generated/logs/transcript.jsonl"
+                let isClaudeRow = row.id.hasPrefix("cc:")
+                let transcriptPath = isClaudeRow
+                    ? row.dataDir
+                    : "\(row.dataDir)/brain/\(row.id)/.system_generated/logs/transcript.jsonl"
 
                 var fileMtime: TimeInterval?
                 var fileSize: Int64?
@@ -472,13 +475,21 @@ actor AnalyticsEngine {
 
                 // Parse transcript if present on disk; otherwise build realistic fallback
                 let parsed: ParsedTranscript? = hasTranscriptOnDisk
-                    ? parseTranscriptFile(
-                        path: transcriptPath,
-                        mtime: fileMtime!,
-                        fileSize: fileSize!,
-                        calendar: calendar,
-                        dayFormatter: dayFormatter
-                    )
+                    ? (isClaudeRow
+                        ? parseClaudeTranscriptFile(
+                            path: transcriptPath,
+                            mtime: fileMtime!,
+                            fileSize: fileSize!,
+                            calendar: calendar,
+                            dayFormatter: dayFormatter
+                        )
+                        : parseTranscriptFile(
+                            path: transcriptPath,
+                            mtime: fileMtime!,
+                            fileSize: fileSize!,
+                            calendar: calendar,
+                            dayFormatter: dayFormatter
+                        ))
                     : nil
 
                 let resolvedCreatedAt: Date? = parsed?.createdAt ?? existing?.createdAt ?? row.lastUserInput ?? row.lastModified
@@ -1384,7 +1395,142 @@ actor AnalyticsEngine {
             }
         }
 
+        let claudeRows = await MainActor.run {
+            ClaudeCodeMonitor.shared.analyticsSourceRows()
+        }
+        for cc in claudeRows {
+            byId[cc.id] = SourceConversationRow(
+                id: cc.id,
+                title: cc.title,
+                projectName: cc.projectName,
+                projectId: cc.projectId,
+                stepCount: cc.stepCount,
+                lastModified: cc.lastModified,
+                lastUserInput: cc.lastModified,
+                dataDir: cc.transcriptPath
+            )
+        }
+
         return (Array(byId.values), failedDirs)
+    }
+
+    private func parseClaudeTranscriptFile(
+        path: String,
+        mtime: TimeInterval,
+        fileSize: Int64,
+        calendar: Calendar,
+        dayFormatter: DateFormatter
+    ) -> ParsedTranscript? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
+            return nil
+        }
+
+        let isoBasic = ISO8601DateFormatter()
+        isoBasic.formatOptions = [.withInternetDateTime]
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        var createdAt: Date?
+        var lastEventAt: Date?
+        var byDay: [String: DayTally] = [:]
+        var byDayHour: [String: [Int: HourTally]] = [:]
+        var totalUser = 0
+        var totalAssistant = 0
+        var totalAgentTurns = 0
+        var totalTools = 0
+        var totalIn: Int64 = 0
+        var totalOut: Int64 = 0
+        var totalCache: Int64 = 0
+
+        let content = String(decoding: data, as: UTF8.self)
+        for line in content.components(separatedBy: "\n") where line.count > 20 && line.first == "{" {
+            guard let lineData = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let type = obj["type"] as? String else { continue }
+            guard type == "user" || type == "assistant" else { continue }
+
+            let eventDate: Date? = {
+                if let ts = obj["timestamp"] as? String {
+                    return isoFrac.date(from: ts) ?? isoBasic.date(from: ts)
+                }
+                return nil
+            }()
+            if let d = eventDate {
+                if createdAt == nil || d < createdAt! { createdAt = d }
+                if lastEventAt == nil || d > lastEventAt! { lastEventAt = d }
+            }
+            let dayKey = eventDate.map { dayFormatter.string(from: $0) }
+            let hour = eventDate.map { calendar.component(.hour, from: $0) }
+
+            if type == "user", (obj["parent_tool_use_id"] as? String) == nil, (obj["isSidechain"] as? Bool) != true {
+                if let msg = obj["message"], ClaudeCodeSessionReader.extractCleanUserText(from: msg) != nil {
+                    totalUser += 1
+                    if let dk = dayKey {
+                        byDay[dk, default: DayTally()].userMessages += 1
+                        if let h = hour, h >= 0 && h < 24 {
+                            byDayHour[dk, default: [:]][h, default: HourTally()].userMessages += 1
+                        }
+                    }
+                }
+            } else if type == "assistant", let msg = obj["message"] as? [String: Any] {
+                totalAgentTurns += 1
+                let usage = (msg["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) ?? [:]
+                let inTok = (usage["input_tokens"] as? NSNumber)?.int64Value ?? 0
+                let cacheCreate = (usage["cache_creation_input_tokens"] as? NSNumber)?.int64Value ?? 0
+                let cacheRead = (usage["cache_read_input_tokens"] as? NSNumber)?.int64Value ?? 0
+                let outTok = (usage["output_tokens"] as? NSNumber)?.int64Value ?? 0
+
+                let blocks = (msg["content"] as? [[String: Any]]) ?? []
+                var hasVisibleText = false
+                var turnToolCount = 0
+                for b in blocks {
+                    let bt = (b["type"] as? String) ?? ""
+                    if bt == "text", let t = (b["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                        hasVisibleText = true
+                    } else if bt == "tool_use" {
+                        turnToolCount += 1
+                    }
+                }
+                let isTopLevel = (obj["parent_tool_use_id"] as? String) == nil && (obj["isSidechain"] as? Bool) != true
+                if isTopLevel && hasVisibleText {
+                    totalAssistant += 1
+                }
+                totalTools += turnToolCount
+                totalIn += (inTok + cacheCreate)
+                totalOut += outTok
+                totalCache += cacheRead
+
+                if let dk = dayKey {
+                    var dt = byDay[dk, default: DayTally()]
+                    dt.agentTurns += 1
+                    if isTopLevel && hasVisibleText { dt.assistantMessages += 1 }
+                    dt.toolSteps += turnToolCount
+                    dt.inputTokens += (inTok + cacheCreate)
+                    dt.outputTokens += outTok
+                    dt.cacheReadTokens += cacheRead
+                    byDay[dk] = dt
+                    if isTopLevel && hasVisibleText, let h = hour, h >= 0 && h < 24 {
+                        byDayHour[dk, default: [:]][h, default: HourTally()].assistantMessages += 1
+                    }
+                }
+            }
+        }
+
+        return ParsedTranscript(
+            mtime: mtime,
+            fileSize: fileSize,
+            createdAt: createdAt,
+            lastEventAt: lastEventAt,
+            byDay: byDay,
+            byDayHour: byDayHour,
+            totalUserMessages: totalUser,
+            totalAssistantMessages: totalAssistant,
+            totalAgentTurns: totalAgentTurns,
+            totalToolSteps: totalTools,
+            totalInputTokens: totalIn,
+            totalOutputTokens: totalOut,
+            totalCacheReadTokens: totalCache
+        )
     }
 
     /// Reads all top-level conversations from a single `conversation_summaries.db`.

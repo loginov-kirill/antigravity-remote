@@ -387,6 +387,152 @@ FAKE_AGY_SCRIPT = textwrap.dedent(
     """
 )
 
+FAKE_CLAUDE_SCRIPT = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json
+    import os
+    import sys
+    import time
+    import uuid
+    from pathlib import Path
+
+    args = sys.argv[1:]
+    session_id = str(uuid.uuid4())
+    model_slug = "default"
+    for i, a in enumerate(args):
+        if a in ("--session-id", "--resume") and i + 1 < len(args):
+            session_id = args[i + 1]
+        if a == "--model" and i + 1 < len(args):
+            model_slug = args[i + 1]
+
+    no_persist = "--no-session-persistence" in args
+    claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
+    cwd_str = os.getcwd()
+    slug = cwd_str.replace("/", "-")
+    proj_dir = claude_dir / "projects" / slug
+    if not no_persist:
+        proj_dir.mkdir(parents=True, exist_ok=True)
+    transcript_file = proj_dir / f"{session_id}.jsonl"
+
+    pending_perm_req_id = None
+
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        obj = json.loads(raw)
+        t = obj.get("type")
+
+        if t == "control_request":
+            req_id = obj.get("request_id", "r1")
+            req = obj.get("request") or {}
+            sub = req.get("subtype")
+            if sub == "initialize":
+                resp = {
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": req_id,
+                        "response": {
+                            "models": [
+                                {
+                                    "value": "default",
+                                    "displayName": "Default",
+                                    "description": "Recommended Claude Code model",
+                                    "supportsEffort": True,
+                                    "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+                                },
+                                {
+                                    "value": "claude-fable-5-1[1m]",
+                                    "displayName": "Fable",
+                                    "description": "Most capable",
+                                    "supportsEffort": True,
+                                    "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+                                },
+                                {
+                                    "value": "sonnet",
+                                    "displayName": "Sonnet",
+                                    "description": "Balanced",
+                                    "supportsEffort": True,
+                                    "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+                                },
+                            ],
+                            "commands": [
+                                {"name": "compact", "description": "Compact context", "builtin": True},
+                                {"name": "review", "description": "Review code", "builtin": True},
+                            ],
+                            "account": {"subscriptionType": "Claude Max"},
+                        },
+                    },
+                }
+                sys.stdout.write(json.dumps(resp) + "\\n")
+                sys.stdout.flush()
+            elif sub == "set_model":
+                model_slug = req.get("model") or "default"
+                sys.stdout.write(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": {}}}) + "\\n")
+                sys.stdout.flush()
+            elif sub == "interrupt":
+                sys.stdout.write(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Interrupted"}) + "\\n")
+                sys.stdout.flush()
+            continue
+
+        if t == "control_response" and pending_perm_req_id:
+            resp_obj = (obj.get("response") or {}).get("response") or {}
+            behavior = resp_obj.get("behavior", "deny")
+            pending_perm_req_id = None
+            ans_reply = f"**TL;DR:** Permission {behavior} handled on {model_slug}."
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            if not no_persist:
+                with open(transcript_file, "a", encoding="utf-8") as tf:
+                    tf.write(json.dumps({"type": "assistant", "cwd": cwd_str, "timestamp": now_iso, "message": {"role": "assistant", "content": [{"type": "text", "text": ans_reply}]}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": ans_reply}]}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": ans_reply}) + "\\n")
+            sys.stdout.flush()
+            continue
+
+        if t == "user":
+            msg = obj.get("message") or {}
+            content = msg.get("content")
+            if isinstance(content, list):
+                prompt = "\\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+            else:
+                prompt = str(content or "")
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            if not no_persist:
+                with open(transcript_file, "a", encoding="utf-8") as tf:
+                    tf.write(json.dumps({"type": "user", "cwd": cwd_str, "timestamp": now_iso, "message": {"role": "user", "content": prompt}}) + "\\n")
+
+            if "SIMULATE_CC_PERMISSION" in prompt:
+                pending_perm_req_id = "perm_req_1"
+                sys.stdout.write(json.dumps({
+                    "type": "control_request",
+                    "request_id": pending_perm_req_id,
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "tool_use_id": "tu_1",
+                        "input": {"command": "pytest -q", "description": "Run unit tests"},
+                        "decision_reason": "Needs shell execution",
+                    },
+                }) + "\\n")
+                sys.stdout.flush()
+                continue
+
+            sys.stdout.write(json.dumps({
+                "type": "stream_event",
+                "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Inspecting repo with Claude..."}},
+            }) + "\\n")
+            reply = f"**TL;DR:** Claude ({model_slug}) completed: {prompt[:160]}"
+            if not no_persist:
+                with open(transcript_file, "a", encoding="utf-8") as tf:
+                    tf.write(json.dumps({"type": "assistant", "cwd": cwd_str, "timestamp": now_iso, "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply}) + "\\n")
+            sys.stdout.flush()
+    """
+)
+
 
 class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -396,10 +542,20 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.cli_dir = self.root / "agy_cli"
         self.desktop_dir = self.root / "agy_desktop"
         self.config_dir = self.root / "gemini_config"
+        self.claude_dir = self.root / "claude_config"
         self.projects_root = self.root / "Projects"
         self.data_dir = self.root / "bridge_data"
 
-        for d in (self.cli_dir, self.desktop_dir, self.config_dir / "projects", self.config_dir / "skills" / "demo-skill", self.projects_root, self.data_dir):
+        for d in (
+            self.cli_dir,
+            self.desktop_dir,
+            self.config_dir / "projects",
+            self.config_dir / "skills" / "demo-skill",
+            self.claude_dir / "projects",
+            self.claude_dir / "commands",
+            self.projects_root,
+            self.data_dir,
+        ):
             d.mkdir(parents=True, exist_ok=True)
 
         # Create a real git repository inside Projects/demo-repo
@@ -443,13 +599,20 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
             encoding="utf-8",
         )
 
-        # Install executable fake `agy` CLI
+        # Install executable fake `agy` and `claude` CLIs
         self.fake_agy = self.root / "fake_agy.py"
         self.fake_agy.write_text(FAKE_AGY_SCRIPT, encoding="utf-8")
         os.chmod(self.fake_agy, os.stat(self.fake_agy).st_mode | stat.S_IXUSR)
 
+        self.fake_claude = self.root / "fake_claude.py"
+        self.fake_claude.write_text(FAKE_CLAUDE_SCRIPT, encoding="utf-8")
+        os.chmod(self.fake_claude, os.stat(self.fake_claude).st_mode | stat.S_IXUSR)
+        (self.claude_dir / "commands" / "ship.md").write_text("Run release checks\n", encoding="utf-8")
+
         self._prev_cli_env = os.environ.get("AGY_CLI_DIR")
+        self._prev_claude_env = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["AGY_CLI_DIR"] = str(self.cli_dir)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude_dir)
 
         self.token = "f" * 48
         self.cfg = BridgeConfig(
@@ -461,6 +624,8 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
             public_url="https://agy-test.example.com",
             publish_rendezvous=False,
             agy_bin=str(self.fake_agy),
+            claude_bin=str(self.fake_claude),
+            claude_dir=self.claude_dir,
             agy_cli_dir=self.cli_dir,
             agy_desktop_dir=self.desktop_dir,
             gemini_config_dir=self.config_dir,
@@ -479,6 +644,10 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
             os.environ.pop("AGY_CLI_DIR", None)
         else:
             os.environ["AGY_CLI_DIR"] = self._prev_cli_env
+        if self._prev_claude_env is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = self._prev_claude_env
         self._tmp.cleanup()
 
     async def _http(
@@ -974,6 +1143,115 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(code_wt, 200)
         self.assertTrue(json.loads(wt_b)["ok"])
+
+    async def test_claude_code_dual_engine_lifecycle_and_handoff(self) -> None:
+        # 1. Verify status, Claude models catalog, and Claude slash commands
+        _, _, st_b = await self._http("/api/status")
+        st = json.loads(st_b)
+        self.assertTrue(st["claudeCodeAvailable"])
+        self.assertEqual(st["defaultEngine"], "antigravity")
+
+        _, _, mod_b = await self._http("/api/models?refresh=1")
+        mod = json.loads(mod_b)
+        self.assertTrue(mod["claudeAvailable"])
+        self.assertTrue(any("Fable" in m["name"] for m in mod["claudeModels"]))
+
+        _, _, cmd_b = await self._http("/api/commands?engine=claude_code&projectId=proj-demo-uuid")
+        cmd = json.loads(cmd_b)
+        self.assertEqual(cmd["engine"], "claude_code")
+        cmd_names = {c["name"] for c in cmd["commands"]}
+        self.assertIn("compact", cmd_names)
+        self.assertIn("ship", cmd_names)
+
+        # 2. Switch Claude model + permission mode and start a native `cc:<uuid>` Claude Code session
+        code_ms, _, ms_b = await self._http(
+            "/api/model/select",
+            method="POST",
+            body=json.dumps({"engine": "claude_code", "model": "Fable (Max)", "permissionMode": "acceptEdits"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_ms, 200)
+        self.assertEqual(json.loads(ms_b)["currentModel"], "Fable (Max)")
+
+        code_new, _, new_b = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "engine": "claude_code", "text": "Refactor auth module"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_new, 200)
+        new_obj = json.loads(new_b)
+        cc_id = new_obj["chatId"]
+        self.assertTrue(cc_id.startswith("cc:"))
+        self.assertEqual(new_obj["engine"], "claude_code")
+
+        async def _cc_turn_done() -> bool:
+            _, _, m_b = await self._http(f"/api/chat/{cc_id}/messages?prefetch=1")
+            msgs = json.loads(m_b)["messages"]
+            return any(m["role"] == "assistant" and "claude-fable-5-1[1m]" in m["text"] for m in msgs)
+
+        await self._wait_until(_cc_turn_done, timeout=6.0)
+
+        # 3. Interactive `can_use_tool` permission flow over `/api/chat/cc:<id>/answer`
+        await self._http(
+            f"/api/chat/{cc_id}/send",
+            method="POST",
+            body=json.dumps({"text": "SIMULATE_CC_PERMISSION run suite", "projectId": "proj-demo-uuid"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+
+        async def _cc_waiting_perm() -> bool:
+            _, _, m_b = await self._http(f"/api/chat/{cc_id}/messages?prefetch=1")
+            pqs = json.loads(m_b).get("pendingQuestions") or []
+            return len(pqs) == 1 and "Allow Claude Code" in pqs[0]["question"]
+
+        await self._wait_until(_cc_waiting_perm, timeout=6.0)
+
+        code_ans, _, _ = await self._http(
+            f"/api/chat/{cc_id}/answer",
+            method="POST",
+            body=json.dumps({"optionIndex": 0, "projectId": "proj-demo-uuid"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_ans, 200)
+
+        async def _cc_perm_resolved() -> bool:
+            _, _, m_b = await self._http(f"/api/chat/{cc_id}/messages?prefetch=1")
+            msgs = json.loads(m_b)["messages"]
+            return any("Permission allow handled" in m["text"] for m in msgs)
+
+        await self._wait_until(_cc_perm_resolved, timeout=6.0)
+
+        # 4. 1-Tap Cross-Engine Fallback Handoff (`Claude Code -> Antigravity` and `Antigravity -> Claude Code`)
+        code_h1, _, h1_b = await self._http(
+            f"/api/chat/{cc_id}/handoff",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "targetEngine": "antigravity"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_h1, 200)
+        h1 = json.loads(h1_b)
+        self.assertEqual(h1["engine"], "antigravity")
+        agy_handoff_id = h1["chatId"]
+        self.assertFalse(agy_handoff_id.startswith("cc:"))
+
+        async def _agy_handoff_done() -> bool:
+            _, _, m_b = await self._http(f"/api/chat/{agy_handoff_id}/messages?prefetch=1")
+            msgs = json.loads(m_b)["messages"]
+            return any(m["role"] == "assistant" for m in msgs)
+
+        await self._wait_until(_agy_handoff_done, timeout=6.0)
+
+        code_h2, _, h2_b = await self._http(
+            f"/api/chat/{agy_handoff_id}/handoff",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "targetEngine": "claude_code"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code_h2, 200)
+        h2 = json.loads(h2_b)
+        self.assertEqual(h2["engine"], "claude_code")
+        self.assertTrue(h2["chatId"].startswith("cc:"))
 
 
 if __name__ == "__main__":

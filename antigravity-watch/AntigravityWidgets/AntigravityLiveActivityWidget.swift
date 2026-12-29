@@ -4,17 +4,35 @@ import ActivityKit
 import AppIntents
 
 @main
-struct AntigravityWidgetsBundle: WidgetBundle {
+enum AntigravityWidgetsEntry {
+    static func main() {
+        if #available(iOS 18.0, *) {
+            AntigravityWidgetsBundle18.main()
+        } else {
+            AntigravityWidgetsBundle17.main()
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+struct AntigravityWidgetsBundle18: WidgetBundle {
     var body: some Widget {
         AntigravityLiveActivityWidget()
         AntigravityDashboardWidget()
         AntigravityQuotasWidget()
         AntigravityLockScreenWidget()
-        if #available(iOS 18.0, *) {
-            NewChatControlWidget()
-            WalkAndTalkControlWidget()
-            SmartActionControlWidget()
-        }
+        NewChatControlWidget()
+        WalkAndTalkControlWidget()
+        SmartActionControlWidget()
+    }
+}
+
+struct AntigravityWidgetsBundle17: WidgetBundle {
+    var body: some Widget {
+        AntigravityLegacyLiveActivityWidget()
+        AntigravityDashboardWidget()
+        AntigravityQuotasWidget()
+        AntigravityLockScreenWidget()
     }
 }
 
@@ -201,142 +219,372 @@ func makeWidgetChatDeepLinkURL(
     return comps.url ?? URL(string: "antigravity-remote://home")!
 }
 
-struct AntigravityLiveActivityWidget: Widget {
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for: AntigravityActivityAttributes.self) { context in
-            // Lock Screen / Banner Live Activity
-            let isWaiting = context.state.phase == "waitingForUser"
-            let accent: Color = isWaiting ? .orange : Color(red: 0.28, green: 0.68, blue: 1.0)
-            let chatDeepLink = makeWidgetChatDeepLinkURL(
-                chatId: context.state.primaryChatId,
-                title: context.state.primaryTitle,
-                projectName: context.state.primaryProject,
-                projectId: context.state.primaryProjectId,
-                phase: context.state.phase
-            )
+private enum LiveActivityStatusPalette {
+    static let running = Color(red: 0.25, green: 0.62, blue: 1.0)
+    static let waiting = Color(red: 1.0, green: 0.60, blue: 0.08)
+    static let completed = Color(red: 0.19, green: 0.82, blue: 0.35)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: isWaiting ? "exclamationmark.bubble.fill" : "sparkles")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(accent)
-                    Text(context.state.primaryProject)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer()
-                    if context.state.waitingCount > 0 {
-                        Text("Waiting: \(context.state.waitingCount)")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.orange)
-                            .clipShape(Capsule())
-                    } else {
-                        Text("Active: \(context.state.activeCount)")
-                            .font(.system(size: 11, weight: .semibold))
+    static func color(forPhase phase: String) -> Color {
+        switch phase {
+        case "waitingForUser": return waiting
+        case "completed": return completed
+        default: return running
+        }
+    }
+
+    static func symbol(forPhase phase: String) -> String {
+        switch phase {
+        case "waitingForUser": return "exclamationmark.bubble.fill"
+        case "completed": return "checkmark.circle.fill"
+        default: return "sparkles"
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct AntigravityLiveActivityAdaptiveBannerView: View {
+    @Environment(\.activityFamily) private var activityFamily
+    let context: ActivityViewContext<AntigravityActivityAttributes>
+
+    var body: some View {
+        switch activityFamily {
+        case .small:
+            AntigravityWatchSmartStackLiveActivityView(context: context)
+        default:
+            AntigravityPhoneLockScreenLiveActivityView(context: context)
+        }
+    }
+}
+
+/// Custom Apple Watch Smart Stack Live Activity matching the MacBook 3-Status Counter Strip
+/// (Blue running · Orange waiting · Green completed). Tapping any digit opens/cycles that status's chats on iPhone.
+private struct AntigravityWatchSmartStackLiveActivityView: View {
+    let context: ActivityViewContext<AntigravityActivityAttributes>
+
+    private var focusedCategory: String {
+        switch context.state.phase {
+        case "waitingForUser": return "waiting"
+        case "completed": return "completed"
+        default: return "running"
+        }
+    }
+
+    private var accent: Color {
+        LiveActivityStatusPalette.color(forPhase: context.state.phase)
+    }
+
+    private var chatDeepLink: URL {
+        makeWidgetChatDeepLinkURL(
+            chatId: context.state.primaryChatId,
+            title: context.state.primaryTitle,
+            projectName: context.state.primaryProject,
+            projectId: context.state.primaryProjectId,
+            phase: context.state.phase
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 5) {
+                watchStatusCounterButton(
+                    category: "running",
+                    count: context.state.runningCount,
+                    color: LiveActivityStatusPalette.running,
+                    isFocused: focusedCategory == "running" && context.state.runningCount > 0
+                )
+                watchStatusCounterButton(
+                    category: "waiting",
+                    count: context.state.waitingCount,
+                    color: LiveActivityStatusPalette.waiting,
+                    isFocused: focusedCategory == "waiting" && context.state.waitingCount > 0
+                )
+                watchStatusCounterButton(
+                    category: "completed",
+                    count: context.state.completedCount,
+                    color: LiveActivityStatusPalette.completed,
+                    isFocused: focusedCategory == "completed" && context.state.completedCount > 0
+                )
+            }
+
+            Button(intent: OpenFocusedChatLiveActivityIntent(chatId: context.state.primaryChatId)) {
+                HStack(spacing: 4.5) {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 5.5, height: 5.5)
+
+                    if context.state.focusedCategoryTotal > 1 {
+                        Text("\(context.state.focusedCategoryIndex)/\(context.state.focusedCategoryTotal)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(accent.opacity(0.2))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(accent.opacity(0.20))
                             .clipShape(Capsule())
                     }
-                }
 
-                Text(context.state.primaryTitle)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.94))
-                    .lineLimit(1)
-
-                HStack(spacing: 6) {
-                    Text(context.state.currentAction)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.68))
+                    Text("\(context.state.primaryProject) · \(context.state.primaryTitle)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
-                    Spacer()
-                    if context.state.activeSubagents > 0 {
-                        Text("+\(context.state.activeSubagents)")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.purple)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.purple.opacity(0.18))
-                            .clipShape(Capsule())
-                    }
-                    if context.state.stepCount > 0 {
-                        Text("step \(context.state.stepCount)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
+
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 23, maxHeight: 23, alignment: .leading)
+                .background(Color.white.opacity(0.08))
+                .clipShape(Capsule())
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .activityBackgroundTint(Color(red: 0.07, green: 0.08, blue: 0.10))
+        .activitySystemActionForegroundColor(accent)
+        .widgetURL(chatDeepLink)
+    }
 
-                HStack(spacing: 8) {
-                    if isWaiting {
-                        Button(intent: ApproveWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("Approve")
-                                    .font(.system(size: 11.5, weight: .bold))
-                            }
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Color.orange)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button(intent: StopWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("Stop")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Color.red.opacity(0.75))
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+    private func watchStatusCounterButton(
+        category: String,
+        count: Int,
+        color: Color,
+        isFocused: Bool
+    ) -> some View {
+        let isActive = count > 0
+        return Button(intent: CycleStatusChatLiveActivityIntent(category: category)) {
+            HStack(spacing: 5) {
+                ZStack {
+                    if isActive {
+                        Circle()
+                            .stroke(color.opacity(0.38), lineWidth: 1.5)
+                            .frame(width: 10.5, height: 10.5)
                     }
+                    Circle()
+                        .fill(isActive ? color : color.opacity(0.35))
+                        .frame(width: 6.5, height: 6.5)
+                }
+                .frame(width: 11, height: 11)
 
-                    Link(destination: chatDeepLink) {
+                Text("\(count)")
+                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.38))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isActive ? color.opacity(isFocused ? 0.28 : 0.16) : Color.white.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(
+                        isActive ? color.opacity(isFocused ? 0.85 : 0.42) : Color.white.opacity(0.09),
+                        lineWidth: isFocused ? 1.25 : 0.85
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AntigravityPhoneLockScreenLiveActivityView: View {
+    let context: ActivityViewContext<AntigravityActivityAttributes>
+
+    var body: some View {
+        let isWaiting = context.state.phase == "waitingForUser"
+        let isCompleted = context.state.phase == "completed"
+        let accent = LiveActivityStatusPalette.color(forPhase: context.state.phase)
+        let chatDeepLink = makeWidgetChatDeepLinkURL(
+            chatId: context.state.primaryChatId,
+            title: context.state.primaryTitle,
+            projectName: context.state.primaryProject,
+            projectId: context.state.primaryProjectId,
+            phase: context.state.phase
+        )
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: LiveActivityStatusPalette.symbol(forPhase: context.state.phase))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(accent)
+                Text(context.state.primaryProject)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if context.state.focusedCategoryTotal > 1 {
+                    Text("\(context.state.focusedCategoryIndex)/\(context.state.focusedCategoryTotal)")
+                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(accent.opacity(0.18))
+                        .clipShape(Capsule())
+                }
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    phoneCounterPill(
+                        category: "running",
+                        count: context.state.runningCount,
+                        color: LiveActivityStatusPalette.running
+                    )
+                    phoneCounterPill(
+                        category: "waiting",
+                        count: context.state.waitingCount,
+                        color: LiveActivityStatusPalette.waiting
+                    )
+                    phoneCounterPill(
+                        category: "completed",
+                        count: context.state.completedCount,
+                        color: LiveActivityStatusPalette.completed
+                    )
+                }
+            }
+
+            Text(context.state.primaryTitle)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.94))
+                .lineLimit(1)
+
+            HStack(spacing: 6) {
+                Text(context.state.currentAction)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                Spacer()
+                if context.state.activeSubagents > 0 {
+                    Text("+\(context.state.activeSubagents)")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.purple)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.purple.opacity(0.18))
+                        .clipShape(Capsule())
+                }
+                if context.state.stepCount > 0 {
+                    Text("step \(context.state.stepCount)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+
+            HStack(spacing: 8) {
+                if isWaiting {
+                    Button(intent: ApproveWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
                         HStack(spacing: 5) {
-                            Image(systemName: isWaiting ? "arrow.uturn.left" : "bubble.left.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(isWaiting ? "Reply" : "Open Chat")
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Approve")
+                                .font(.system(size: 11.5, weight: .bold))
+                        }
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(Color.orange)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if !isCompleted {
+                    Button(intent: StopWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Stop")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
-                        .background(Color.white.opacity(0.14))
+                        .background(Color.red.opacity(0.75))
                         .clipShape(Capsule())
                     }
-
-                    Link(destination: URL(string: "antigravity-remote://new-chat")!) {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.black)
-                            .frame(width: 34, height: 28)
-                            .background(accent)
-                            .clipShape(Capsule())
-                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(.top, 4)
+
+                Link(destination: chatDeepLink) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isWaiting ? "arrow.uturn.left" : "bubble.left.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(isWaiting ? "Reply" : "Open Chat")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(isCompleted ? .black : .white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(isCompleted ? LiveActivityStatusPalette.completed : Color.white.opacity(0.14))
+                    .clipShape(Capsule())
+                }
+
+                Link(destination: URL(string: "antigravity-remote://new-chat")!) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .frame(width: 34, height: 28)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .activityBackgroundTint(Color(red: 0.08, green: 0.09, blue: 0.11))
-            .activitySystemActionForegroundColor(accent)
-            .widgetURL(chatDeepLink)
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .activityBackgroundTint(Color(red: 0.08, green: 0.09, blue: 0.11))
+        .activitySystemActionForegroundColor(accent)
+        .widgetURL(chatDeepLink)
+    }
+
+    private func phoneCounterPill(category: String, count: Int, color: Color) -> some View {
+        let isActive = count > 0
+        return Button(intent: CycleStatusChatLiveActivityIntent(category: category)) {
+            HStack(spacing: 3.5) {
+                Circle()
+                    .fill(isActive ? color : color.opacity(0.35))
+                    .frame(width: 5.5, height: 5.5)
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isActive ? .white : .white.opacity(0.4))
+            }
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 3)
+            .background(isActive ? color.opacity(0.20) : Color.white.opacity(0.06))
+            .overlay(
+                Capsule()
+                    .strokeBorder(isActive ? color.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 0.75)
+            )
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+@available(iOS 18.0, *)
+struct AntigravityLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        AntigravityLiveActivityConfigurationFactory.make(useAdaptiveWatchFamily: true)
+            .supplementalActivityFamilies([.small])
+    }
+}
+
+struct AntigravityLegacyLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        AntigravityLiveActivityConfigurationFactory.make(useAdaptiveWatchFamily: false)
+    }
+}
+
+private enum AntigravityLiveActivityConfigurationFactory {
+    static func make(useAdaptiveWatchFamily: Bool) -> some WidgetConfiguration {
+        ActivityConfiguration(for: AntigravityActivityAttributes.self) { context in
+            if #available(iOS 18.0, *), useAdaptiveWatchFamily {
+                AntigravityLiveActivityAdaptiveBannerView(context: context)
+            } else {
+                AntigravityPhoneLockScreenLiveActivityView(context: context)
+            }
         } dynamicIsland: { context in
             let isWaiting = context.state.phase == "waitingForUser"
-            let accent: Color = isWaiting ? .orange : Color(red: 0.28, green: 0.68, blue: 1.0)
+            let isCompleted = context.state.phase == "completed"
+            let accent = LiveActivityStatusPalette.color(forPhase: context.state.phase)
             let islandChatDeepLink = makeWidgetChatDeepLinkURL(
                 chatId: context.state.primaryChatId,
                 title: context.state.primaryTitle,
@@ -348,7 +596,7 @@ struct AntigravityLiveActivityWidget: Widget {
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 5) {
-                        Image(systemName: isWaiting ? "exclamationmark.bubble.fill" : "sparkles")
+                        Image(systemName: LiveActivityStatusPalette.symbol(forPhase: context.state.phase))
                             .foregroundStyle(accent)
                         Text(context.state.primaryProject)
                             .font(.caption.weight(.bold))
@@ -356,9 +604,20 @@ struct AntigravityLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(isWaiting ? "Needs input" : "Step \(context.state.stepCount)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(accent)
+                    HStack(spacing: 5) {
+                        HStack(spacing: 2.5) {
+                            Circle().fill(LiveActivityStatusPalette.running).frame(width: 5, height: 5)
+                            Text("\(context.state.runningCount)").font(.caption2.weight(.bold).monospacedDigit())
+                        }
+                        HStack(spacing: 2.5) {
+                            Circle().fill(LiveActivityStatusPalette.waiting).frame(width: 5, height: 5)
+                            Text("\(context.state.waitingCount)").font(.caption2.weight(.bold).monospacedDigit())
+                        }
+                        HStack(spacing: 2.5) {
+                            Circle().fill(LiveActivityStatusPalette.completed).frame(width: 5, height: 5)
+                            Text("\(context.state.completedCount)").font(.caption2.weight(.bold).monospacedDigit())
+                        }
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -381,7 +640,7 @@ struct AntigravityLiveActivityWidget: Widget {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                            } else {
+                            } else if !isCompleted {
                                 Button(intent: StopWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
                                     Label("Stop", systemImage: "stop.fill")
                                         .font(.caption2.weight(.semibold))
@@ -396,10 +655,10 @@ struct AntigravityLiveActivityWidget: Widget {
                             Link(destination: islandChatDeepLink) {
                                 Label(isWaiting ? "Reply" : "Open", systemImage: isWaiting ? "arrow.uturn.left" : "bubble.left.fill")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(isCompleted ? .black : .white)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(Color.white.opacity(0.16))
+                                    .background(isCompleted ? LiveActivityStatusPalette.completed : Color.white.opacity(0.16))
                                     .clipShape(Capsule())
                             }
                             Link(destination: URL(string: "antigravity-remote://new-chat")!) {
@@ -418,14 +677,17 @@ struct AntigravityLiveActivityWidget: Widget {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                Image(systemName: isWaiting ? "exclamationmark.bubble.fill" : "sparkles")
+                Image(systemName: LiveActivityStatusPalette.symbol(forPhase: context.state.phase))
                     .foregroundStyle(accent)
             } compactTrailing: {
-                Text("\(context.state.activeCount)")
+                let displayCount = isWaiting
+                    ? context.state.waitingCount
+                    : (isCompleted ? context.state.completedCount : context.state.runningCount)
+                Text("\(max(1, displayCount))")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(accent)
             } minimal: {
-                Image(systemName: isWaiting ? "exclamationmark.bubble.fill" : "sparkles")
+                Image(systemName: LiveActivityStatusPalette.symbol(forPhase: context.state.phase))
                     .foregroundStyle(accent)
             }
             .widgetURL(islandChatDeepLink)

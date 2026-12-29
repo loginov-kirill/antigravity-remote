@@ -104,20 +104,16 @@ final class VoiceSiriPanelController {
         let fitting = hostingView.fittingSize
         let visible = screen.visibleFrame
 
-        let isFallbackCard: Bool
-        if case .copiedFallback = VoiceWakeManager.shared.phase {
-            isFallbackCard = true
-        } else {
-            isFallbackCard = false
-        }
-
-        let maxW: CGFloat = isFallbackCard ? 430 : 360
-        let maxH: CGFloat = isFallbackCard ? 180 : 72
-        let width = max(92, min(maxW, ceil(fitting.width)))
-        let height = max(36, min(maxH, ceil(fitting.height)))
+        let isCenteredChat = VoiceWakeManager.shared.isQuickNewChatSession
+        let maxW: CGFloat = isCenteredChat ? 420 : 360
+        let maxH: CGFloat = isCenteredChat ? 84 : 72
+        let width = max(isCenteredChat ? 188 : 92, min(maxW, ceil(fitting.width)))
+        let height = max(isCenteredChat ? 44 : 36, min(maxH, ceil(fitting.height)))
         let originX = round(visible.midX - width / 2.0)
-        // Float cleanly 30pt above the visible bottom edge / Dock so it never touches Dock icons
-        let originY = round(visible.minY + 30.0)
+        // Center on screen for Ctrl+Option quick Antigravity voice chat; otherwise float 30pt above the Dock
+        let originY = isCenteredChat
+            ? round(visible.midY - height / 2.0 + 24.0)
+            : round(visible.minY + 30.0)
 
         let target = NSRect(x: originX, y: originY, width: width, height: height)
         if panel.frame != target {
@@ -184,8 +180,6 @@ struct VoiceSiriOverlayView: View {
     @ObservedObject var voice: VoiceWakeManager
     var onLayoutChanged: () -> Void
 
-    @State private var didTapCopyButton: Bool = false
-
     private static let barWeights: [CGFloat] = [0.42, 0.72, 0.95, 1.0, 0.88, 0.64, 0.38]
 
     // SystemBlocks / HQ minimal palette tokens
@@ -194,111 +188,30 @@ struct VoiceSiriOverlayView: View {
     private let inkPrimary = Color(red: 0.953, green: 0.957, blue: 0.965)   // #F3F4F6
     private let inkMuted = Color(red: 0.631, green: 0.655, blue: 0.702)     // #A1A7B3
     private let accentBlue = Color(red: 0.231, green: 0.510, blue: 0.965)   // #3B82F6
+    private let accentCyan = Color(red: 0.133, green: 0.827, blue: 0.933)   // #22D3EE
     private let emeraldGreen = Color(red: 0.063, green: 0.725, blue: 0.506) // #10B981
     private let amberOrange = Color(red: 0.961, green: 0.620, blue: 0.043)  // #F59E0B
 
+    private var isCenteredNewChat: Bool { voice.isQuickNewChatSession }
+
     var body: some View {
-        if case .copiedFallback(let text, let reason) = voice.phase {
-            copiedFallbackCard(text: text, reason: reason)
-        } else if voice.phase.isOverlayVisible {
+        if voice.phase.isOverlayVisible {
             minimalCapsule
         } else {
             EmptyView()
         }
     }
 
-    private func copiedFallbackCard(text: String, reason: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Image(systemName: didTapCopyButton ? "checkmark.circle.fill" : "doc.on.clipboard")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(didTapCopyButton ? emeraldGreen : amberOrange)
-
-                Text(didTapCopyButton ? "Copied to clipboard" : reason)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(inkMuted)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                Button {
-                    didTapCopyButton = true
-                    voice.copyFallbackText(text)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: didTapCopyButton ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(didTapCopyButton ? "Copied" : "Copy")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(didTapCopyButton ? emeraldGreen : inkPrimary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(didTapCopyButton ? emeraldGreen.opacity(0.16) : Color.white.opacity(0.10))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(didTapCopyButton ? emeraldGreen.opacity(0.35) : Color.white.opacity(0.14), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Copy transcript to clipboard")
-
-                Button {
-                    voice.dismissFallbackOverlay()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.45))
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Close (Esc)")
-            }
-
-            ScrollView(.vertical, showsIndicators: true) {
-                Text(text)
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(inkPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            .frame(maxHeight: 84)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .frame(width: 400)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(surfaceColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(hairlineColor, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.42), radius: 12, x: 0, y: 4)
-        .padding(6)
-        .environment(\.colorScheme, .dark)
-        .onHover { hovering in
-            voice.setFallbackOverlayHovered(hovering)
-        }
-        .onAppear {
-            didTapCopyButton = false
-            DispatchQueue.main.async { onLayoutChanged() }
-        }
-        .onChange(of: voice.phase) { _, _ in
-            didTapCopyButton = false
-            DispatchQueue.main.async { onLayoutChanged() }
-        }
-    }
-
     private var minimalCapsule: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: isCenteredNewChat ? 11 : 9) {
             statusIndicator
+
+            if isCenteredNewChat {
+                Text("New Chat · Helium")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(inkPrimary)
+                    .lineLimit(1)
+            }
 
             switch voice.phase {
             case .listening:
@@ -338,7 +251,10 @@ struct VoiceSiriOverlayView: View {
                 EmptyView()
 
             case .copiedFallback:
-                EmptyView()
+                Text("Copied")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(inkPrimary)
+                    .lineLimit(1)
 
             case .cancelled:
                 EmptyView()
@@ -353,9 +269,9 @@ struct VoiceSiriOverlayView: View {
                 EmptyView()
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .frame(minHeight: 30)
+        .padding(.horizontal, isCenteredNewChat ? 16 : 12)
+        .padding(.vertical, isCenteredNewChat ? 10 : 7)
+        .frame(minHeight: isCenteredNewChat ? 38 : 30)
         .background(
             Capsule(style: .continuous)
                 .fill(surfaceColor)
@@ -377,8 +293,8 @@ struct VoiceSiriOverlayView: View {
         switch voice.phase {
         case .listening:
             Circle()
-                .fill(accentBlue)
-                .frame(width: 6, height: 6)
+                .fill(isCenteredNewChat ? accentCyan : accentBlue)
+                .frame(width: isCenteredNewChat ? 7 : 6, height: isCenteredNewChat ? 7 : 6)
         case .sending:
             OrbitalSpinner(color: inkPrimary.opacity(0.85), size: 11)
         case .sent:

@@ -1,5 +1,41 @@
 import Foundation
 
+enum AgentEngine: String, CaseIterable, Codable, Identifiable, Hashable {
+    case antigravity = "antigravity"
+    case claudeCode = "claude_code"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .antigravity: return "Antigravity"
+        case .claudeCode:  return "Claude Code"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .antigravity: return "AGY"
+        case .claudeCode:  return "Claude"
+        }
+    }
+
+    var opposite: AgentEngine {
+        self == .claudeCode ? .antigravity : .claudeCode
+    }
+
+    static func from(_ raw: String?, chatId: String? = nil) -> AgentEngine {
+        if let cid = chatId, cid.hasPrefix("cc:") {
+            return .claudeCode
+        }
+        let cleaned = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleaned == "claude_code" || cleaned == "claude" || cleaned == "claudecode" {
+            return .claudeCode
+        }
+        return .antigravity
+    }
+}
+
 enum ChatColorTag: String, CaseIterable, Codable, Identifiable, Hashable {
     case red
     case orange
@@ -44,6 +80,16 @@ enum ChatColorTag: String, CaseIterable, Codable, Identifiable, Hashable {
     }
 }
 
+struct PhoneOpenChatRequest: Codable, Equatable {
+    let seq: Int64
+    let chatId: String
+    let projectId: String?
+    let title: String?
+    let category: String?
+    let badge: String?
+    let tsMs: Int64?
+}
+
 struct WatchStatusResponse: Codable {
     let ok: Bool
     let seq: Int64?
@@ -61,6 +107,10 @@ struct WatchStatusResponse: Codable {
     let isCloudRuntime: Bool?
     let cloudFallbackURL: String?
     let unavailableMacTools: [String]?
+    let claudeCodeAvailable: Bool?
+    let defaultEngine: String?
+    let claudeCurrentModel: String?
+    let claudePermissionMode: String?
     let chats: [WatchChatItem]
     let recentChats: [WatchChatItem]
     let todayChats: [WatchChatItem]?
@@ -73,6 +123,7 @@ struct WatchStatusResponse: Codable {
     let chatDone: [String: Bool]?
     let walkTalkActive: Bool?
     let walkTalkSeq: Int64?
+    let phoneOpenRequest: PhoneOpenChatRequest?
 
     var reportsCloudRuntime: Bool {
         if isCloudRuntime == true { return true }
@@ -178,12 +229,13 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
     let isPinned: Bool?
     let colorTag: String?
     let isDone: Bool?
+    let engine: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, projectName, projectId, stepCount, activeSubagents
         case currentAction, actionIcon, phase, startedAt, lastModifiedAt
         case pendingQuestionText, errorText, summaryText, actionNeededText
-        case isPinned, colorTag, isDone
+        case isPinned, colorTag, isDone, engine
     }
 
     init(
@@ -204,7 +256,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         actionNeededText: String? = nil,
         isPinned: Bool? = nil,
         colorTag: String? = nil,
-        isDone: Bool? = nil
+        isDone: Bool? = nil,
+        engine: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -224,11 +277,13 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.isPinned = isPinned
         self.colorTag = colorTag
         self.isDone = isDone
+        self.engine = engine ?? (id.hasPrefix("cc:") ? "claude_code" : "antigravity")
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decode(String.self, forKey: .id)
+        let decodedId = try c.decode(String.self, forKey: .id)
+        self.id = decodedId
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Chat"
         self.projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? "Global"
         self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? ""
@@ -246,10 +301,14 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned)
         self.colorTag = try c.decodeIfPresent(String.self, forKey: .colorTag)
         self.isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone)
+        self.engine = try c.decodeIfPresent(String.self, forKey: .engine)
+            ?? (decodedId.hasPrefix("cc:") ? "claude_code" : "antigravity")
     }
 
     var pinned: Bool { isPinned ?? false }
     var done: Bool { isDone ?? false }
+    var resolvedEngine: AgentEngine { AgentEngine.from(engine, chatId: id) }
+    var isClaudeCode: Bool { resolvedEngine == .claudeCode }
     var resolvedColorTag: ChatColorTag? { ChatColorTag.from(colorTag) }
     var hasError: Bool {
         guard let errorText else { return false }
@@ -313,7 +372,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             actionNeededText: actionNeededText,
             isPinned: pinned,
             colorTag: colorTag,
-            isDone: isDone
+            isDone: isDone,
+            engine: engine
         )
     }
 
@@ -336,7 +396,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             actionNeededText: actionNeededText,
             isPinned: isPinned,
             colorTag: ChatColorTag.from(nextColor)?.rawValue,
-            isDone: isDone
+            isDone: isDone,
+            engine: engine
         )
     }
 
@@ -359,7 +420,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             actionNeededText: actionNeededText,
             isPinned: isPinned,
             colorTag: colorTag,
-            isDone: nextDone
+            isDone: nextDone,
+            engine: engine
         )
     }
 
@@ -382,7 +444,8 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             actionNeededText: nil,
             isPinned: isPinned,
             colorTag: colorTag,
-            isDone: isDone
+            isDone: isDone,
+            engine: engine
         )
     }
 
@@ -748,6 +811,7 @@ struct MessagesResponse: Codable {
 struct SendResponse: Codable {
     let ok: Bool
     let chatId: String?
+    let engine: String?
     let text: String?
     let transcribedOnly: Bool?
     let pinned: Bool?
@@ -823,14 +887,23 @@ struct WatchModelOption: Codable, Identifiable, Equatable, Hashable {
 
 struct ModelsResponse: Codable {
     let ok: Bool
+    let engine: String?
     let currentModel: String?
+    let permissionMode: String?
     let models: [WatchModelOption]?
+    let claudeAvailable: Bool?
+    let claudeCurrentModel: String?
+    let claudePermissionMode: String?
+    let claudeModels: [WatchModelOption]?
     let error: String?
 }
 
 struct SelectModelResponse: Codable {
     let ok: Bool
+    let engine: String?
+    let defaultEngine: String?
     let currentModel: String?
+    let permissionMode: String?
     let error: String?
 }
 
@@ -862,11 +935,21 @@ struct WatchSlashCommand: Codable, Identifiable, Equatable, Hashable {
         WatchSlashCommand(id: "cmd:learn", name: "learn", description: "Reflect on recent successes or corrections to capture reusable rules.", category: "command", source: "", icon: "lightbulb"),
         WatchSlashCommand(id: "cmd:boost", name: "boost", description: "Deep thinking, strategic planning, and rigorous verification.", category: "command", source: "", icon: "bolt.fill")
     ]
+
+    static let defaultClaudeBuiltIns: [WatchSlashCommand] = [
+        WatchSlashCommand(id: "cc:compact", name: "compact", description: "Compact conversation history to save context window.", category: "command", source: "claude", icon: "arrow.down.right.and.arrow.up.left"),
+        WatchSlashCommand(id: "cc:review", name: "review", description: "Review code changes and highlight potential bugs.", category: "command", source: "claude", icon: "magnifyingglass"),
+        WatchSlashCommand(id: "cc:security-review", name: "security-review", description: "Audit modified code for security vulnerabilities.", category: "command", source: "claude", icon: "lock.shield"),
+        WatchSlashCommand(id: "cc:init", name: "init", description: "Initialize or refresh CLAUDE.md project instructions.", category: "command", source: "claude", icon: "doc.badge.gearshape"),
+        WatchSlashCommand(id: "cc:pr-comments", name: "pr-comments", description: "Inspect and address pull request review comments.", category: "command", source: "claude", icon: "bubble.left.and.bubble.right")
+    ]
 }
 
 struct SlashCommandsResponse: Codable {
     let ok: Bool
+    let engine: String?
     let commands: [WatchSlashCommand]?
+    let claudeCommands: [WatchSlashCommand]?
     let error: String?
 }
 

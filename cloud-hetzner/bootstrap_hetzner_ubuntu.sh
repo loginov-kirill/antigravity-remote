@@ -210,9 +210,10 @@ chown -R "${CLOUD_USER}:${CLOUD_USER}" \
 
 loginctl enable-linger "${CLOUD_USER}" || true
 
-echo "==> [6/9] Installing uv/uvx and official Antigravity CLI (agy) for '${CLOUD_USER}'..."
+echo "==> [6/9] Installing uv/uvx, official Antigravity CLI (agy), and Claude Code CLI (claude) for '${CLOUD_USER}'..."
 su - "${CLOUD_USER}" -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
 su - "${CLOUD_USER}" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+su - "${CLOUD_USER}" -c 'curl -fsSL https://claude.ai/install.sh | bash || npm install -g @anthropic-ai/claude-code || true'
 
 SETTINGS_FILE="${CLOUD_HOME}/.gemini/antigravity-cli/settings.json"
 if [[ ! -f "${SETTINGS_FILE}" ]]; then

@@ -3,6 +3,7 @@ import Network
 import WatchKit
 import UserNotifications
 import WatchConnectivity
+import WidgetKit
 
 @MainActor
 final class BridgeClient: NSObject, ObservableObject {
@@ -15,6 +16,7 @@ final class BridgeClient: NSObject, ObservableObject {
     private static let cloudAuthTokenKey = "bridgeCloudAuthTokenV1"
     private static let cloudFallbackModeKey = "bridgeCloudFallbackModeV1"
     private static let savedPhasesKey = "watchSavedChatPhasesV1"
+    private var lastWidgetSnapshotSignature: String = ""
     static let bgRefreshTaskId = "com.solotounicorn.AntigravityWatch.refresh"
     nonisolated static let notificationStackThreadId = "antigravity-agents"
     private static let fallbackDefaultHost = ""
@@ -120,6 +122,7 @@ final class BridgeClient: NSObject, ObservableObject {
         super.init()
         configureNotifications()
         activateWatchConnectivity()
+        syncCredentialsToWidgetStore()
     }
 
     private func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
@@ -395,6 +398,13 @@ final class BridgeClient: NSObject, ObservableObject {
                 }
                 self.activeCount = sanitizedActive.filter(\.isLiveActive).count
                 self.waitingCount = sanitizedActive.filter(\.isWaiting).count
+                self.syncSnapshotToWidgetStore(
+                    hostName: decoded.hostName,
+                    isConnected: true,
+                    isCloudFallback: resolvedCloud,
+                    activeChats: sanitizedActive,
+                    recentChats: sanitizedRecent
+                )
 
                 // Haptic + Watch notification when a running agent finishes or asks a question
                 if hasCompletedFirstPoll {
@@ -773,13 +783,17 @@ final class BridgeClient: NSObject, ObservableObject {
         }
     }
 
-    func createChat(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
+    func createChat(projectId: String, text: String, engine: AgentEngine? = nil) async -> (ok: Bool, chatId: String?, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, nil, "Empty message") }
-        let bodyData = try? JSONSerialization.data(withJSONObject: [
+        var payload: [String: Any] = [
             "text": trimmed,
             "projectId": projectId
-        ])
+        ]
+        if let engine {
+            payload["engine"] = engine.rawValue
+        }
+        let bodyData = try? JSONSerialization.data(withJSONObject: payload)
 
         guard let res = await performWatchWriteWithFailover(
             pathAndQuery: "/api/chat/new",
@@ -803,13 +817,17 @@ final class BridgeClient: NSObject, ObservableObject {
         }
     }
 
-    func createChatWithVoice(projectId: String, audioData: Data, lang: String = "en-US") async -> (ok: Bool, chatId: String?, text: String?, error: String?) {
+    func createChatWithVoice(projectId: String, audioData: Data, lang: String = "en-US", engine: AgentEngine? = nil) async -> (ok: Bool, chatId: String?, text: String?, error: String?) {
         var comps = URLComponents()
         comps.path = "/api/chat/new/voice"
-        comps.queryItems = [
+        var qItems: [URLQueryItem] = [
             URLQueryItem(name: "projectId", value: projectId),
             URLQueryItem(name: "lang", value: lang)
         ]
+        if let engine {
+            qItems.append(URLQueryItem(name: "engine", value: engine.rawValue))
+        }
+        comps.queryItems = qItems
         guard let pathAndQuery = comps.string else {
             return (false, nil, nil, "Invalid URL")
         }
@@ -834,6 +852,41 @@ final class BridgeClient: NSObject, ObservableObject {
             WKInterfaceDevice.current().play(.failure)
             return (false, nil, decoded?.text, decoded?.error ?? "Failed to create chat")
         }
+    }
+
+    func handoffChat(chatId: String, projectId: String, targetEngine: AgentEngine) async -> (ok: Bool, chatId: String?, error: String?) {
+        let encoded = chatId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chatId
+        let bodyData = try? JSONSerialization.data(withJSONObject: [
+            "projectId": projectId,
+            "targetEngine": targetEngine.rawValue
+        ])
+        guard let res = await performWatchWriteWithFailover(
+            pathAndQuery: "/api/chat/\(encoded)/handoff",
+            contentType: "application/json",
+            body: bodyData,
+            timeout: 22.0
+        ) else {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
+        }
+
+        let decoded = try? JSONDecoder().decode(SendResponse.self, from: res.data)
+        if res.http.statusCode == 200, decoded?.ok == true {
+            WKInterfaceDevice.current().play(.success)
+            await refreshStatus()
+            let newCid = (decoded?.chatId?.isEmpty == false) ? decoded?.chatId : nil
+            return (true, newCid, nil)
+        } else {
+            WKInterfaceDevice.current().play(.failure)
+            return (false, nil, decoded?.error ?? "Failed to hand off chat")
+        }
+    }
+
+    func routeToChat(chatId: String) {
+        let clean = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        pendingDeepLinkChatId = clean
+        deepLinkNavigationRevision &+= 1
     }
 
     // MARK: - Watch Notifications & Background Refresh
@@ -985,7 +1038,158 @@ final class BridgeClient: NSObject, ObservableObject {
         if let mode = ctx["cloudFallbackMode"] as? String, !mode.isEmpty {
             self.cloudFallbackModeRaw = mode
         }
+        syncCredentialsToWidgetStore()
         Task { await self.refreshStatus() }
+    }
+
+    // MARK: - Shared Widget Store & Watch-to-iPhone Deep Link Handoff
+
+    func syncCredentialsToWidgetStore() {
+        let mode = CloudFallbackMode(rawValue: cloudFallbackModeRaw) ?? .auto
+        let creds = SharedBridgeCredentials(
+            hostAddress: hostAddress,
+            remoteURL: remoteURL,
+            authToken: authToken,
+            preferInternet: isUsingInternet,
+            cloudFallbackURL: cloudFallbackURL,
+            cloudAuthToken: cloudAuthToken,
+            cloudFallbackMode: mode
+        )
+        guard creds.isConfigured else { return }
+        SharedBridgeStore.saveCredentials(creds)
+    }
+
+    private func syncSnapshotToWidgetStore(
+        hostName: String,
+        isConnected: Bool,
+        isCloudFallback: Bool,
+        activeChats: [WatchChatItem],
+        recentChats: [WatchChatItem]
+    ) {
+        let summaryActive = activeChats.map {
+            SharedChatSummary(
+                id: $0.id,
+                title: $0.title,
+                projectName: $0.projectName,
+                projectId: $0.projectId,
+                phase: $0.phase,
+                currentAction: $0.currentAction,
+                stepCount: $0.stepCount,
+                activeSubagents: $0.activeSubagents,
+                pendingQuestionText: $0.pendingQuestionText
+            )
+        }
+        let summaryRecent = recentChats.prefix(6).map {
+            SharedChatSummary(
+                id: $0.id,
+                title: $0.title,
+                projectName: $0.projectName,
+                projectId: $0.projectId,
+                phase: $0.phase,
+                currentAction: $0.currentAction,
+                stepCount: $0.stepCount,
+                activeSubagents: $0.activeSubagents,
+                pendingQuestionText: $0.pendingQuestionText
+            )
+        }
+        let runningCnt = summaryActive.filter(\.isWorking).count
+        let waitingCnt = summaryActive.filter(\.isWaiting).count
+        let completedCnt = summaryActive.filter(\.isCompleted).count
+        let signature = "\(isConnected)|\(isCloudFallback)|\(runningCnt)|\(waitingCnt)|\(completedCnt)|"
+            + summaryActive.prefix(8).map { "\($0.id):\($0.phase):\($0.title)" }.joined(separator: ",")
+        let existing = SharedBridgeStore.loadSnapshot()
+        let snapshot = SharedWidgetSnapshot(
+            hostName: hostName.isEmpty ? "Mac" : hostName,
+            isConnected: isConnected,
+            isCloudFallback: isCloudFallback,
+            activeCount: runningCnt + waitingCnt,
+            runningCount: runningCnt,
+            waitingCount: waitingCnt,
+            completedCount: completedCnt,
+            activeChats: summaryActive,
+            recentChats: Array(summaryRecent),
+            projects: existing?.projects ?? [],
+            modelQuotas: existing?.modelQuotas ?? [],
+            accountTier: existing?.accountTier,
+            updatedAt: Date()
+        )
+        SharedBridgeStore.saveSnapshot(snapshot)
+        syncCredentialsToWidgetStore()
+        if signature != lastWidgetSnapshotSignature {
+            lastWidgetSnapshotSignature = signature
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    func handleWidgetURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "antigravity-watch" else { return }
+        let host = (url.host ?? "").lowercased()
+
+        if host == "status" {
+            let rawCat = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let cat = StatusCounterCategory.from(rawCat)
+            if let snap = SharedBridgeStore.loadSnapshot(),
+               let cycled = SharedBridgeStore.cycleNextChat(in: snap, category: cat)
+                   ?? SharedBridgeStore.resolveFocusedChat(in: snap).map({ ($0.chat, $0.index, $0.total) }) {
+                pendingDeepLinkChatId = cycled.chat.id
+                deepLinkNavigationRevision &+= 1
+                let badge = cycled.total > 1 ? "\(cycled.index)/\(cycled.total)" : ""
+                openChatOnPhone(
+                    chatId: cycled.chat.id,
+                    projectId: cycled.chat.projectId,
+                    title: cycled.chat.title,
+                    badge: badge
+                )
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            return
+        }
+
+        guard host == "chat" else { return }
+        let chatId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !chatId.isEmpty else { return }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let projectId = comps?.queryItems?.first(where: { $0.name == "project" })?.value ?? ""
+        let title = comps?.queryItems?.first(where: { $0.name == "title" })?.value ?? ""
+        let shouldOpenPhone = (comps?.queryItems?.first(where: { $0.name == "openPhone" })?.value ?? "1") != "0"
+
+        pendingDeepLinkChatId = chatId
+        deepLinkNavigationRevision &+= 1
+        if shouldOpenPhone {
+            openChatOnPhone(chatId: chatId, projectId: projectId, title: title)
+        }
+    }
+
+    func openChatOnPhone(chatId: String, projectId: String = "", title: String = "", badge: String = "") {
+        let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+
+        Task.detached(priority: .userInitiated) {
+            _ = await SharedBridgeAPI.requestOpenChatOnPhone(
+                chatId: cleanId,
+                projectId: projectId,
+                title: title,
+                badge: badge
+            )
+        }
+
+        guard WCSession.isSupported() else { return }
+        let wc = WCSession.default
+        guard wc.activationState == .activated else { return }
+        var payload: [String: Any] = [
+            "openChatOnPhone": cleanId,
+            "ts": Date().timeIntervalSince1970
+        ]
+        if !projectId.isEmpty { payload["projectId"] = projectId }
+        if !title.isEmpty { payload["title"] = title }
+        if !badge.isEmpty { payload["badge"] = badge }
+        if wc.isReachable {
+            wc.sendMessage(payload, replyHandler: nil) { _ in
+                wc.transferUserInfo(payload)
+            }
+        } else {
+            wc.transferUserInfo(payload)
+        }
     }
 }
 

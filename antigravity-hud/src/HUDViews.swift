@@ -163,26 +163,40 @@ struct HUDRootView: View {
     }
 
     private var isCloudActiveInUI: Bool {
-        !isClaudeMode && settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
+        settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
     }
 
     private var effectiveScope: HUDFleetScope {
         isCloudActiveInUI ? settings.hudFleetScope : .mac
     }
 
+    private var includeAGYInFeed: Bool {
+        settings.hudEngineFilter != .claudeCode
+    }
+
+    private var includeClaudeInFeed: Bool {
+        settings.hudEngineFilter != .antigravity
+    }
+
     private var combinedRunningCount: Int {
-        if isClaudeMode { return claudeMonitor.runningCount }
-        return monitor.runningCount + (isCloudActiveInUI ? cloudMonitor.runningCount : 0)
+        let agy = includeAGYInFeed ? monitor.runningCount : 0
+        let cc = includeClaudeInFeed ? claudeMonitor.runningCount : 0
+        let cloud = (isCloudActiveInUI && includeAGYInFeed) ? cloudMonitor.runningCount : 0
+        return agy + cc + cloud
     }
 
     private var combinedWaitingCount: Int {
-        if isClaudeMode { return claudeMonitor.waitingCount }
-        return monitor.waitingCount + (isCloudActiveInUI ? cloudMonitor.waitingCount : 0)
+        let agy = includeAGYInFeed ? monitor.waitingCount : 0
+        let cc = includeClaudeInFeed ? claudeMonitor.waitingCount : 0
+        let cloud = (isCloudActiveInUI && includeAGYInFeed) ? cloudMonitor.waitingCount : 0
+        return agy + cc + cloud
     }
 
     private var combinedCompletedCount: Int {
-        if isClaudeMode { return claudeMonitor.completedCount }
-        return monitor.completedCount + (isCloudActiveInUI ? cloudMonitor.completedCount : 0)
+        let agy = includeAGYInFeed ? monitor.completedCount : 0
+        let cc = includeClaudeInFeed ? claudeMonitor.completedCount : 0
+        let cloud = (isCloudActiveInUI && includeAGYInFeed) ? cloudMonitor.completedCount : 0
+        return agy + cc + cloud
     }
 
     private var combinedActiveCount: Int {
@@ -198,17 +212,10 @@ struct HUDRootView: View {
         }
     }
 
-    private var unifiedActiveItems: [ChatActivity] {
-        if isClaudeMode { return claudeMonitor.items }
-        guard isCloudActiveInUI && !cloudMonitor.activeItems.isEmpty else {
-            return monitor.items
-        }
-        if monitor.items.isEmpty {
-            return cloudMonitor.activeItems
-        }
-        return (monitor.items + cloudMonitor.activeItems).sorted { lhs, rhs in
-            let lRank = Self.phaseSortRank(lhs.phase)
-            let rRank = Self.phaseSortRank(rhs.phase)
+    private static func sortUnifiedActivities(_ list: [ChatActivity]) -> [ChatActivity] {
+        list.sorted { lhs, rhs in
+            let lRank = phaseSortRank(lhs.phase)
+            let rRank = phaseSortRank(rhs.phase)
             if lRank != rRank { return lRank < rRank }
             if lhs.lastModifiedAt != rhs.lastModifiedAt {
                 return lhs.lastModifiedAt > rhs.lastModifiedAt
@@ -217,15 +224,35 @@ struct HUDRootView: View {
         }
     }
 
+    private var unifiedMacItems: [ChatActivity] {
+        var combined: [ChatActivity] = []
+        if includeAGYInFeed { combined.append(contentsOf: monitor.items) }
+        if includeClaudeInFeed { combined.append(contentsOf: claudeMonitor.items) }
+        return combined.count <= 1 ? combined : Self.sortUnifiedActivities(combined)
+    }
+
+    private var unifiedActiveItems: [ChatActivity] {
+        var combined = unifiedMacItems
+        if isCloudActiveInUI && !cloudMonitor.activeItems.isEmpty {
+            let cloudFiltered = cloudMonitor.activeItems.filter { item in
+                if item.isClaudeCode { return includeClaudeInFeed }
+                return includeAGYInFeed
+            }
+            combined.append(contentsOf: cloudFiltered)
+        }
+        return combined.count <= 1 ? combined : Self.sortUnifiedActivities(combined)
+    }
+
     private var scopedActiveItems: [ChatActivity] {
-        if isClaudeMode { return claudeMonitor.items }
         switch effectiveScope {
         case .all:
             return unifiedActiveItems
         case .mac:
-            return monitor.items
+            return unifiedMacItems
         case .cloud:
-            return cloudMonitor.activeItems
+            return cloudMonitor.activeItems.filter { item in
+                item.isClaudeCode ? includeClaudeInFeed : includeAGYInFeed
+            }
         }
     }
 
@@ -431,11 +458,8 @@ struct HUDRootView: View {
                 }
             },
             onClearAllCompleted: {
-                if isClaudeMode {
-                    _ = claudeMonitor.clearAllCompleted()
-                    return
-                }
                 _ = monitor.clearAllCompleted()
+                _ = claudeMonitor.clearAllCompleted()
                 if isCloudActiveInUI {
                     _ = cloudMonitor.clearAllCompleted()
                 }
@@ -1167,37 +1191,48 @@ struct HUDRootView: View {
 
     private var quickNewChatDrawer: some View {
         let isCloudTarget = (newChatTargetRuntime == .cloud && isCloudActiveInUI)
-        let accent = isCloudTarget ? Color(red: 0.34, green: 0.78, blue: 1.0) : Color(red: 0.45, green: 0.65, blue: 1.0)
+        let isClaudeTarget = (newChatTargetRuntime == .claudeCode)
+        let accent: Color = isClaudeTarget
+            ? Color(red: 0.94, green: 0.58, blue: 0.38)
+            : (isCloudTarget ? Color(red: 0.34, green: 0.78, blue: 1.0) : Color(red: 0.45, green: 0.65, blue: 1.0))
+        let runtimeChoices: [ChatRuntimeSource] = isCloudActiveInUI
+            ? [.mac, .claudeCode, .cloud]
+            : [.mac, .claudeCode]
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                if isCloudActiveInUI {
-                    HStack(spacing: 2) {
-                        ForEach([ChatRuntimeSource.mac, ChatRuntimeSource.cloud], id: \.rawValue) { rt in
-                            let active = newChatTargetRuntime == rt
-                            Button {
-                                newChatTargetRuntime = rt
-                                reloadAvailableProjects(for: rt)
-                            } label: {
-                                HStack(spacing: 2.5) {
-                                    Image(systemName: rt == .cloud ? "icloud.fill" : "laptopcomputer")
-                                        .font(.system(size: 7.5, weight: .semibold))
-                                    Text(rt == .cloud ? "Cloud" : "Mac")
-                                        .font(.system(size: 9, weight: active ? .bold : .medium, design: .rounded))
-                                }
-                                .foregroundStyle(active ? .white : .white.opacity(0.55))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2.5)
-                                .background(active ? accent.opacity(0.32) : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                HStack(spacing: 2) {
+                    ForEach(runtimeChoices, id: \.rawValue) { rt in
+                        let active = newChatTargetRuntime == rt
+                        let rtIcon = rt == .cloud ? "icloud.fill" : (rt == .claudeCode ? "chevron.left.forwardslash.chevron.right" : "sparkles")
+                        let rtLabel = rt == .cloud ? "Cloud" : (rt == .claudeCode ? "Claude" : "AGY")
+                        Button {
+                            newChatTargetRuntime = rt
+                            if rt == .claudeCode {
+                                settings.agentProvider = .claudeCode
+                            } else if rt == .mac {
+                                settings.agentProvider = .antigravity
                             }
-                            .buttonStyle(.plain)
+                            reloadAvailableProjects(for: rt)
+                        } label: {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: rtIcon)
+                                    .font(.system(size: 7.5, weight: .semibold))
+                                Text(rtLabel)
+                                    .font(.system(size: 9, weight: active ? .bold : .medium, design: .rounded))
+                            }
+                            .foregroundStyle(active ? .white : .white.opacity(0.55))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2.5)
+                            .background(active ? accent.opacity(0.32) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(1.5)
-                    .background(Color.black.opacity(0.28))
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
+                .padding(1.5)
+                .background(Color.black.opacity(0.28))
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
 
                 Menu {
                     ForEach(availableProjects, id: \.id) { proj in
@@ -1306,7 +1341,11 @@ struct HUDRootView: View {
     private func toggleNewChatDrawer() {
         let opening = !isNewChatOpen
         if opening {
-            newChatTargetRuntime = (effectiveScope == .cloud && isCloudActiveInUI) ? .cloud : .mac
+            if effectiveScope == .cloud && isCloudActiveInUI {
+                newChatTargetRuntime = .cloud
+            } else {
+                newChatTargetRuntime = (settings.agentProvider == .claudeCode) ? .claudeCode : .mac
+            }
             reloadAvailableProjects(for: newChatTargetRuntime)
             newChatError = nil
         }
@@ -1332,12 +1371,12 @@ struct HUDRootView: View {
         newChatError = nil
         let targetProjectId = selectedProjectId
         let dispatchToCloud = (newChatTargetRuntime == .cloud && isCloudActiveInUI)
-        let dispatchToClaude = isClaudeMode
+        let dispatchToClaude = (newChatTargetRuntime == .claudeCode)
         Task {
             let ok: Bool
             let errMsg: String?
             if dispatchToClaude {
-                let cRes = claudeMonitor.openNewSession(prompt: text)
+                let cRes = await claudeMonitor.createChatInProject(projectId: targetProjectId, text: text)
                 ok = cRes.ok
                 errMsg = cRes.error
             } else if dispatchToCloud {
@@ -1936,23 +1975,34 @@ struct DockedStatusStripView: View {
         settings.agentProvider == .claudeCode
     }
 
+    private var includeAGY: Bool {
+        settings.hudEngineFilter != .claudeCode
+    }
+
+    private var includeClaude: Bool {
+        settings.hudEngineFilter != .antigravity
+    }
+
     private var includeCloud: Bool {
-        !isClaudeMode && settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
+        includeAGY && settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
     }
 
     private var runningTotal: Int {
-        if isClaudeMode { return claudeMonitor.runningCount }
-        return monitor.runningCount + (includeCloud ? cloudMonitor.runningCount : 0)
+        (includeAGY ? monitor.runningCount : 0)
+            + (includeClaude ? claudeMonitor.runningCount : 0)
+            + (includeCloud ? cloudMonitor.runningCount : 0)
     }
 
     private var waitingTotal: Int {
-        if isClaudeMode { return claudeMonitor.waitingCount }
-        return monitor.waitingCount + (includeCloud ? cloudMonitor.waitingCount : 0)
+        (includeAGY ? monitor.waitingCount : 0)
+            + (includeClaude ? claudeMonitor.waitingCount : 0)
+            + (includeCloud ? cloudMonitor.waitingCount : 0)
     }
 
     private var completedTotal: Int {
-        if isClaudeMode { return claudeMonitor.completedCount }
-        return monitor.completedCount + (includeCloud ? cloudMonitor.completedCount : 0)
+        (includeAGY ? monitor.completedCount : 0)
+            + (includeClaude ? claudeMonitor.completedCount : 0)
+            + (includeCloud ? cloudMonitor.completedCount : 0)
     }
 
     var body: some View {
@@ -1999,7 +2049,22 @@ struct DockedStatusStripView: View {
                 Divider()
             }
 
-            Menu("Agent App") {
+            Menu("Feed Engine Filter") {
+                ForEach(HUDEngineFilter.allCases) { filter in
+                    Button {
+                        settings.hudEngineFilter = filter
+                    } label: {
+                        HStack {
+                            Text(filter.shortLabel)
+                            if settings.hudEngineFilter == filter {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+
+            Menu("Default Launch Engine") {
                 ForEach(HUDAgentProvider.allCases) { provider in
                     Button {
                         settings.agentProvider = provider
@@ -2016,7 +2081,7 @@ struct DockedStatusStripView: View {
 
             Divider()
 
-            if cloudMonitor.isConfigured && !isClaudeMode {
+            if cloudMonitor.isConfigured {
                 Button {
                     settings.showCloudAgentsInHUD.toggle()
                 } label: {
@@ -2520,11 +2585,7 @@ struct ChatCardView: View {
 
                 // Inline Question Preview + Quick Reply for waitingForUser cards
                 if chat.phase == .waitingForUser {
-                    if chat.isClaudeCode {
-                        claudeWaitingSection
-                    } else {
-                        waitingQuestionSection
-                    }
+                    waitingQuestionSection
                 }
 
                 // Automatic 2-line TL;DR & Action Needed highlight for completed cards
@@ -2575,10 +2636,8 @@ struct ChatCardView: View {
             // Top-right contextual action buttons (Color Tag + Stop / Preview / Quick Reply + Dismiss)
             if showsActionButtons {
                 HStack(spacing: 4) {
-                    if !chat.isClaudeCode {
-                        colorTagMenuButton
-                        contextualSecondaryButton
-                    }
+                    colorTagMenuButton
+                    contextualSecondaryButton
 
                     if isHovered {
                         Button(action: onDismiss) {
@@ -3216,12 +3275,15 @@ struct ChatCardView: View {
         guard !isStopping else { return }
         isStopping = true
         let isCloud = chat.isCloud
+        let isClaude = chat.isClaudeCode
         let rawId = chat.backendConversationId
         let chatId = chat.id
         let projectId = chat.projectId
         Task {
             if isCloud {
                 _ = await cloudMonitor.stopConversation(rawChatId: rawId)
+            } else if isClaude {
+                _ = ClaudeCodeMonitor.shared.stopConversation(chatId: chatId)
             } else {
                 _ = await monitor.stopConversation(conversationId: chatId, projectId: projectId)
             }
@@ -3234,10 +3296,6 @@ struct ChatCardView: View {
     }
 
     private func togglePreview() {
-        if chat.isClaudeCode {
-            onSelect()
-            return
-        }
         let opening = !isPreviewExpanded
         cloudFollowUpError = nil
         withAnimation(.easeOut(duration: 0.16)) {
@@ -3273,7 +3331,7 @@ struct ChatCardView: View {
                 Task {
                     let text = monitor.fetchLastAssistantMessage(conversationId: chatId, appDataDir: dataDir)
                     await MainActor.run {
-                        previewText = text ?? ""
+                        previewText = text ?? chat.summaryText ?? ""
                         isLoadingPreview = false
                         onLayoutChanged()
                     }
@@ -3306,10 +3364,6 @@ struct ChatCardView: View {
     }
 
     private func toggleReplyDrawer() {
-        if chat.isClaudeCode {
-            onSelect()
-            return
-        }
         let opening = !isReplyOpen
         replyError = nil
         withAnimation(.easeOut(duration: 0.16)) {
@@ -3332,6 +3386,7 @@ struct ChatCardView: View {
         isSendingReply = true
         replyError = nil
         let isCloud = chat.isCloud
+        let isClaude = chat.isClaudeCode
         let rawId = chat.backendConversationId
         let chatId = chat.id
         let projectId = chat.projectId
@@ -3343,6 +3398,12 @@ struct ChatCardView: View {
                     projectId: projectId,
                     optionIndices: [index],
                     writeIn: ""
+                )
+            } else if isClaude {
+                res = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                    chatId: chatId,
+                    answers: [.init(optionIndices: [index], writeIn: "", skip: false)],
+                    action: "submit"
                 )
             } else {
                 res = await monitor.answerPendingQuestion(
@@ -3373,6 +3434,7 @@ struct ChatCardView: View {
         isSendingReply = true
         replyError = nil
         let isCloud = chat.isCloud
+        let isClaude = chat.isClaudeCode
         let rawId = chat.backendConversationId
         let chatId = chat.id
         let projectId = chat.projectId
@@ -3394,6 +3456,25 @@ struct ChatCardView: View {
                 if !ok {
                     let sendRes = await cloudMonitor.sendMessage(
                         rawChatId: rawId,
+                        projectId: projectId,
+                        text: trimmed
+                    )
+                    ok = sendRes.ok
+                    errMsg = sendRes.error
+                }
+            } else if isClaude {
+                if hasStructuredQuestion {
+                    let ans = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                        chatId: chatId,
+                        answers: [.init(optionIndices: [], writeIn: trimmed, skip: false)],
+                        action: "submit"
+                    )
+                    ok = ans.ok
+                    errMsg = ans.error
+                }
+                if !ok {
+                    let sendRes = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                        chatId: chatId,
                         projectId: projectId,
                         text: trimmed
                     )

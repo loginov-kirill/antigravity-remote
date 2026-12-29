@@ -26,9 +26,12 @@ mkdir -p \
   "$STATE_ROOT/docs-vault" \
   "$STATE_ROOT/dagu/dags" \
   "$STATE_ROOT/searxng" \
+  /srv/hq-boards/hq \
+  /srv/hq-boards/relocation \
   /var/backups/antigravity-litestream/lifelog \
   /var/backups/antigravity-litestream/day-copilot \
   /var/backups/antigravity-litestream/webhooks \
+  /var/backups/antigravity-litestream/personal-cfo \
   /var/backups/antigravity-restic
 
 chown -R agy:agy "$STATE_ROOT/webhooks" "$STATE_ROOT/docs-inbox" "$STATE_ROOT/docs-vault" 2>/dev/null || true
@@ -39,6 +42,10 @@ install -m 0755 "$SCRIPT_DIR/agy_doc_ocr_worker.py" "$OPS_ROOT/agy_doc_ocr_worke
 install -m 0644 "$SCRIPT_DIR/docker-compose.ops.yml" "$OPS_ROOT/docker-compose.ops.yml"
 install -m 0644 "$SCRIPT_DIR/litestream.yml" /etc/litestream.yml
 cp -f "$SCRIPT_DIR"/dags/*.yaml "$STATE_ROOT/dagu/dags/"
+if [ -d "$SCRIPT_DIR/hq-hub" ]; then
+  cp -f "$SCRIPT_DIR"/hq-hub/* /srv/hq-boards/hq/
+  chmod -R a+rX /srv/hq-boards
+fi
 
 # Prepare SearXNG config with a persistent random secret key (social scrapers disabled)
 SEARX_SETTINGS="$STATE_ROOT/searxng/settings.yml"
@@ -290,7 +297,76 @@ esac
 SECCLI
 chmod 0755 /usr/local/bin/agy-secrets
 
-# 6. Wire `/webhooks/*` into live /etc/caddy/Caddyfile
+# 5b. 24/7 Executive HQ Boards (Personal CFO :8765, Network & ROI :8768, Creator Studio :8787)
+cat >/etc/systemd/system/agy-cfo-board.service <<'UNIT'
+[Unit]
+Description=Personal CFO & Strategic Wealth Advisor Dashboard (127.0.0.1:8765)
+After=network-online.target
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/personal-cfo
+Environment=HOME=/home/agy
+Environment=TZ=Asia/Ho_Chi_Minh
+ExecStart=/home/agy/Projects/personal-cfo/cfo.sh serve --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=4
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat >/etc/systemd/system/agy-network-board.service <<'UNIT'
+[Unit]
+Description=Day Copilot Network Health & ROI Board (127.0.0.1:8768)
+After=network-online.target
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/day-copilot
+EnvironmentFile=-/etc/antigravity-cloud/cloud.env
+Environment=HOME=/home/agy
+Environment=TZ=Asia/Ho_Chi_Minh
+Environment=DAY_COPILOT_DATA_DIR=/var/lib/antigravity-cloud/day-copilot
+ExecStart=/usr/bin/python3 -m day_copilot network-serve --host 127.0.0.1 --port 8768
+Restart=always
+RestartSec=4
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat >/etc/systemd/system/agy-studio-board.service <<'UNIT'
+[Unit]
+Description=Agent Social Studio / Reels Workbench Dashboard (127.0.0.1:8787)
+After=network-online.target
+
+[Service]
+Type=simple
+User=agy
+Group=agy
+WorkingDirectory=/home/agy/Projects/social-media
+Environment=HOME=/home/agy
+Environment=TZ=Asia/Ho_Chi_Minh
+Environment=FLOW_OUTPUT_DIR=/home/agy/Projects/social-media/output
+Environment=FLOW_SCREENSHOT_DIR=/home/agy/Projects/social-media/screenshots
+Environment=FLOW_CHROME_USER_DATA_DIR=/home/agy/.config/google-flow-chrome
+ExecStart=/home/agy/Projects/social-media/.venv/bin/reels-workbench serve --host 127.0.0.1 --port 8787
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# 6. Wire `/webhooks/*` and `*.hq.solotounicorn.com` into live /etc/caddy/Caddyfile
 if [ -f /etc/caddy/Caddyfile ]; then
   install -m 0644 "$SCRIPT_DIR/Caddyfile" /etc/caddy/Caddyfile
   AGY_DOM="localhost"
@@ -308,6 +384,9 @@ systemctl daemon-reload
 systemctl enable --now agy-webhook-hub.service
 systemctl enable --now agy-litestream.service
 systemctl enable --now agy-dagu.service
+systemctl enable --now agy-cfo-board.service
+systemctl enable --now agy-network-board.service
+systemctl enable --now agy-studio-board.service
 systemctl enable --now agy-restic-backup.timer
 systemctl enable --now agy-doc-ocr.timer
 

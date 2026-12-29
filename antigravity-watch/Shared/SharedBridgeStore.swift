@@ -369,6 +369,7 @@ public struct SharedModelQuota: Codable, Identifiable, Equatable, Hashable, Send
     public static func deriveShortName(from fullName: String) -> String {
         let lower = fullName.lowercased()
         if lower.contains("neon") { return "Neon" }
+        if lower.contains("helium") { return "Helium" }
         if lower.contains("hydrogen") { return "Hydrogen" }
         if lower.contains("carbon") { return "Carbon" }
         if lower.contains("pro") { return "Pro" }
@@ -378,7 +379,62 @@ public struct SharedModelQuota: Codable, Identifiable, Equatable, Hashable, Send
             .replacingOccurrences(of: "Gemini 4 ", with: "")
             .replacingOccurrences(of: "Gemini 3 ", with: "")
             .replacingOccurrences(of: "Gemini 2.5 ", with: "")
+            .replacingOccurrences(of: "Gemini ", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+public enum StatusCounterCategory: String, Codable, CaseIterable, Identifiable, Sendable {
+    case running
+    case waiting
+    case completed
+
+    public var id: String { rawValue }
+
+    public static func from(_ raw: String) -> StatusCounterCategory {
+        StatusCounterCategory(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? .running
+    }
+
+    public func matches(_ chat: SharedChatSummary) -> Bool {
+        switch self {
+        case .running:
+            return chat.isWorking
+        case .waiting:
+            return chat.isWaiting
+        case .completed:
+            return chat.isCompleted
+        }
+    }
+}
+
+public struct SharedStatusCycleState: Codable, Equatable, Sendable {
+    public var focusedChatId: String
+    public var focusedCategory: String
+    public var lastByCategory: [String: String]
+    public var updatedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case focusedChatId, focusedCategory, lastByCategory, updatedAt
+    }
+
+    public init(
+        focusedChatId: String = "",
+        focusedCategory: String = "",
+        lastByCategory: [String: String] = [:],
+        updatedAt: Date = Date()
+    ) {
+        self.focusedChatId = focusedChatId
+        self.focusedCategory = focusedCategory
+        self.lastByCategory = lastByCategory
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.focusedChatId = try c.decodeIfPresent(String.self, forKey: .focusedChatId) ?? ""
+        self.focusedCategory = try c.decodeIfPresent(String.self, forKey: .focusedCategory) ?? ""
+        self.lastByCategory = try c.decodeIfPresent([String: String].self, forKey: .lastByCategory) ?? [:]
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 
@@ -388,7 +444,9 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
     public var isCloudFallback: Bool
     public var unavailableMacToolsSummary: String?
     public var activeCount: Int
+    public var runningCount: Int
     public var waitingCount: Int
+    public var completedCount: Int
     public var localPortsCount: Int
     public var activeDevTunnelsCount: Int
     public var activeChats: [SharedChatSummary]
@@ -400,7 +458,7 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case hostName, isConnected, isCloudFallback, unavailableMacToolsSummary
-        case activeCount, waitingCount
+        case activeCount, runningCount, waitingCount, completedCount
         case localPortsCount, activeDevTunnelsCount
         case activeChats, recentChats, projects, modelQuotas
         case accountTier, updatedAt
@@ -412,7 +470,9 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
         isCloudFallback: Bool = false,
         unavailableMacToolsSummary: String? = nil,
         activeCount: Int = 0,
+        runningCount: Int? = nil,
         waitingCount: Int = 0,
+        completedCount: Int? = nil,
         localPortsCount: Int = 0,
         activeDevTunnelsCount: Int = 0,
         activeChats: [SharedChatSummary] = [],
@@ -428,6 +488,8 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
         self.unavailableMacToolsSummary = unavailableMacToolsSummary
         self.activeCount = activeCount
         self.waitingCount = waitingCount
+        self.runningCount = runningCount ?? activeChats.filter(\.isWorking).count
+        self.completedCount = completedCount ?? activeChats.filter(\.isCompleted).count
         self.localPortsCount = localPortsCount
         self.activeDevTunnelsCount = activeDevTunnelsCount
         self.activeChats = activeChats
@@ -444,16 +506,39 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
         self.isConnected = try c.decodeIfPresent(Bool.self, forKey: .isConnected) ?? false
         self.isCloudFallback = try c.decodeIfPresent(Bool.self, forKey: .isCloudFallback) ?? false
         self.unavailableMacToolsSummary = try c.decodeIfPresent(String.self, forKey: .unavailableMacToolsSummary)
-        self.activeCount = try c.decodeIfPresent(Int.self, forKey: .activeCount) ?? 0
-        self.waitingCount = try c.decodeIfPresent(Int.self, forKey: .waitingCount) ?? 0
+        let decodedChats = try c.decodeIfPresent([SharedChatSummary].self, forKey: .activeChats) ?? []
+        let decodedActive = try c.decodeIfPresent(Int.self, forKey: .activeCount) ?? 0
+        let decodedWaiting = try c.decodeIfPresent(Int.self, forKey: .waitingCount) ?? decodedChats.filter(\.isWaiting).count
+        self.activeCount = decodedActive
+        self.waitingCount = decodedWaiting
+        self.runningCount = try c.decodeIfPresent(Int.self, forKey: .runningCount)
+            ?? (decodedChats.isEmpty ? max(0, decodedActive - decodedWaiting) : decodedChats.filter(\.isWorking).count)
+        self.completedCount = try c.decodeIfPresent(Int.self, forKey: .completedCount)
+            ?? decodedChats.filter(\.isCompleted).count
         self.localPortsCount = try c.decodeIfPresent(Int.self, forKey: .localPortsCount) ?? 0
         self.activeDevTunnelsCount = try c.decodeIfPresent(Int.self, forKey: .activeDevTunnelsCount) ?? 0
-        self.activeChats = try c.decodeIfPresent([SharedChatSummary].self, forKey: .activeChats) ?? []
+        self.activeChats = decodedChats
         self.recentChats = try c.decodeIfPresent([SharedChatSummary].self, forKey: .recentChats) ?? []
         self.projects = try c.decodeIfPresent([SharedProjectSummary].self, forKey: .projects) ?? []
         self.modelQuotas = try c.decodeIfPresent([SharedModelQuota].self, forKey: .modelQuotas) ?? []
         self.accountTier = try c.decodeIfPresent(String.self, forKey: .accountTier)
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public var effectiveRunningCount: Int {
+        max(runningCount, activeChats.filter(\.isWorking).count)
+    }
+
+    public var effectiveWaitingCount: Int {
+        max(waitingCount, activeChats.filter(\.isWaiting).count)
+    }
+
+    public var effectiveCompletedCount: Int {
+        max(completedCount, activeChats.filter(\.isCompleted).count)
+    }
+
+    public func candidates(for category: StatusCounterCategory) -> [SharedChatSummary] {
+        activeChats.filter { category.matches($0) }
     }
 
     public static let placeholder = SharedWidgetSnapshot(
@@ -512,6 +597,7 @@ public enum SharedBridgeStore {
     private static let fallbackTeamPrefix = ""
     private static let credentialsAccount = "bridgeCredentialsV1"
     private static let snapshotAccount = "widgetSnapshotV1"
+    private static let cycleStateAccount = "statusCycleStateV1"
 
     private static let lock = NSLock()
     private static var cachedAccessGroup: String??
@@ -665,6 +751,77 @@ public enum SharedBridgeStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(SharedWidgetSnapshot.self, from: data)
+    }
+
+    // MARK: - MacBook-Style 3-Status Counter Cycle State (Blue Running · Orange Waiting · Green Completed)
+
+    public static func saveCycleState(_ state: SharedStatusCycleState) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(state) else { return }
+        writeData(data, account: cycleStateAccount)
+    }
+
+    public static func loadCycleState() -> SharedStatusCycleState {
+        guard let data = readData(account: cycleStateAccount) else {
+            return SharedStatusCycleState()
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(SharedStatusCycleState.self, from: data)) ?? SharedStatusCycleState()
+    }
+
+    public static func cycleNextChat(
+        in snapshot: SharedWidgetSnapshot,
+        category: StatusCounterCategory
+    ) -> (chat: SharedChatSummary, index: Int, total: Int)? {
+        let candidates = snapshot.candidates(for: category)
+        guard !candidates.isEmpty else { return nil }
+
+        var state = loadCycleState()
+        let prevId = state.lastByCategory[category.rawValue] ?? state.focusedChatId
+        let chosenIndex: Int
+        if candidates.count == 1 {
+            chosenIndex = 0
+        } else if !prevId.isEmpty,
+                  let idx = candidates.firstIndex(where: { $0.id == prevId }) {
+            chosenIndex = (idx + 1) % candidates.count
+        } else {
+            chosenIndex = 0
+        }
+
+        let chosen = candidates[chosenIndex]
+        state.focusedChatId = chosen.id
+        state.focusedCategory = category.rawValue
+        state.lastByCategory[category.rawValue] = chosen.id
+        state.updatedAt = Date()
+        saveCycleState(state)
+        return (chosen, chosenIndex + 1, candidates.count)
+    }
+
+    public static func resolveFocusedChat(
+        in snapshot: SharedWidgetSnapshot
+    ) -> (chat: SharedChatSummary, category: StatusCounterCategory, index: Int, total: Int)? {
+        let allRelevant = snapshot.activeChats.filter { $0.isWaiting || $0.isCompleted || $0.isWorking }
+        guard !allRelevant.isEmpty else { return nil }
+
+        let state = loadCycleState()
+        if !state.focusedChatId.isEmpty,
+           let matched = allRelevant.first(where: { $0.id == state.focusedChatId }) {
+            let cat: StatusCounterCategory = matched.isWaiting ? .waiting : (matched.isCompleted ? .completed : .running)
+            let list = snapshot.candidates(for: cat)
+            let idx = (list.firstIndex(where: { $0.id == matched.id }) ?? 0) + 1
+            return (matched, cat, idx, max(1, list.count))
+        }
+
+        let primary = allRelevant.first(where: { $0.isWaiting })
+            ?? allRelevant.first(where: { $0.isCompleted })
+            ?? allRelevant.first(where: { $0.isRunning })
+            ?? allRelevant[0]
+        let cat: StatusCounterCategory = primary.isWaiting ? .waiting : (primary.isCompleted ? .completed : .running)
+        let list = snapshot.candidates(for: cat)
+        let idx = (list.firstIndex(where: { $0.id == primary.id }) ?? 0) + 1
+        return (primary, cat, idx, max(1, list.count))
     }
 }
 
@@ -1072,6 +1229,7 @@ public enum SharedBridgeAPI {
         let hostName = (obj["hostName"] as? String) ?? existing?.hostName ?? "Mac"
         let activeCount = (obj["activeCount"] as? Int) ?? 0
         let waitingCount = (obj["waitingCount"] as? Int) ?? 0
+        let serverCompletedCount = obj["completedCount"] as? Int
         let localPortsCount = (obj["localPortsCount"] as? Int) ?? 0
         let activeDevTunnelsCount = (obj["activeDevTunnelsCount"] as? Int) ?? 0
         let runtimeRole = (obj["runtimeRole"] as? String)?.lowercased() ?? ""
@@ -1087,8 +1245,8 @@ public enum SharedBridgeAPI {
             ? (unavailableList.isEmpty ? MacOnlyToolsCatalog.compactSummary : unavailableList.joined(separator: ", "))
             : nil
 
-        let parseChats: ([[String: Any]]?) -> [SharedChatSummary] = { arr in
-            (arr ?? []).prefix(8).compactMap { item in
+        let parseChats: ([[String: Any]]?, Int) -> [SharedChatSummary] = { arr, cap in
+            (arr ?? []).prefix(cap).compactMap { item in
                 guard let id = item["id"] as? String else { return nil }
                 let phase = (item["phase"] as? String) ?? "idle"
                 let rawAction = (item["currentAction"] as? String) ?? ""
@@ -1108,8 +1266,10 @@ public enum SharedBridgeAPI {
             }
         }
 
-        let activeChats = parseChats(obj["chats"] as? [[String: Any]])
-        let recentChats = parseChats(obj["recentChats"] as? [[String: Any]])
+        let activeChats = parseChats(obj["chats"] as? [[String: Any]], 40)
+        let recentChats = parseChats(obj["recentChats"] as? [[String: Any]], 8)
+        let runningCount = max(activeChats.filter(\.isWorking).count, max(0, activeCount - waitingCount))
+        let completedCount = serverCompletedCount ?? activeChats.filter(\.isCompleted).count
 
         let projects: [SharedProjectSummary] = ((obj["projects"] as? [[String: Any]]) ?? []).prefix(12).compactMap { p in
             guard let name = p["name"] as? String else { return nil }
@@ -1130,7 +1290,9 @@ public enum SharedBridgeAPI {
             isCloudFallback: isCloud,
             unavailableMacToolsSummary: unavailableSummary,
             activeCount: activeCount,
+            runningCount: runningCount,
             waitingCount: waitingCount,
+            completedCount: completedCount,
             localPortsCount: localPortsCount,
             activeDevTunnelsCount: activeDevTunnelsCount,
             activeChats: activeChats,
@@ -1346,5 +1508,35 @@ public enum SharedBridgeAPI {
             return (true, cid?.isEmpty == false ? cid : nil, nil)
         }
         return (false, nil, (obj["error"] as? String) ?? "Failed to upload file")
+    }
+
+    public static func requestOpenChatOnPhone(
+        chatId: String,
+        projectId: String = "",
+        title: String = "",
+        category: String = "",
+        badge: String = ""
+    ) async -> Bool {
+        let cleanId = chatId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return false }
+        let payload: [String: Any] = [
+            "chatId": cleanId,
+            "projectId": projectId,
+            "title": title,
+            "category": category,
+            "badge": badge
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let res = await performWithFailover(
+                pathAndQuery: "/api/phone/open-chat",
+                method: "POST",
+                contentType: "application/json; charset=utf-8",
+                body: body,
+                timeout: 6.0
+              ) else {
+            return false
+        }
+        let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
+        return res.statusCode == 200 && (obj["ok"] as? Bool) == true
     }
 }

@@ -60,9 +60,9 @@ final class QuotaBurnMonitor: ObservableObject {
     }
 
     static let quickSwitchPresets: [QuickModelPreset] = [
-        QuickModelPreset(id: "carbon-high", shortLabel: "Carbon High", fullModelName: "Gemini 4 Carbon (High)", isThirdPartyPool: false),
-        QuickModelPreset(id: "neon-high", shortLabel: "Neon High", fullModelName: "Gemini 4 Neon (High)", isThirdPartyPool: false),
-        QuickModelPreset(id: "hydrogen-med", shortLabel: "Hydrogen Med", fullModelName: "Gemini 4 Hydrogen (Medium)", isThirdPartyPool: false),
+        QuickModelPreset(id: "carbon-high", shortLabel: "Carbon High", fullModelName: "Gemini Carbon (High)", isThirdPartyPool: false),
+        QuickModelPreset(id: "neon-high", shortLabel: "Neon High", fullModelName: "Gemini Neon (High)", isThirdPartyPool: false),
+        QuickModelPreset(id: "hydrogen-med", shortLabel: "Hydrogen Med", fullModelName: "Gemini Hydrogen (Medium)", isThirdPartyPool: false),
         QuickModelPreset(id: "opus-high", shortLabel: "Opus 5.5", fullModelName: "Claude Opus 5.5 (High)", isThirdPartyPool: true),
         QuickModelPreset(id: "sonnet-high", shortLabel: "Sonnet 5.5", fullModelName: "Claude Sonnet 5.5 (High)", isThirdPartyPool: true)
     ]
@@ -494,6 +494,7 @@ final class QuotaBurnMonitor: ObservableObject {
 
     private static func shortModelLabel(for name: String) -> String {
         let cleaned = name.replacingOccurrences(of: "Gemini 4 ", with: "")
+            .replacingOccurrences(of: "Gemini ", with: "")
             .replacingOccurrences(of: "Claude ", with: "")
         return cleaned
     }

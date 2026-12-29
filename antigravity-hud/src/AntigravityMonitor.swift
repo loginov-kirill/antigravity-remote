@@ -79,9 +79,14 @@ final class AntigravityMonitor: ObservableObject {
     private var lastKnownPinnedSignature: [String] = []
     private var lastKnownRestoredSignature: [String: Int64] = [:]
     private var cachedConfiguredProjectsById: [String: ConfiguredProject] = [:]
+    private var cachedConfiguredProjectsList: [ConfiguredProject] = []
+    private var lastConfiguredProjectsScanUptime: TimeInterval = 0
     private var cachedConfiguredProjectFileCache: [String: (mtimeMs: Int64, project: ConfiguredProject)] = [:]
     private var cachedSidecarConfigMTimeMs: Int64 = -1
     private var cachedSidecarProjectIds: Set<String> = []
+    private var cachedSidecarNames: Set<String> = []
+    private var lastSidecarNamesScanUptime: TimeInterval = 0
+    private var workspacePathMatchCache: [String: (projectId: String, projectName: String, isAutomation: Bool)] = [:]
     private var lastKnownProjectsSignature: [String] = []
 
     private struct CachedOutcomeSummary {
@@ -289,6 +294,9 @@ final class AntigravityMonitor: ObservableObject {
             updated.colorTag = normalized
             return updated
         }
+        if ClaudeCodeMonitor.isClaudeChatId(conversationId) {
+            ClaudeCodeMonitor.shared.applyExternalColorOrDoneChange(chatId: conversationId)
+        }
 
         WatchBridgeServer.shared.broadcastStatusUpdate()
         if syncToDesktop {
@@ -358,6 +366,9 @@ final class AntigravityMonitor: ObservableObject {
             var updated = item
             updated.isDone = done
             return updated
+        }
+        if ClaudeCodeMonitor.isClaudeChatId(conversationId) {
+            ClaudeCodeMonitor.shared.applyExternalColorOrDoneChange(chatId: conversationId)
         }
 
         WatchBridgeServer.shared.broadcastStatusUpdate()
@@ -432,24 +443,47 @@ final class AntigravityMonitor: ObservableObject {
         return (sourceTypeCF as String) == (kIOPSBatteryPowerValue as String)
     }
 
+    nonisolated static func currentBatteryPercentage() -> Int? {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
+            return nil
+        }
+        for src in list {
+            if let desc = IOPSGetPowerSourceDescription(snapshot, src)?.takeUnretainedValue() as? [String: Any],
+               let cur = desc[kIOPSCurrentCapacityKey as String] as? Int,
+               let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
+               maxCap > 0 {
+                return Int((Double(cur) / Double(maxCap) * 100.0).rounded())
+            }
+        }
+        return nil
+    }
+
     func updateSleepAssertion() {
         let now = Date()
         let keepForAgents = HUDSettings.shared.preventSleepWhileActive && activeCount > 0
         let keepForWalkTalk = WalkAndTalkEngine.shared.isSessionActive
-        if keepForAgents || keepForWalkTalk {
+        let onBattery = Self.isRunningOnBatteryPower()
+        let batteryPct = Self.currentBatteryPercentage() ?? 100
+        let hasActiveMobileSession = WatchBridgeServer.shared.hasRecentRemoteClientActivity(within: 20 * 60)
+            && (!onBattery || batteryPct >= 15)
+        if keepForAgents || keepForWalkTalk || hasActiveMobileSession {
             lastActiveWorkAt = now
         }
 
         let remoteDesired = HUDSettings.shared.keepAwakeForRemoteAccess && RemoteTunnelManager.shared.isTunnelEnabled
-        let onBattery = Self.isRunningOnBatteryPower()
         let keepForRemote: Bool
         if !remoteDesired {
             keepForRemote = false
         } else if !onBattery {
             // AC Power: keep CPU & network reachable for iPhone/Watch while allowing display sleep.
             keepForRemote = true
+        } else if hasActiveMobileSession {
+            // Battery Power with active iPhone/Watch connection (SSE stream or recent mobile request) and >=15% charge:
+            // never put MacBook to sleep mid-session while the user is actively reading/composing on mobile.
+            keepForRemote = true
         } else {
-            // Battery Power: hand off idle sessions to 24/7 Cloud Server after a short grace window
+            // Battery Power (idle): hand off idle sessions to 24/7 Cloud Server after a short grace window
             // so the MacBook sleeps cleanly in a backpack instead of draining battery for hours.
             let hasCloudFallback = RemoteTunnelManager.shared.normalizedCloudFallbackURL() != nil
             let graceWindow = hasCloudFallback
@@ -603,9 +637,116 @@ final class AntigravityMonitor: ObservableObject {
         }
     }
 
-    // MARK: - Artifacts & Git Diff
+    // MARK: - Artifacts, Git Diff & Multi-Engine Workspace Mapping
+
+    func invalidateConfiguredProjectsCache() {
+        lastConfiguredProjectsScanUptime = 0
+        lastSidecarNamesScanUptime = 0
+        workspacePathMatchCache.removeAll(keepingCapacity: true)
+    }
+
+    func matchProjectForWorkspacePath(_ cwd: String) -> (projectId: String, projectName: String, isAutomation: Bool) {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if trimmed.isEmpty || trimmed == home {
+            return ("outside-of-project", "Global", false)
+        }
+        if trimmed.contains("/Claude/scratch-workspaces/") {
+            return ("path:scratch", "Scratch", false)
+        }
+        // Refresh project list if TTL expired (which clears workspacePathMatchCache on any change)
+        _ = loadConfiguredProjects()
+        if let memo = workspacePathMatchCache[trimmed] {
+            return memo
+        }
+
+        let cleanCwd = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let configured = cachedConfiguredProjectsList.filter { !$0.isArchived }
+
+        // Exact or deepest ancestor workspace match against Antigravity configured projects
+        var bestMatch: (proj: ConfiguredProject, depth: Int)? = nil
+        for proj in configured {
+            guard let wp = proj.workspacePath, !wp.isEmpty else { continue }
+            let cleanWp = URL(fileURLWithPath: wp).standardizedFileURL.path
+            if cleanCwd == cleanWp || cleanCwd.hasPrefix(cleanWp + "/") {
+                let depth = cleanWp.count
+                if bestMatch == nil || depth > bestMatch!.depth {
+                    bestMatch = (proj, depth)
+                }
+            }
+        }
+        if let matched = bestMatch?.proj {
+            let result = (matched.id, matched.name, matched.isAutomation)
+            workspacePathMatchCache[trimmed] = result
+            return result
+        }
+
+        // Check `~/Projects/<folder>` convention so non-configured repos group cleanly by repo root
+        let projectsRoot = "\(home)/Projects/"
+        if cleanCwd.hasPrefix(projectsRoot) {
+            let rel = String(cleanCwd.dropFirst(projectsRoot.count))
+            let topFolder = rel.split(separator: "/").first.map(String.init) ?? rel
+            if !topFolder.isEmpty {
+                if let byName = configured.first(where: { $0.name.caseInsensitiveCompare(topFolder) == .orderedSame }) {
+                    let result = (byName.id, byName.name, byName.isAutomation)
+                    workspacePathMatchCache[trimmed] = result
+                    return result
+                }
+                let repoPath = "\(home)/Projects/\(topFolder)"
+                let isAuto = cleanCwd.contains("claude-sidecars") || cleanCwd.contains("/sidecars/")
+                let result = ("path:\(repoPath)", topFolder, isAuto)
+                workspacePathMatchCache[trimmed] = result
+                return result
+            }
+        }
+
+        let lastName = (cleanCwd as NSString).lastPathComponent
+        let isAuto = cleanCwd.contains("claude-sidecars") || cleanCwd.contains("scheduled-tasks")
+        let result = ("path:\(cleanCwd)", lastName.isEmpty ? "Global" : lastName, isAuto)
+        workspacePathMatchCache[trimmed] = result
+        return result
+    }
+
+    func resolveWorkspaceDirectory(forProjectId projectId: String) -> String {
+        let trimmed = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if trimmed.isEmpty || trimmed == "outside-of-project" || trimmed == "Global" {
+            return home
+        }
+        if trimmed.hasPrefix("path:") {
+            let rawPath = String(trimmed.dropFirst(5))
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: rawPath, isDirectory: &isDir), isDir.boolValue {
+                return rawPath
+            }
+        }
+        if let wp = resolveWorkspacePath(conversationId: "", projectId: trimmed), !wp.isEmpty {
+            return wp
+        }
+        let candidateRepo = "\(home)/Projects/\(trimmed)"
+        var isRepoDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: candidateRepo, isDirectory: &isRepoDir), isRepoDir.boolValue {
+            return candidateRepo
+        }
+        var isDirectDir: ObjCBool = false
+        if trimmed.hasPrefix("/"), FileManager.default.fileExists(atPath: trimmed, isDirectory: &isDirectDir), isDirectDir.boolValue {
+            return trimmed
+        }
+        return home
+    }
 
     func resolveWorkspacePath(conversationId: String, projectId: String) -> String? {
+        if ClaudeCodeMonitor.isClaudeChatId(conversationId),
+           let ccWp = ClaudeCodeMonitor.shared.workspacePath(for: conversationId),
+           !ccWp.isEmpty {
+            return ccWp
+        }
+        if projectId.hasPrefix("path:") {
+            let rawPath = String(projectId.dropFirst(5))
+            if !rawPath.isEmpty && rawPath.hasPrefix("/") {
+                return rawPath
+            }
+        }
         if let active = items.first(where: { $0.id == conversationId }), let wp = active.workspacePath, !wp.isEmpty {
             return wp
         }
@@ -673,6 +814,46 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        if ClaudeCodeMonitor.isClaudeChatId(conversationId) {
+            var ccDirs: [URL] = []
+            if let wp = ClaudeCodeMonitor.shared.workspacePath(for: conversationId), !wp.isEmpty {
+                let claudeMd = URL(fileURLWithPath: "\(wp)/CLAUDE.md")
+                if fm.fileExists(atPath: claudeMd.path),
+                   let vals = try? claudeMd.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) {
+                    seen.insert("CLAUDE.md")
+                    results.append([
+                        "name": "CLAUDE.md",
+                        "size": vals.fileSize ?? 0,
+                        "modifiedAt": iso.string(from: vals.contentModificationDate ?? Date.distantPast)
+                    ])
+                }
+                ccDirs.append(URL(fileURLWithPath: "\(wp)/.claude", isDirectory: true))
+            }
+            let plansDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/plans", isDirectory: true)
+            ccDirs.append(plansDir)
+            for dir in ccDirs where fm.fileExists(atPath: dir.path) {
+                if let entries = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for url in entries.prefix(20) {
+                        let ext = url.pathExtension.lowercased()
+                        guard ext == "md" || ext == "txt" else { continue }
+                        let name = url.lastPathComponent
+                        guard !seen.contains(name) else { continue }
+                        seen.insert(name)
+                        let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                        results.append([
+                            "name": name,
+                            "size": vals?.fileSize ?? 0,
+                            "modifiedAt": iso.string(from: vals?.contentModificationDate ?? Date.distantPast)
+                        ])
+                    }
+                }
+            }
+        }
+
         return results.sorted {
             let a = ($0["modifiedAt"] as? String) ?? ""
             let b = ($1["modifiedAt"] as? String) ?? ""
@@ -687,6 +868,19 @@ final class AntigravityMonitor: ObservableObject {
         for dataDir in candidateDataDirs {
             let path = "\(dataDir)/brain/\(conversationId)/\(safeName)"
             if fm.fileExists(atPath: path), let text = try? String(contentsOfFile: path, encoding: .utf8) {
+                return text
+            }
+        }
+        if ClaudeCodeMonitor.isClaudeChatId(conversationId) {
+            if let wp = ClaudeCodeMonitor.shared.workspacePath(for: conversationId), !wp.isEmpty {
+                for candidate in ["\(wp)/\(safeName)", "\(wp)/.claude/\(safeName)"] where safeName == "CLAUDE.md" || candidate.contains("/.claude/") {
+                    if fm.fileExists(atPath: candidate), let text = try? String(contentsOfFile: candidate, encoding: .utf8) {
+                        return text
+                    }
+                }
+            }
+            let planPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/plans/\(safeName)").path
+            if fm.fileExists(atPath: planPath), let text = try? String(contentsOfFile: planPath, encoding: .utf8) {
                 return text
             }
         }
@@ -2066,6 +2260,15 @@ final class AntigravityMonitor: ObservableObject {
                 let raw = obj["content"] as? String ?? ""
                 let cleaned = cleanUserInputContent(raw)
                 if !cleaned.isEmpty {
+                    let createdISO = obj["created_at"] as? String
+                    if let createdISO,
+                       let dt = parseSQLiteDate(createdISO),
+                       abs(Date().timeIntervalSince(dt)) <= 180 {
+                        VoiceVocabularyManager.shared.observeSubmittedAntigravityUserInput(
+                            text: cleaned,
+                            createdAtISO: createdISO
+                        )
+                    }
                     return storeAndReturn(nil, nil)
                 }
                 continue
@@ -2095,6 +2298,7 @@ final class AntigravityMonitor: ObservableObject {
         _ chat: ChatActivity,
         updateCurrentActionWhenCompleted: Bool = false
     ) -> ChatActivity {
+        if chat.isClaudeCode { return chat }
         guard chat.stepCount > 0 else { return chat }
         var copy = chat
         let outcome = resolvedOutcomeSummary(
@@ -2229,6 +2433,55 @@ final class AntigravityMonitor: ObservableObject {
         }.value
     }
 
+    private static func buildClaudeQuotaGroupDict(iso: ISO8601DateFormatter) -> [String: Any]? {
+        guard let acct = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().account else { return nil }
+        var buckets: [[String: Any]] = []
+        if let fh = acct.fiveHour {
+            let rem = max(0.0, min(1.0, 1.0 - fh.utilization))
+            let resetIso = fh.resetsAtEpochSec.map { iso.string(from: Date(timeIntervalSince1970: $0)) } ?? ""
+            buckets.append([
+                "id": "claude_code_5h",
+                "name": "5-Hour",
+                "displayName": "Claude Code 5-Hour",
+                "window": "5h",
+                "remainingFraction": rem,
+                "remainingPercent": Int((rem * 100.0).rounded()),
+                "resetTime": resetIso
+            ])
+        }
+        if let sd = acct.sevenDay {
+            let rem = max(0.0, min(1.0, 1.0 - sd.utilization))
+            let resetIso = sd.resetsAtEpochSec.map { iso.string(from: Date(timeIntervalSince1970: $0)) } ?? ""
+            buckets.append([
+                "id": "claude_code_weekly",
+                "name": "Weekly",
+                "displayName": "Claude Code Weekly",
+                "window": "weekly",
+                "remainingFraction": rem,
+                "remainingPercent": Int((rem * 100.0).rounded()),
+                "resetTime": resetIso
+            ])
+        }
+        let planLabel = acct.subscriptionType ?? "Claude Code"
+        if buckets.isEmpty {
+            buckets.append([
+                "id": "claude_code_ready",
+                "name": planLabel,
+                "displayName": "Claude Code · \(planLabel)",
+                "window": "ready",
+                "remainingFraction": 1.0,
+                "remainingPercent": 100,
+                "resetTime": ""
+            ])
+        }
+        return [
+            "id": "claude_code",
+            "name": "Claude Code (\(planLabel))",
+            "description": "Local Claude Code runtime quota windows",
+            "buckets": buckets
+        ]
+    }
+
     /// Fetches account info, plan status, credits, and per-model quota limits directly from Antigravity's LanguageServerService.
     func fetchAccountStatus(forceRefresh: Bool = false) async -> [String: Any] {
         if !forceRefresh,
@@ -2245,6 +2498,27 @@ final class AntigravityMonitor: ObservableObject {
             _ = await rawQuotaSummaryTask
             if let cached = cachedAccountStatus {
                 return cached
+            }
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            if let ccSnap = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().account {
+                var groups: [[String: Any]] = []
+                if let ccGrp = Self.buildClaudeQuotaGroupDict(iso: iso) {
+                    groups.append(ccGrp)
+                }
+                return [
+                    "ok": true,
+                    "account": [
+                        "name": "Claude Code",
+                        "email": ccSnap.organization ?? "",
+                        "planName": ccSnap.subscriptionType ?? "Claude Code",
+                        "tierName": ccSnap.subscriptionType ?? "Claude Code",
+                        "tierDescription": "Local Claude Code fallback active (Antigravity Desktop is offline)"
+                    ],
+                    "modelQuotas": [[String: Any]](),
+                    "quotaGroups": groups,
+                    "fetchedAt": iso.string(from: Date())
+                ]
             }
             return [
                 "ok": false,
@@ -2491,6 +2765,9 @@ final class AntigravityMonitor: ObservableObject {
 
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
+        if let ccGroup = Self.buildClaudeQuotaGroupDict(iso: iso) {
+            quotaGroups.append(ccGroup)
+        }
         var result: [String: Any] = [
             "ok": true,
             "account": accountDict,
@@ -3001,6 +3278,7 @@ final class AntigravityMonitor: ObservableObject {
     /// combining Antigravity Desktop's annotations with any recent local mobile overrides.
     func effectivePinnedIds() -> Set<String> {
         var pinned = readAnnotationPinnedIds()
+        pinned.formUnion(ClaudeCodeMonitor.shared.pinnedIds)
         let now = Date()
         localPinOverrides = localPinOverrides.filter { now.timeIntervalSince($0.value.at) <= 20.0 }
         for (id, entry) in localPinOverrides {
@@ -3042,6 +3320,9 @@ final class AntigravityMonitor: ObservableObject {
     func fetchChatById(_ conversationId: String) -> (chat: ChatActivity, isIdle: Bool)? {
         let cleanId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return nil }
+        if ClaudeCodeMonitor.isClaudeChatId(cleanId) {
+            return ClaudeCodeMonitor.shared.fetchChatById(cleanId)
+        }
         let deletedIds = activeDeletedIds()
         guard !deletedIds.contains(cleanId) else { return nil }
         let pinnedSet = effectivePinnedIds()
@@ -3141,10 +3422,17 @@ final class AntigravityMonitor: ObservableObject {
         var allArchivedIds = Set<String>()
         var hadReadFailure = false
 
-        // 1. Seed with any pinned chats currently active / waiting / completed
+        // 1. Seed with any pinned chats currently active / waiting / completed (Antigravity + Claude Code)
         for var active in items where pinnedSet.contains(active.id) && !deletedIds.contains(active.id) && !isLocallyArchived(active.id) {
             active.isPinned = true
             resolvedById[active.id] = (active, false)
+        }
+        for cid in pinnedSet where ClaudeCodeMonitor.isClaudeChatId(cid) && resolvedById[cid] == nil {
+            if var found = ClaudeCodeMonitor.shared.fetchChatById(cid),
+               found.chat.currentAction != "Archived" {
+                found.chat.isPinned = true
+                resolvedById[cid] = found
+            }
         }
 
         // 2. Query SQLite for all remaining pinned IDs (including older chats from weeks/months ago)
@@ -3314,7 +3602,7 @@ final class AntigravityMonitor: ObservableObject {
         var allArchivedIds = Set<String>()
         var hadReadFailure = false
 
-        // 1. Seed with any color-labeled chats currently active / waiting / completed
+        // 1. Seed with any color-labeled chats currently active / waiting / completed (Antigravity + Claude Code)
         for var active in items {
             guard let tag = colorMap[active.id],
                   !deletedIds.contains(active.id),
@@ -3325,6 +3613,15 @@ final class AntigravityMonitor: ObservableObject {
             active.isPinned = pinnedSet.contains(active.id)
             active.isDone = (chatDoneStates[active.id] == true)
             resolvedById[active.id] = (active, false)
+        }
+        for (cid, tag) in colorMap where ClaudeCodeMonitor.isClaudeChatId(cid) && resolvedById[cid] == nil {
+            if var found = ClaudeCodeMonitor.shared.fetchChatById(cid),
+               found.chat.currentAction != "Archived" {
+                found.chat.colorTag = tag
+                found.chat.isPinned = pinnedSet.contains(cid)
+                found.chat.isDone = (chatDoneStates[cid] == true)
+                resolvedById[cid] = found
+            }
         }
 
         // 2. Query SQLite for all remaining color-labeled IDs (including older chats from weeks/months ago)
@@ -3650,6 +3947,10 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true).prefix(limit) {
+            byId[entry.chat.id] = entry.chat
+        }
+
         if hadReadFailure && !cachedRecentIdleChats.isEmpty {
             return Array(cachedRecentIdleChats.filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) }.prefix(limit))
         }
@@ -3778,6 +4079,13 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
+            let chat = entry.chat
+            if cal.isDateInToday(chat.lastModifiedAt) || (chat.startedAt.map(cal.isDateInToday) ?? false) {
+                byId[chat.id] = chat
+            }
+        }
+
         if hadReadFailure, byId.isEmpty {
             return cachedRecentIdleChats.filter {
                 !existingIds.contains($0.id)
@@ -3843,6 +4151,9 @@ final class AntigravityMonitor: ObservableObject {
                     seenIds.insert(id)
                 }
             }
+        }
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
+            seenIds.insert(entry.chat.id)
         }
         if hadReadFailure, let cached = cachedRecentIdleCount {
             return cached
@@ -3950,6 +4261,15 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
+            let chat = entry.chat
+            if !trimmedQuery.isEmpty {
+                let hay = "\(chat.title) \(chat.projectName) \(chat.summaryText ?? "") \(chat.actionNeededText ?? "")".lowercased()
+                if !hay.contains(trimmedQuery) { continue }
+            }
+            byId[chat.id] = chat
+        }
+
         let sorted: [ChatActivity]
         if hadReadFailure, let cached = cachedAllIdleChatsForPaging {
             sorted = cached.filter { chat in
@@ -4025,6 +4345,9 @@ final class AntigravityMonitor: ObservableObject {
                     seenIds.insert(id)
                 }
             }
+        }
+        for ccArch in ClaudeCodeMonitor.shared.fetchArchivedChats() {
+            seenIds.insert(ccArch.id)
         }
         if hadReadFailure, let cached = cachedArchivedCount {
             return cached
@@ -4124,6 +4447,14 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        for ccArch in ClaudeCodeMonitor.shared.fetchArchivedChats() {
+            if !trimmedQuery.isEmpty {
+                let hay = "\(ccArch.title) \(ccArch.projectName) \(ccArch.summaryText ?? "")".lowercased()
+                if !hay.contains(trimmedQuery) { continue }
+            }
+            byId[ccArch.id] = ccArch
+        }
+
         let sorted = byId.values.sorted { $0.lastModifiedAt > $1.lastModifiedAt }
         if trimmedQuery.isEmpty {
             cachedArchivedCount = sorted.count
@@ -4169,6 +4500,11 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     private func loadSidecarMetadata() -> (projectIds: Set<String>, sidecarNames: Set<String>) {
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        if (nowUptime - lastSidecarNamesScanUptime) < 2.0 && cachedSidecarConfigMTimeMs >= 0 {
+            return (cachedSidecarProjectIds, cachedSidecarNames)
+        }
+
         let fm = FileManager.default
         let cfgURL = URL(fileURLWithPath: geminiConfigFile)
         let cfgVals = try? cfgURL.resourceValues(forKeys: [.contentModificationDateKey])
@@ -4199,6 +4535,8 @@ final class AntigravityMonitor: ObservableObject {
                 }
             }
         }
+        cachedSidecarNames = names
+        lastSidecarNamesScanUptime = nowUptime
         return (cachedSidecarProjectIds, names)
     }
 
@@ -4214,6 +4552,11 @@ final class AntigravityMonitor: ObservableObject {
     /// Reads Antigravity project config JSON files from `~/.gemini/config/projects/*.json`
     /// with per-file mtime caching so newly added projects appear immediately even before their first chat.
     func loadConfiguredProjects() -> [ConfiguredProject] {
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        if (nowUptime - lastConfiguredProjectsScanUptime) < 1.5 && !cachedConfiguredProjectsList.isEmpty {
+            return cachedConfiguredProjectsList
+        }
+
         let fm = FileManager.default
         let (sidecarProjectIds, sidecarNames) = loadSidecarMetadata()
         let dirURL = URL(fileURLWithPath: projectsConfigDir, isDirectory: true)
@@ -4223,10 +4566,14 @@ final class AntigravityMonitor: ObservableObject {
             options: [.skipsHiddenFiles]
         ) else {
             cachedConfiguredProjectsById = [:]
+            cachedConfiguredProjectsList = []
             cachedConfiguredProjectFileCache = [:]
+            workspacePathMatchCache.removeAll(keepingCapacity: true)
+            lastConfiguredProjectsScanUptime = nowUptime
             return []
         }
 
+        var didMutateCatalog = false
         var activePaths = Set<String>()
         var projects: [ConfiguredProject] = []
         var byId: [String: ConfiguredProject] = [:]
@@ -4260,6 +4607,7 @@ final class AntigravityMonitor: ObservableObject {
                 )
                 if updated != p {
                     cachedConfiguredProjectFileCache[path] = (mtimeMs, updated)
+                    didMutateCatalog = true
                 }
                 projects.append(updated)
                 byId[updated.id] = updated
@@ -4326,14 +4674,21 @@ final class AntigravityMonitor: ObservableObject {
                 modifiedAt: modDate
             )
             cachedConfiguredProjectFileCache[path] = (mtimeMs, project)
+            didMutateCatalog = true
             projects.append(project)
             byId[id] = project
         }
 
         for existingPath in Array(cachedConfiguredProjectFileCache.keys) where !activePaths.contains(existingPath) {
             cachedConfiguredProjectFileCache.removeValue(forKey: existingPath)
+            didMutateCatalog = true
+        }
+        if didMutateCatalog || cachedConfiguredProjectsList.count != projects.count {
+            workspacePathMatchCache.removeAll(keepingCapacity: true)
         }
         cachedConfiguredProjectsById = byId
+        cachedConfiguredProjectsList = projects
+        lastConfiguredProjectsScanUptime = nowUptime
         return projects
     }
 
@@ -4562,6 +4917,56 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        // Merge active & idle Claude Code sessions into their matching workspace project buckets
+        var claudeAutomationBucketKeys = Set<String>()
+        for ccActive in ClaudeCodeMonitor.shared.items where !deletedIds.contains(ccActive.id) {
+            let resolvedName = configuredById[ccActive.projectId]?.name
+                ?? (ccActive.projectName.isEmpty ? "Global" : ccActive.projectName)
+            let key = bucketKey(projectId: ccActive.projectId, projectName: resolvedName)
+            if ClaudeCodeMonitor.shared.isAutomationChat(ccActive.id) {
+                claudeAutomationBucketKeys.insert(key)
+            }
+            var entry = grouped[key] ?? GroupBucket(
+                name: resolvedName,
+                projectId: ccActive.projectId,
+                workspacePath: ccActive.workspacePath ?? configuredById[ccActive.projectId]?.workspacePath,
+                fallbackModifiedAt: configuredById[ccActive.projectId]?.modifiedAt,
+                chats: [],
+                seenIds: []
+            )
+            if entry.workspacePath == nil { entry.workspacePath = ccActive.workspacePath }
+            if !entry.seenIds.contains(ccActive.id) {
+                entry.chats.append((ccActive, false))
+                entry.seenIds.insert(ccActive.id)
+                grouped[key] = entry
+            }
+        }
+
+        for ccEntry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
+            let ccIdle = ccEntry.chat
+            if deletedIds.contains(ccIdle.id) { continue }
+            let resolvedName = configuredById[ccIdle.projectId]?.name
+                ?? (ccIdle.projectName.isEmpty ? "Global" : ccIdle.projectName)
+            let key = bucketKey(projectId: ccIdle.projectId, projectName: resolvedName)
+            if ccEntry.isAutomation && configuredById[ccIdle.projectId] == nil {
+                claudeAutomationBucketKeys.insert(key)
+            }
+            var entry = grouped[key] ?? GroupBucket(
+                name: resolvedName,
+                projectId: ccIdle.projectId,
+                workspacePath: ccIdle.workspacePath ?? configuredById[ccIdle.projectId]?.workspacePath,
+                fallbackModifiedAt: configuredById[ccIdle.projectId]?.modifiedAt,
+                chats: [],
+                seenIds: []
+            )
+            if entry.workspacePath == nil { entry.workspacePath = ccIdle.workspacePath }
+            if !entry.seenIds.contains(ccIdle.id) {
+                entry.seenIds.insert(ccIdle.id)
+                entry.chats.append((ccIdle, true))
+                grouped[key] = entry
+            }
+        }
+
         // Seed all configured user projects (including newly created projects with 0 conversations)
         for project in configuredProjects where project.isVisibleWhenEmpty {
             let key = "id:\(project.id)"
@@ -4586,20 +4991,15 @@ final class AntigravityMonitor: ObservableObject {
             return cached
         }
 
-        let result = grouped.values.map { entry in
+        let result = grouped.map { bucketK, entry in
             let orderedChats: [(chat: ChatActivity, isIdle: Bool)] = {
-                let baseChats: [(chat: ChatActivity, isIdle: Bool)]
-                if restoredTimestamps.isEmpty {
-                    baseChats = entry.chats
-                } else {
-                    baseChats = entry.chats.sorted { lhs, rhs in
-                        if lhs.isIdle != rhs.isIdle {
-                            return !lhs.isIdle
-                        }
-                        let lDate = effectiveRecencyDate(for: lhs.chat.id, lastModifiedAt: lhs.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps)
-                        let rDate = effectiveRecencyDate(for: rhs.chat.id, lastModifiedAt: rhs.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps)
-                        return lDate > rDate
+                let baseChats = entry.chats.sorted { lhs, rhs in
+                    if lhs.isIdle != rhs.isIdle {
+                        return !lhs.isIdle
                     }
+                    let lDate = effectiveRecencyDate(for: lhs.chat.id, lastModifiedAt: lhs.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps)
+                    let rDate = effectiveRecencyDate(for: rhs.chat.id, lastModifiedAt: rhs.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps)
+                    return lDate > rDate
                 }
                 guard maxPerProject >= 6 else {
                     return Array(baseChats.prefix(maxPerProject))
@@ -4619,7 +5019,8 @@ final class AntigravityMonitor: ObservableObject {
                 .map { effectiveRecencyDate(for: $0.chat.id, lastModifiedAt: $0.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps) }
                 .max()
             let latest = latestChatDate ?? entry.fallbackModifiedAt ?? Date.distantPast
-            let isAuto = configuredById[entry.projectId]?.isAutomation ?? entry.name.contains("/")
+            let isAuto = configuredById[entry.projectId]?.isAutomation
+                ?? (claudeAutomationBucketKeys.contains(bucketK) || entry.name.contains("/"))
             return ProjectGroup(
                 name: entry.name,
                 projectId: entry.projectId,
@@ -4656,6 +5057,76 @@ final class AntigravityMonitor: ObservableObject {
         return result
     }
 
+    /// 1-Tap Cross-Engine Fallback Handoff (`Antigravity <-> Claude Code`):
+    /// Transfers conversation goal, recent messages, and error/progress context into a fresh session
+    /// on the alternate engine inside the exact same project workspace.
+    func handoffConversation(
+        sourceChatId: String,
+        projectId: String,
+        targetEngine: String? = nil,
+        extraInstruction: String? = nil,
+        model: String? = nil
+    ) async -> (ok: Bool, chatId: String?, engine: String, error: String?) {
+        let sourceIsClaude = ClaudeCodeMonitor.isClaudeChatId(sourceChatId)
+        let resolvedTarget = (targetEngine?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+        let toClaude: Bool = {
+            if resolvedTarget == "claude_code" || resolvedTarget == "claude" { return true }
+            if resolvedTarget == "antigravity" || resolvedTarget == "agy" { return false }
+            return !sourceIsClaude
+        }()
+
+        let sourceMeta = fetchChatById(sourceChatId)?.chat
+        let effectiveProjectId = !projectId.isEmpty ? projectId : (sourceMeta?.projectId ?? "")
+        let title = sourceMeta?.title ?? "Task continuation"
+        let stream = readChatStreamState(
+            conversationId: sourceChatId,
+            appDataDir: sourceMeta?.appDataDir,
+            limit: 8
+        )
+
+        var transcriptExcerpt: [String] = []
+        for msg in stream.messages.suffix(8) {
+            let role = ((msg["role"] as? String) == "user") ? "User" : "Previous Agent"
+            let rawText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawText.isEmpty else { continue }
+            let clipped = rawText.count > 900 ? String(rawText.prefix(900)) + "..." : rawText
+            transcriptExcerpt.append("[\(role)]:\n\(clipped)")
+        }
+
+        var promptParts: [String] = [
+            "Continue this task seamlessly from the previous \(sourceIsClaude ? "Claude Code" : "Antigravity") session (\"\(title)\").",
+            "Inspect the current workspace state / git diff first so you do not redo already-completed edits."
+        ]
+        if let errObj = stream.agentError, let errMsg = errObj["message"] as? String, !errMsg.isEmpty {
+            promptParts.append("Note: the previous runtime stopped with: \(String(errMsg.prefix(280)))")
+        }
+        if !transcriptExcerpt.isEmpty {
+            promptParts.append("Recent conversation context:\n" + transcriptExcerpt.joined(separator: "\n\n"))
+        }
+        if let extra = extraInstruction?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty {
+            promptParts.append("User instruction:\n\(extra)")
+        } else {
+            promptParts.append("Pick up right where the previous session left off and finish the requested outcome.")
+        }
+        let handoffPrompt = promptParts.joined(separator: "\n\n")
+
+        if toClaude {
+            let res = await ClaudeCodeMonitor.shared.createChatInProject(
+                projectId: effectiveProjectId,
+                text: handoffPrompt,
+                model: model
+            )
+            return (res.ok, res.chatId, "claude_code", res.error)
+        } else {
+            let res = await createChatInProject(
+                projectId: effectiveProjectId,
+                text: handoffPrompt,
+                model: model
+            )
+            return (res.ok, res.chatId, "antigravity", res.error)
+        }
+    }
+
     /// Reads the last `limit` human-readable user & assistant messages, plus live thinking/tools, queued messages, pending questions & terminal error.
     func readChatStreamState(conversationId: String, appDataDir: String? = nil, limit: Int = 10) -> (
         messages: [[String: Any]],
@@ -4665,6 +5136,9 @@ final class AntigravityMonitor: ObservableObject {
         pendingQuestions: [[String: Any]],
         agentError: [String: Any]?
     ) {
+        if ClaudeCodeMonitor.isClaudeChatId(conversationId) {
+            return ClaudeCodeMonitor.shared.readChatStreamState(chatId: conversationId, limit: limit)
+        }
         let currentPhase = activeSnapshot[conversationId]?.phase
         let isRunningNow = (currentPhase == .running || currentPhase == .backgroundTask)
         if !isRunningNow && !isFirstPoll {
@@ -5370,7 +5844,7 @@ final class AntigravityMonitor: ObservableObject {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    static func inferMimeType(forPath path: String) -> String {
+    nonisolated static func inferMimeType(forPath path: String) -> String {
         switch (path as NSString).pathExtension.lowercased() {
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
@@ -7349,8 +7823,25 @@ final class AntigravityMonitor: ObservableObject {
                 return (false, nil, "CDP DOM.setFileInputFiles failed")
             }
 
-            // Wait for Electron / React to process the file attachment
-            try? await Task.sleep(nanoseconds: 550_000_000)
+            // Wait for Electron / React to stage the file attachment into the composer (up to ~1.8s for multi-MB photos)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            for waitStep in 0..<7 {
+                let readyRes = await cdpCall(id: 60 + waitStep, method: "Runtime.evaluate", params: [
+                    "expression": """
+                    (() => {
+                      const btn = document.querySelector('[data-testid="send-button"]:not([disabled]), button[aria-label*="Send" i]:not([disabled])');
+                      if (btn) return true;
+                      const chips = document.querySelectorAll('[data-testid*="attachment" i], [data-testid*="upload" i], img[src^="blob:"], img[src^="data:"]');
+                      return chips.length > 0;
+                    })()
+                    """,
+                    "returnByValue": true
+                ])
+                if (((readyRes?["result"] as? [String: Any])?["result"] as? [String: Any])?["value"] as? Bool) == true {
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
 
             // 3. Optionally switch model, insert caption text and press Enter to send
             if autoSend, let requestedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines), !requestedModel.isEmpty {
@@ -7410,6 +7901,17 @@ final class AntigravityMonitor: ObservableObject {
                     }
                     _ = await cdpCall(id: 27, method: "Input.dispatchKeyEvent", params: downParams)
                     _ = await cdpCall(id: 28, method: "Input.dispatchKeyEvent", params: upParams)
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    _ = await cdpCall(id: 29, method: "Runtime.evaluate", params: [
+                        "expression": """
+                        (() => {
+                          const sendBtn = document.querySelector('[data-testid="send-button"]:not([disabled]), button[aria-label="Send message"]:not([disabled]), button[aria-label="Send"]:not([disabled])');
+                          if (sendBtn) { sendBtn.click(); return 'clicked_send'; }
+                          return 'already_sent';
+                        })()
+                        """,
+                        "returnByValue": true
+                    ])
                     if forceSend == true {
                         await Self.flushImmediateDeliveryOnOpenWS(
                             text: "",
@@ -7756,8 +8258,14 @@ final class AntigravityMonitor: ObservableObject {
             "returnByValue": true
         ])
         let currentText = ((curRes?["result"] as? [String: Any])?["result"] as? [String: Any])?["value"] as? String ?? ""
-        let normTarget = modelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normCurrent = currentText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Normalize legacy generation numbers (e.g. "gemini 4 neon" -> "gemini neon")
+        func normalizeModelKey(_ raw: String) -> String {
+            raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .replacingOccurrences(of: #"^gemini\s+\d+(?:\.\d+)?\s+"#, with: "gemini ", options: .regularExpression)
+        }
+        let normTarget = normalizeModelKey(modelName)
+        let normCurrent = normalizeModelKey(currentText)
 
         // Split requested modelName into base model + optional effort (Low / Medium / High / XHigh / Extra)
         let effortTokens = ["xhigh", "extra high", "extra", "high", "medium", "low"]
@@ -7804,11 +8312,12 @@ final class AntigravityMonitor: ObservableObject {
         if !requestedEffort.isEmpty {
             let rectExpr = """
             (() => {
-              const baseTarget = \(Self.jsStringLiteral(requestedBase));
+              const norm = s => (s || '').trim().toLowerCase().replace(/^gemini\\s+\\d+(?:\\.\\d+)?\\s+/, 'gemini ');
+              const baseTarget = norm(\(Self.jsStringLiteral(requestedBase)));
               const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
               for (const el of items) {
                 const baseEl = el.querySelector('[data-testid="model-selector-effort-group"]');
-                const base = (baseEl?.getAttribute('data-model-base') || '').trim().toLowerCase();
+                const base = norm(baseEl?.getAttribute('data-model-base') || '');
                 if (base && (base === baseTarget || base.includes(baseTarget))) {
                   const r = el.getBoundingClientRect();
                   return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -7884,14 +8393,15 @@ final class AntigravityMonitor: ObservableObject {
         if !clicked {
             let clickExpr = """
             (() => {
-              const target = \(Self.jsStringLiteral(requestedBase)).trim().toLowerCase();
-              const fullTarget = \(Self.jsStringLiteral(normTarget)).trim().toLowerCase();
+              const norm = s => (s || '').trim().toLowerCase().replace(/^gemini\\s+\\d+(?:\\.\\d+)?\\s+/, 'gemini ');
+              const target = norm(\(Self.jsStringLiteral(requestedBase)));
+              const fullTarget = norm(\(Self.jsStringLiteral(normTarget)));
               const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
               for (const el of items) {
                 const baseEl = el.querySelector('[data-testid="model-selector-effort-group"]');
-                const base = (baseEl?.getAttribute('data-model-base') || '').trim().toLowerCase();
-                const direct = (el.getAttribute('data-model-label') || '').trim().toLowerCase();
-                const firstLine = (el.innerText || '').split('\\n')[0].trim().toLowerCase();
+                const base = norm(baseEl?.getAttribute('data-model-base') || '');
+                const direct = norm(el.getAttribute('data-model-label') || '');
+                const firstLine = norm((el.innerText || '').split('\\n')[0] || '');
                 if (
                   (base && (base === target || target.startsWith(base + ' '))) ||
                   (direct && (direct === fullTarget || direct === target || fullTarget.startsWith(direct))) ||
@@ -8715,6 +9225,9 @@ final class AntigravityMonitor: ObservableObject {
 
         source.setEventHandler { [weak self, weak source] in
             guard let self else { return }
+            if path == self.projectsConfigDir || path == self.geminiConfigFile || path == self.sidecarsConfigDir {
+                self.invalidateConfiguredProjectsCache()
+            }
             if let src = source, src.data.contains(.delete) || src.data.contains(.rename) {
                 // SQLite rotated WAL inode — rebind watchers cleanly
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {

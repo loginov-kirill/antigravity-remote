@@ -1104,6 +1104,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
         <div id="dProj" class="d-proj"></div>
         <div id="dTitle" class="d-title"></div>
       </div>
+      <button type="button" id="handoffBtn" class="btn sec-btn" onclick="handoffActiveChat()">Continue in Claude</button>
       <button type="button" id="stopBtn" class="btn danger" style="display:none" onclick="stopActiveChat()">Stop</button>
     </div>
     <div class="msgs" id="msgList"></div>
@@ -1122,6 +1123,11 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="d-title">New Cloud Conversation</div>
     </div>
     <div class="form-body">
+      <label class="field-label" for="newEngineSelect">Engine</label>
+      <select id="newEngineSelect">
+        <option value="antigravity">Antigravity</option>
+        <option value="claude_code">Claude Code</option>
+      </select>
       <label class="field-label" for="newProjSelect">Project</label>
       <select id="newProjSelect"></select>
       <label class="field-label" for="newCmdSelect">Slash Command (Optional)</label>
@@ -1281,13 +1287,17 @@ function matchesQuery(c, q) {
   const blob = ((c.title || '') + ' ' + (c.projectName || '') + ' ' + (c.currentAction || '')).toLowerCase();
   return blob.includes(q);
 }
+function isClaudeChat(c) {
+  return (c && c.engine === 'claude_code') || String((c && c.id) || '').startsWith('cc:');
+}
 function cardHTML(c) {
   const color = c.colorTag || (state.chatColors && state.chatColors[c.id]) || '';
   const swatch = LABEL_HEX[color] || esc(color);
   const colorDot = color ? `<span style="color:${swatch}">●</span> ` : '';
+  const engBadge = isClaudeChat(c) ? `<span style="color:#e07a4b;font-weight:700">Claude</span> &middot; ` : '';
   const act = c.errorText ? ('Error: ' + c.errorText) : (c.currentAction || c.phase || 'Recent');
   return `<div class="card" onclick="openChat('${esc(c.id)}','${esc(c.projectId)}','${esc(c.projectName)}','${esc(c.title)}')">
-    <div class="meta"><span class="pulse p-${esc(c.phase || 'idle')}"></span><span>${colorDot}${esc(c.projectName || 'Global')}</span><span>&middot; ${c.stepCount || 0} steps</span></div>
+    <div class="meta"><span class="pulse p-${esc(c.phase || 'idle')}"></span><span>${colorDot}${engBadge}${esc(c.projectName || 'Global')}</span><span>&middot; ${c.stepCount || 0} steps</span></div>
     <div class="title">${esc(c.title || 'Conversation')}</div>
     <div class="act">${esc(act)}</div>
   </div>`;
@@ -1436,6 +1446,8 @@ async function openChat(id, pid, pname, title) {
   openChatId = id; openChatProj = pid || ''; didInitialScroll = false;
   document.getElementById('dProj').textContent = pname || 'Global';
   document.getElementById('dTitle').textContent = title || id;
+  const hb = document.getElementById('handoffBtn');
+  if (hb) hb.textContent = String(id || '').startsWith('cc:') ? 'Continue in AGY' : 'Continue in Claude';
   document.getElementById('detail').classList.add('open');
   await pollChatMessages();
 }
@@ -1462,7 +1474,8 @@ async function pollChatMessages() {
       html += `<div class="msg assistant" style="opacity:.8"><em>${esc(tools || 'Working...')}\\n${esc(data.liveThinking || '')}</em></div>`;
     }
     if (data.agentError) {
-      html += `<div class="err-box"><strong>${esc(data.agentError.title)}</strong><div style="margin:6px 0">${esc(data.agentError.message)}</div><button type="button" class="btn warn" onclick="retryActiveChat()">Retry</button></div>`;
+      const altLbl = String(openChatId || '').startsWith('cc:') ? 'Continue in AGY' : 'Continue in Claude';
+      html += `<div class="err-box"><strong>${esc(data.agentError.title)}</strong><div style="margin:6px 0">${esc(data.agentError.message)}</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn warn" onclick="retryActiveChat()">Retry</button><button type="button" class="btn sec-btn" onclick="handoffActiveChat()">${altLbl}</button></div></div>`;
     }
     box.innerHTML = html;
     if (!didInitialScroll) { box.scrollTop = box.scrollHeight; didInitialScroll = true; }
@@ -1497,21 +1510,37 @@ async function retryActiveChat() {
   });
   await pollChatMessages();
 }
+async function handoffActiveChat() {
+  if (!openChatId) return;
+  const targetEngine = String(openChatId).startsWith('cc:') ? 'antigravity' : 'claude_code';
+  const res = await api(`/api/chat/${encodeURIComponent(openChatId)}/handoff`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({projectId: openChatProj, targetEngine})
+  });
+  const data = await res.json();
+  if (data.ok && data.chatId) {
+    openChat(data.chatId, openChatProj, document.getElementById('dProj').textContent, document.getElementById('dTitle').textContent);
+    refreshStatus();
+  }
+}
 function openNewChat() {
   closeMobileSidebar();
   const sel = document.getElementById('newProjSelect');
   sel.innerHTML = (state.projects || []).map(p => `<option value="${esc(p.projectId)}">${esc(p.name)}</option>`).join('') || '<option value="">Default Workspace</option>';
+  const engSel = document.getElementById('newEngineSelect');
+  if (engSel && state.defaultEngine) engSel.value = state.defaultEngine;
   document.getElementById('newModal').classList.add('open');
 }
 function closeNewChat() { document.getElementById('newModal').classList.remove('open'); }
 async function submitNewChat() {
   const pid = document.getElementById('newProjSelect').value;
+  const eng = (document.getElementById('newEngineSelect') || {}).value || 'antigravity';
   const cmd = document.getElementById('newCmdSelect').value;
   const raw = document.getElementById('newPromptBox').value.trim();
   if (!raw && !cmd) return;
   const res = await api('/api/chat/new', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({projectId: pid, text: cmd + raw})
+    body: JSON.stringify({projectId: pid, engine: eng, text: cmd + raw})
   });
   const data = await res.json();
   closeNewChat();

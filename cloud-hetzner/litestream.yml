@@ -28,3 +28,10 @@ dbs:
         path: /var/backups/antigravity-litestream/webhooks
         sync-interval: 1s
         retention: 336h
+
+  - path: /home/agy/Projects/personal-cfo/data/cfo.db
+    replicas:
+      - type: file
+        path: /var/backups/antigravity-litestream/personal-cfo
+        sync-interval: 1s
+        retention: 336h

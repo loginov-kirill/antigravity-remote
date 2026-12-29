@@ -186,12 +186,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let settings = HUDSettings.shared
         let monitor = AntigravityMonitor.shared
-        let isClaudeMode = settings.isClaudeCodeMode
-        let waitingCount = isClaudeMode ? ClaudeCodeMonitor.shared.waitingCount : monitor.waitingCount
-        let completedCount = isClaudeMode ? ClaudeCodeMonitor.shared.completedCount : monitor.completedCount
+        let waitingCount = monitor.waitingCount + ClaudeCodeMonitor.shared.waitingCount
+        let completedCount = monitor.completedCount + ClaudeCodeMonitor.shared.completedCount
 
         let providerItem = NSMenuItem(
-            title: "Agent App: \(settings.agentProvider.label) (switch to \(settings.agentProvider.toggled.label))",
+            title: "Default Launch Engine: \(settings.agentProvider.label) (switch to \(settings.agentProvider.toggled.label))",
             action: #selector(toggleAgentProvider),
             keyEquivalent: ""
         )
@@ -536,19 +535,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openNextWaitingChat() {
-        if HUDSettings.shared.isClaudeCodeMode {
-            ClaudeCodeMonitor.shared.cycle(.waiting)
-            return
+        if !AntigravityMonitor.shared.activateNextChat(for: .waiting) {
+            _ = ClaudeCodeMonitor.shared.cycle(.waiting)
         }
-        _ = AntigravityMonitor.shared.activateNextChat(for: .waiting)
     }
 
     @objc private func openNextCompletedChat() {
-        if HUDSettings.shared.isClaudeCodeMode {
-            ClaudeCodeMonitor.shared.cycle(.completed)
-            return
+        if !AntigravityMonitor.shared.activateNextChat(for: .completed) {
+            _ = ClaudeCodeMonitor.shared.cycle(.completed)
         }
-        _ = AntigravityMonitor.shared.activateNextChat(for: .completed)
     }
 
     @objc private func toggleAgentProvider() {

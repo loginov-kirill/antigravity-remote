@@ -9,7 +9,7 @@ SDK_FLAG :=
 endif
 
 SWIFT_FLAGS = -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 $(SDK_FLAG)
-FRAMEWORKS = -framework Cocoa -framework Carbon -framework SwiftUI -framework Network -framework AVFoundation -framework CoreAudio -framework Speech -framework CoreImage -framework CryptoKit -framework Security -framework IOKit -lsqlite3 -lz
+FRAMEWORKS = -framework Cocoa -framework Carbon -framework SwiftUI -framework Network -framework AVFoundation -framework CoreAudio -framework AudioToolbox -framework CoreML -framework ApplicationServices -framework Speech -framework CoreImage -framework CryptoKit -framework Security -framework IOKit -lsqlite3 -lz
 
 BIN_DIR = bin
 APP_BUNDLE = $(BIN_DIR)/AntigravityHUD.app
@@ -31,7 +31,12 @@ $(TARGET): $(SRCS) Info.plist $(wildcard resources/*)
 		cp "resources/local_voice_daemon.py" "$(APP_RESOURCES)/local_voice_daemon.py"; \
 		chmod +x "$(APP_RESOURCES)/local_voice_daemon.py"; \
 	fi
-	@codesign --force --deep --sign - -r='designated => identifier "com.solotounicorn.AntigravityHUD"' $(APP_BUNDLE)
+	@SIGN_HASH=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}'); \
+	if [ -n "$$SIGN_HASH" ]; then \
+		codesign --force --deep --sign "$$SIGN_HASH" $(APP_BUNDLE); \
+	else \
+		codesign --force --deep --sign - -r='designated => identifier "com.solotounicorn.AntigravityHUD"' $(APP_BUNDLE); \
+	fi
 	@ln -sf AntigravityHUD.app/Contents/MacOS/AntigravityHUD $(BIN_DIR)/AntigravityHUD
 
 run: $(TARGET)

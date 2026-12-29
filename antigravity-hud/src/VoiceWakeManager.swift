@@ -314,6 +314,15 @@ enum VoiceAssistantPhase: Equatable {
             return true
         }
     }
+
+    var canStartNewSession: Bool {
+        switch self {
+        case .idle, .sent, .copiedFallback, .cancelled, .error:
+            return true
+        case .listening, .sending:
+            return false
+        }
+    }
 }
 
 // MARK: - Hands-Free Wake Word & Live Dictation Engine ("Orbit")
@@ -332,8 +341,11 @@ final class VoiceWakeManager: ObservableObject {
     @Published private(set) var targetProjectName: String = "Global"
     @Published private(set) var targetPasteAppName: String = "Active App"
     @Published private(set) var isHoldToTalkSession: Bool = false
+    @Published private(set) var isQuickNewChatSession: Bool = false
     @Published private(set) var recordingElapsedSeconds: Int = 0
     @Published private(set) var isParakeetSessionActive: Bool = false
+
+    static let quickNewChatModel = "Gemini Helium Medium"
     @Published private(set) var audioLevel: CGFloat = 0.0
     @Published private(set) var silenceProgress: Double = 0.0
     @Published private(set) var statusMessage: String = "Ready"
@@ -387,6 +399,11 @@ final class VoiceWakeManager: ObservableObject {
     private var ctrlCmdChordArmed: Bool = false
     private var ctrlCmdChordPressedAt: Date = .distantPast
     private var chordHoldStartWorkItem: DispatchWorkItem? = nil
+    private var quickChatChordArmed: Bool = false
+    private var quickChatChordPressedAt: Date = .distantPast
+    private var quickChatHoldStartWorkItem: DispatchWorkItem? = nil
+    private var activePrimaryChord: NSEvent.ModifierFlags? = nil
+    private var quickChatChordEnabled: Bool = false
     private var carbonHotKeyPressedAt: Date = .distantPast
 
     // Parakeet Ultra CoreML in-RAM recording & Smart Paste target state
@@ -466,8 +483,9 @@ final class VoiceWakeManager: ObservableObject {
         return "Ready (\(hkLabel) Hold or Tap · \(engineTag) · 0% idle mic)"
     }
 
-    /// Summon the minimal bottom voice pill on demand (renders on Frame 0 in <8ms, opens mic only while speaking).
-    func summonManually(fromExternalTrigger: Bool = false, startedByHold: Bool = false) {
+    /// Summon the voice pill on demand (renders on Frame 0 in <8ms, opens mic only while speaking).
+    /// When `forceNewChat` is true, centers the pill and submits the finished voice prompt to a new Antigravity chat with Gemini Helium Medium.
+    func summonManually(fromExternalTrigger: Bool = false, startedByHold: Bool = false, forceNewChat: Bool = false) {
         if phase == .listening {
             if !fromExternalTrigger {
                 if isParakeetSessionActive || !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -478,14 +496,16 @@ final class VoiceWakeManager: ObservableObject {
             }
             return
         }
+        guard phase.canStartNewSession else { return }
 
         let frontApp = NSWorkspace.shared.frontmostApplication
         capturedTargetApp = frontApp
         targetPasteAppName = frontApp?.localizedName ?? "Active App"
         isHoldToTalkSession = startedByHold
+        isQuickNewChatSession = forceNewChat
 
         // Fast zero-latency path when Microphone permission is already granted:
-        // render the bottom pill synchronously on Frame 0, and run direct AUHAL off-MainActor!
+        // render the pill synchronously on Frame 0, and run direct AUHAL off-MainActor!
         if !fromExternalTrigger && micPermissionGranted && (isUsingParakeetUltra || speechPermissionGranted) {
             let useParakeet = isUsingParakeetUltra
             beginWakeSession(
@@ -493,7 +513,8 @@ final class VoiceWakeManager: ObservableObject {
                 taskId: nil,
                 consumedWords: 0,
                 startedByHold: startedByHold,
-                deferStreamUntilEngineStarts: !useParakeet && !isEngineListening
+                deferStreamUntilEngineStarts: !useParakeet && !isEngineListening,
+                forceNewChat: forceNewChat
             )
             VoiceSiriPanelController.shared.presentImmediately()
 
@@ -525,7 +546,8 @@ final class VoiceWakeManager: ObservableObject {
                 taskId: nil,
                 consumedWords: 0,
                 startedByHold: startedByHold,
-                deferStreamUntilEngineStarts: !useParakeet && !isEngineListening
+                deferStreamUntilEngineStarts: !useParakeet && !isEngineListening,
+                forceNewChat: forceNewChat
             )
             VoiceSiriPanelController.shared.presentImmediately()
             if useParakeet {
@@ -759,6 +781,8 @@ final class VoiceWakeManager: ObservableObject {
     private func unregisterModifierChordMonitors() {
         chordHoldStartWorkItem?.cancel()
         chordHoldStartWorkItem = nil
+        quickChatHoldStartWorkItem?.cancel()
+        quickChatHoldStartWorkItem = nil
         if let m = globalFlagsMonitor {
             NSEvent.removeMonitor(m)
             globalFlagsMonitor = nil
@@ -776,13 +800,19 @@ final class VoiceWakeManager: ObservableObject {
             localKeyDownMonitor = nil
         }
         ctrlCmdChordArmed = false
+        quickChatChordArmed = false
+        activePrimaryChord = nil
+        quickChatChordEnabled = false
     }
 
     private func handleRegularKeyDuringChord() {
         chordHoldStartWorkItem?.cancel()
         chordHoldStartWorkItem = nil
+        quickChatHoldStartWorkItem?.cancel()
+        quickChatHoldStartWorkItem = nil
         ctrlCmdChordArmed = false
-        // If a modifier combo like Ctrl+Opt+N opened Hold-to-Talk <0.8s ago with zero speech, silently abort
+        quickChatChordArmed = false
+        // If a modifier combo like Ctrl+Opt+N opened Hold-to-Talk <0.85s ago with zero speech, silently abort
         if phase == .listening,
            isHoldToTalkSession,
            !hasDetectedSpeechInSession,
@@ -791,18 +821,22 @@ final class VoiceWakeManager: ObservableObject {
         }
     }
 
-    private func registerModifierChordMonitors(targetChord: NSEvent.ModifierFlags) {
+    private func registerModifierChordMonitors(primaryChord: NSEvent.ModifierFlags?, enableQuickNewChatChord: Bool) {
         unregisterModifierChordMonitors()
+        guard primaryChord != nil || enableQuickNewChatChord else { return }
+        activePrimaryChord = primaryChord
+        quickChatChordEnabled = enableQuickNewChatChord
+
         globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let flags = event.modifierFlags
             Task { @MainActor in
-                self?.handleModifierChordFlagsChanged(flags, targetChord: targetChord)
+                self?.handleAllModifierChordsFlagsChanged(flags)
             }
         }
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let flags = event.modifierFlags
             Task { @MainActor in
-                self?.handleModifierChordFlagsChanged(flags, targetChord: targetChord)
+                self?.handleAllModifierChordsFlagsChanged(flags)
             }
             return event
         }
@@ -819,56 +853,88 @@ final class VoiceWakeManager: ObservableObject {
         }
     }
 
-    private func handleModifierChordFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags, targetChord: NSEvent.ModifierFlags) {
+    private func handleAllModifierChordsFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags) {
+        if let primary = activePrimaryChord {
+            handleModifierChordFlagsChanged(
+                modifierFlags,
+                targetChord: primary,
+                armed: &ctrlCmdChordArmed,
+                pressedAt: &ctrlCmdChordPressedAt,
+                workItem: &chordHoldStartWorkItem,
+                forceNewChat: false
+            )
+        }
+        if quickChatChordEnabled {
+            handleModifierChordFlagsChanged(
+                modifierFlags,
+                targetChord: [.control, .option],
+                armed: &quickChatChordArmed,
+                pressedAt: &quickChatChordPressedAt,
+                workItem: &quickChatHoldStartWorkItem,
+                forceNewChat: true
+            )
+        }
+    }
+
+    private func handleModifierChordFlagsChanged(
+        _ modifierFlags: NSEvent.ModifierFlags,
+        targetChord: NSEvent.ModifierFlags,
+        armed: inout Bool,
+        pressedAt: inout Date,
+        workItem: inout DispatchWorkItem?,
+        forceNewChat: Bool
+    ) {
         let allMods: NSEvent.ModifierFlags = [.control, .command, .option, .shift]
         let mods = modifierFlags.intersection(allMods)
         let extraMods = allMods.subtracting(targetChord)
 
         if mods == targetChord {
-            guard !ctrlCmdChordArmed else { return }
-            ctrlCmdChordArmed = true
-            ctrlCmdChordPressedAt = Date()
+            guard !armed else { return }
+            armed = true
+            pressedAt = Date()
 
             // If already listening in Tap-to-Toggle mode, wait for release to finish cleanly
-            guard phase == .idle else { return }
+            guard phase.canStartNewSession else { return }
 
             // Open pill after just 25ms (imperceptible zero-lag response while still filtering multi-key chord rollovers)
-            chordHoldStartWorkItem?.cancel()
+            workItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.ctrlCmdChordArmed, self.phase == .idle else { return }
-                    self.summonManually(fromExternalTrigger: false, startedByHold: true)
+                    guard let self, self.phase.canStartNewSession else { return }
+                    let stillArmed = forceNewChat ? self.quickChatChordArmed : self.ctrlCmdChordArmed
+                    guard stillArmed else { return }
+                    self.summonManually(fromExternalTrigger: false, startedByHold: true, forceNewChat: forceNewChat)
                 }
             }
-            chordHoldStartWorkItem = item
+            workItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.025, execute: item)
-        } else if ctrlCmdChordArmed {
+        } else if armed {
             if !mods.intersection(extraMods).isEmpty {
-                chordHoldStartWorkItem?.cancel()
-                chordHoldStartWorkItem = nil
-                ctrlCmdChordArmed = false
+                workItem?.cancel()
+                workItem = nil
+                armed = false
             } else if !mods.isSuperset(of: targetChord) {
-                let elapsed = Date().timeIntervalSince(ctrlCmdChordPressedAt)
-                chordHoldStartWorkItem?.cancel()
-                chordHoldStartWorkItem = nil
-                ctrlCmdChordArmed = false
+                let elapsed = Date().timeIntervalSince(pressedAt)
+                workItem?.cancel()
+                workItem = nil
+                armed = false
 
                 if phase == .listening {
                     if isHoldToTalkSession {
                         if elapsed >= 0.36 {
-                            // Released after holding -> transcribe & paste immediately like Spokenly!
+                            // Released after holding -> transcribe & submit/paste immediately
                             sendNow()
                         } else {
-                            // Quick tap (<360ms) that crossed the 180ms start -> promote to hands-free Tap mode
+                            // Quick tap (<360ms) that crossed the 25ms start -> promote to hands-free Tap mode
                             isHoldToTalkSession = false
                         }
                     } else {
-                        // Second tap while in hands-free Tap mode -> finish & paste!
-                        summonManually(fromExternalTrigger: false, startedByHold: false)
+                        // Second tap while in hands-free Tap mode -> finish & submit/paste!
+                        summonManually(fromExternalTrigger: false, startedByHold: false, forceNewChat: isQuickNewChatSession)
                     }
-                } else if phase == .idle && elapsed < 0.45 {
-                    // Quick tap (<180ms) -> start hands-free Tap-to-Toggle session
-                    summonManually(fromExternalTrigger: false, startedByHold: false)
+                } else if phase.canStartNewSession && elapsed < 0.45 {
+                    // Quick tap -> start hands-free Tap-to-Toggle session
+                    summonManually(fromExternalTrigger: false, startedByHold: false, forceNewChat: forceNewChat)
                 }
             }
         }
@@ -883,13 +949,16 @@ final class VoiceWakeManager: ObservableObject {
 
         let preset = HUDSettings.shared.voiceHotkeyPreset
         if preset == "ctrl_opt" {
-            registerModifierChordMonitors(targetChord: [.control, .option])
+            registerModifierChordMonitors(primaryChord: [.control, .option], enableQuickNewChatChord: false)
             return
         }
         if preset == "ctrl_cmd" {
-            registerModifierChordMonitors(targetChord: [.control, .command])
+            registerModifierChordMonitors(primaryChord: [.control, .command], enableQuickNewChatChord: true)
             return
         }
+
+        // Keep dedicated Ctrl+Option Quick Antigravity Chat chord active alongside Carbon presets
+        registerModifierChordMonitors(primaryChord: nil, enableQuickNewChatChord: true)
 
         let keyCode: UInt32
         let modifiers: UInt32
@@ -954,7 +1023,7 @@ final class VoiceWakeManager: ObservableObject {
             carbonHotKeyPressedAt = Date()
             if phase == .listening {
                 summonManually(fromExternalTrigger: false, startedByHold: false)
-            } else if phase == .idle {
+            } else if phase.canStartNewSession {
                 summonManually(fromExternalTrigger: false, startedByHold: true)
             }
         } else {
@@ -1605,9 +1674,10 @@ final class VoiceWakeManager: ObservableObject {
         taskId: UUID?,
         consumedWords: Int,
         startedByHold: Bool = false,
-        deferStreamUntilEngineStarts: Bool = false
+        deferStreamUntilEngineStarts: Bool = false,
+        forceNewChat: Bool = false
     ) {
-        guard phase == .idle else { return }
+        guard phase.canStartNewSession else { return }
 
         let now = Date()
         wakeTriggeredAt = now
@@ -1623,6 +1693,7 @@ final class VoiceWakeManager: ObservableObject {
         recordingElapsedSeconds = 0
         audioLevel = 0.18
         isHoldToTalkSession = startedByHold
+        isQuickNewChatSession = forceNewChat
 
         if capturedTargetApp == nil {
             let front = NSWorkspace.shared.frontmostApplication
@@ -1632,7 +1703,7 @@ final class VoiceWakeManager: ObservableObject {
 
         selectionCaptureTask?.cancel()
         selectionCaptureTask = nil
-        if HUDSettings.shared.voiceEditSelectedTextEnabled {
+        if !forceNewChat && HUDSettings.shared.voiceEditSelectedTextEnabled {
             let targetPID = capturedTargetApp?.processIdentifier
             selectionCaptureTask = Task.detached(priority: .userInitiated) {
                 VoiceSelectedTextEditor.captureFocusedSelection(pid: targetPID)
@@ -1669,7 +1740,7 @@ final class VoiceWakeManager: ObservableObject {
         updateCombinedLiveTranscript()
 
         // Refresh project routing cache asynchronously off the initial UI frame
-        if HUDSettings.shared.voiceOutputMode != "smart_paste" {
+        if forceNewChat || HUDSettings.shared.voiceOutputMode != "smart_paste" {
             Task { @MainActor [weak self] in
                 guard let self, self.phase == .listening else { return }
                 self.refreshCachedProjects()
@@ -1699,6 +1770,13 @@ final class VoiceWakeManager: ObservableObject {
         // Standalone short "stop" / "cancel" cancels right away without waiting
         if Self.isStandaloneCancelPhrase(correctedLive) {
             cancelSession(playSound: true, showCancelledBadge: true)
+            return
+        }
+
+        if HUDSettings.shared.isClaudeCodeMode && (isQuickNewChatSession || HUDSettings.shared.voiceOutputMode != "smart_paste") {
+            targetProjectId = ""
+            targetProjectName = "Claude Code"
+            liveTranscript = correctedLive
             return
         }
 
@@ -1861,6 +1939,7 @@ final class VoiceWakeManager: ObservableObject {
 
         let targetApp = capturedTargetApp
         let wasParakeet = isParakeetSessionActive
+        let isQuickNewChat = isQuickNewChatSession
         let capturedBuffers = recordedSessionBuffers
         recordedSessionBuffers = []
 
@@ -1991,7 +2070,7 @@ final class VoiceWakeManager: ObservableObject {
         }
 
         // Default Spokenly-like mode: Smart-Paste directly at the active cursor in any Mac app
-        if HUDSettings.shared.voiceOutputMode == "smart_paste" && !Self.hasExplicitNewChatTrigger(correctedText) {
+        if !isQuickNewChat && HUDSettings.shared.voiceOutputMode == "smart_paste" && !Self.hasExplicitNewChatTrigger(correctedText) {
             // Voice Edit Selected Text mode: if text was highlighted and user spoke an edit/translate/reply command,
             // rewrite the highlighted text via local Ollama and replace it in place (or copy if read-only).
             if HUDSettings.shared.voiceEditSelectedTextEnabled,
@@ -2018,7 +2097,7 @@ final class VoiceWakeManager: ObservableObject {
                             let preview = edited.text.count > 64 ? String(edited.text.prefix(64)) + "…" : edited.text
                             lastDispatchedSummary = "[\(targetPasteAppName) · Copied Edit] \(preview)"
                             phase = .copiedFallback(text: edited.text, reason: pasteRes.summary)
-                            scheduleOverlayDismiss(after: 12.0)
+                            scheduleOverlayDismiss(after: 0.6)
                         } else if pasteRes.ok {
                             VoiceChimePlayer.play(.send)
                             let preview = edited.text.count > 64 ? String(edited.text.prefix(64)) + "…" : edited.text
@@ -2037,7 +2116,7 @@ final class VoiceWakeManager: ObservableObject {
                         let preview = edited.text.count > 64 ? String(edited.text.prefix(64)) + "…" : edited.text
                         lastDispatchedSummary = "[\(targetPasteAppName) · Copied] \(preview)"
                         phase = .copiedFallback(text: edited.text, reason: "Read-only selection · Copied")
-                        scheduleOverlayDismiss(after: 12.0)
+                        scheduleOverlayDismiss(after: 0.6)
                     }
                     return
                 }
@@ -2055,7 +2134,7 @@ final class VoiceWakeManager: ObservableObject {
                 let preview = correctedText.count > 64 ? String(correctedText.prefix(64)) + "…" : correctedText
                 lastDispatchedSummary = "[\(targetPasteAppName) · Copied] \(preview)"
                 phase = .copiedFallback(text: correctedText, reason: pasteRes.summary)
-                scheduleOverlayDismiss(after: 12.0)
+                scheduleOverlayDismiss(after: 0.6)
             } else if pasteRes.ok {
                 VoiceChimePlayer.play(.send)
                 let preview = correctedText.count > 64 ? String(correctedText.prefix(64)) + "…" : correctedText
@@ -2073,6 +2152,14 @@ final class VoiceWakeManager: ObservableObject {
         if HUDSettings.shared.isClaudeCodeMode {
             await dispatchToClaudeCode(correctedText)
             return
+        }
+
+        if isQuickNewChat {
+            refreshCachedProjects()
+            if defaultDesktopProject.id.isEmpty {
+                let activeProj = await AntigravityMonitor.shared.detectActiveDesktopProject()
+                defaultDesktopProject = (id: activeProj.projectId, name: activeProj.projectName)
+            }
         }
 
         let withoutWake = Self.matchWakeWord(in: correctedText, configuredWakeWord: HUDSettings.shared.voiceWakeWord)?.remainder ?? correctedText
@@ -2120,7 +2207,7 @@ final class VoiceWakeManager: ObservableObject {
             targetProjectName = proj.name
             liveTranscript = finalPrompt
 
-            let bringFront = HUDSettings.shared.voiceBringAntigravityToFront
+            let bringFront = isQuickNewChat ? true : HUDSettings.shared.voiceBringAntigravityToFront
             let ready = await AntigravityMonitor.shared.ensureAntigravityReadyForVoice(bringToFront: bringFront)
             guard ready else {
                 phase = .error("Antigravity is not running")
@@ -2128,9 +2215,11 @@ final class VoiceWakeManager: ObservableObject {
                 return
             }
 
+            let targetModel: String? = isQuickNewChat ? Self.quickNewChatModel : nil
             let res = await AntigravityMonitor.shared.createChatInProject(
                 projectId: proj.id,
-                text: finalPrompt
+                text: finalPrompt,
+                model: targetModel
             )
             if res.ok {
                 if bringFront {
@@ -2229,6 +2318,7 @@ final class VoiceWakeManager: ObservableObject {
         }
         isParakeetSessionActive = false
         isHoldToTalkSession = false
+        isQuickNewChatSession = false
         capturedTargetApp = nil
         selectionCaptureTask?.cancel()
         selectionCaptureTask = nil

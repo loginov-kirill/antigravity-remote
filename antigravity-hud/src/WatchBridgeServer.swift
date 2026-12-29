@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Network
 import Speech
 import Darwin
@@ -27,7 +28,24 @@ final class WatchBridgeServer {
     private var sseClients: [UUID: NWConnection] = [:]
     private let sseCountLock = NSLock()
     private var _sseClientCount: Int = 0
+    private var _lastRemoteClientActivityEpoch: TimeInterval = 0
+    private var _cachedTunnelURL: String = ""
+    private var _cachedCloudFallbackURL: String = ""
+
+    private struct CachedStatusBytes {
+        let data: Data
+        let etag: String
+        let builtAtEpoch: TimeInterval
+    }
+    private let statusSnapshotLock = NSLock()
+    private var _cachedStatusBytes: CachedStatusBytes? = nil
+
     @MainActor private var statusSeq: Int64 = 0
+    @MainActor private var phoneOpenSeq: Int64 = 0
+    @MainActor private var latestPhoneOpenPayload: [String: Any]? = nil
+    @MainActor private var latestPhoneOpenAtMs: Int64 = 0
+    @MainActor private var stagedClaudeNewChatUploads: [String] = []
+    @MainActor private var stagedClaudeChatUploads: [String: [String]] = [:]
     private var sseHeartbeatTimer: DispatchSourceTimer?
     private(set) var isRunning = false
     private(set) var port: UInt16 = defaultPort
@@ -41,7 +59,68 @@ final class WatchBridgeServer {
     private func updateSSEClientCount(_ count: Int) {
         sseCountLock.lock()
         _sseClientCount = count
+        if count > 0 {
+            _lastRemoteClientActivityEpoch = Date().timeIntervalSince1970
+        }
         sseCountLock.unlock()
+    }
+
+    func recordRemoteClientActivity() {
+        sseCountLock.lock()
+        _lastRemoteClientActivityEpoch = Date().timeIntervalSince1970
+        sseCountLock.unlock()
+    }
+
+    func hasRecentRemoteClientActivity(within seconds: TimeInterval = 1200) -> Bool {
+        sseCountLock.lock()
+        let count = _sseClientCount
+        let lastAt = _lastRemoteClientActivityEpoch
+        sseCountLock.unlock()
+        if count > 0 { return true }
+        guard lastAt > 0 else { return false }
+        return (Date().timeIntervalSince1970 - lastAt) < seconds
+    }
+
+    func updateCachedEndpoints(tunnelURL: String, cloudFallbackURL: String) {
+        sseCountLock.lock()
+        _cachedTunnelURL = tunnelURL
+        _cachedCloudFallbackURL = cloudFallbackURL
+        sseCountLock.unlock()
+        invalidateCachedStatusBytes()
+    }
+
+    private func readCachedEndpoints() -> (tunnelURL: String, cloudFallbackURL: String) {
+        sseCountLock.lock()
+        defer { sseCountLock.unlock() }
+        return (_cachedTunnelURL, _cachedCloudFallbackURL)
+    }
+
+    private func loadFreshStatusSnapshot(maxAge: TimeInterval = 3.0) -> CachedStatusBytes? {
+        statusSnapshotLock.lock()
+        defer { statusSnapshotLock.unlock() }
+        guard let snap = _cachedStatusBytes,
+              (Date().timeIntervalSince1970 - snap.builtAtEpoch) <= maxAge else {
+            return nil
+        }
+        return snap
+    }
+
+    private func storeStatusSnapshot(data: Data) -> CachedStatusBytes {
+        let snap = CachedStatusBytes(
+            data: data,
+            etag: Self.computeETag(for: data),
+            builtAtEpoch: Date().timeIntervalSince1970
+        )
+        statusSnapshotLock.lock()
+        _cachedStatusBytes = snap
+        statusSnapshotLock.unlock()
+        return snap
+    }
+
+    func invalidateCachedStatusBytes() {
+        statusSnapshotLock.lock()
+        _cachedStatusBytes = nil
+        statusSnapshotLock.unlock()
     }
 
     private init() {}
@@ -132,10 +211,12 @@ final class WatchBridgeServer {
 
     @MainActor
     func broadcastStatusUpdate() {
+        invalidateCachedStatusBytes()
         guard hasSSEClients else { return }
         let payload = buildStatusPayload()
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
               let jsonStr = String(data: data, encoding: .utf8) else { return }
+        _ = storeStatusSnapshot(data: data)
         let frame = Data("event: status\ndata: \(jsonStr)\n\n".utf8)
 
         queue.async { [weak self] in
@@ -163,8 +244,14 @@ final class WatchBridgeServer {
         """
 
         Task { @MainActor in
-            let initialPayload = self.buildStatusPayload()
-            let initialData = (try? JSONSerialization.data(withJSONObject: initialPayload, options: [])) ?? Data("{}".utf8)
+            let initialData: Data
+            if let cached = self.loadFreshStatusSnapshot(maxAge: 2.5) {
+                initialData = cached.data
+            } else {
+                let initialPayload = self.buildStatusPayload()
+                let built = (try? JSONSerialization.data(withJSONObject: initialPayload, options: [])) ?? Data("{}".utf8)
+                initialData = self.storeStatusSnapshot(data: built).data
+            }
             let initialStr = String(data: initialData, encoding: .utf8) ?? "{}"
             var firstChunk = Data(headers.utf8)
             firstChunk.append(Data("retry: 2000\nevent: status\ndata: \(initialStr)\n\n".utf8))
@@ -189,13 +276,32 @@ final class WatchBridgeServer {
         }
     }
 
+    private static func activePhaseRank(_ phase: ChatPhase) -> Int {
+        switch phase {
+        case .waitingForUser: return 0
+        case .completed:      return 1
+        case .running:        return 2
+        case .backgroundTask: return 3
+        }
+    }
+
     @MainActor
     private func buildStatusPayload() -> [String: Any] {
         let monitor = AntigravityMonitor.shared
+        let claude = ClaudeCodeMonitor.shared
+        let settings = HUDSettings.shared
         let iso = Self.sharedISOFormatter
         let pinnedIds = monitor.effectivePinnedIds()
 
-        let activeChats = monitor.items.map { serializeChat($0, isRecentIdle: false, iso: iso, pinnedIds: pinnedIds) }
+        let mergedActiveItems = (monitor.items + claude.items).sorted { lhs, rhs in
+            let lRank = Self.activePhaseRank(lhs.phase)
+            let rRank = Self.activePhaseRank(rhs.phase)
+            if lRank != rRank { return lRank < rRank }
+            if lhs.lastModifiedAt != rhs.lastModifiedAt { return lhs.lastModifiedAt > rhs.lastModifiedAt }
+            return lhs.id < rhs.id
+        }
+
+        let activeChats = mergedActiveItems.map { serializeChat($0, isRecentIdle: false, iso: iso, pinnedIds: pinnedIds) }
         let recentIdle = monitor.fetchRecentIdleChats(limit: 20).map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let todayIdle = monitor.fetchTodayIdleChats().map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let pinnedChats = monitor.fetchPinnedChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
@@ -214,15 +320,22 @@ final class WatchBridgeServer {
             ]
         }
 
+        let ccCatalog = ClaudeCodeRuntime.shared.cachedCatalogSnapshot().models
+        let claudeModelLabel = ClaudeCodeRuntime.formatCurrentModelLabel(
+            modelSlug: settings.claudeSelectedModel,
+            effort: settings.claudeSelectedEffort,
+            catalog: ccCatalog
+        )
+
         statusSeq &+= 1
-        return [
+        var payload: [String: Any] = [
             "ok": true,
             "seq": statusSeq,
             "hostName": Self.cachedHostName,
             "timestamp": iso.string(from: Date()),
-            "activeCount": monitor.activeCount,
-            "waitingCount": monitor.waitingCount,
-            "completedCount": monitor.completedCount,
+            "activeCount": monitor.activeCount + claude.activeCount,
+            "waitingCount": monitor.waitingCount + claude.waitingCount,
+            "completedCount": monitor.completedCount + claude.completedCount,
             "localPortsCount": LocalPortsMonitor.shared.devPorts.count,
             "activeDevTunnelsCount": RemoteTunnelManager.shared.devTunnelMap.count,
             "tunnelURL": RemoteTunnelManager.shared.state.publicURL ?? "",
@@ -232,6 +345,10 @@ final class WatchBridgeServer {
             "isCloudRuntime": false,
             "cloudFallbackURL": RemoteTunnelManager.shared.normalizedCloudFallbackURL() ?? "",
             "unavailableMacTools": [String](),
+            "claudeCodeAvailable": claude.isAvailable,
+            "defaultEngine": settings.agentProvider.rawValue,
+            "claudeCurrentModel": claudeModelLabel,
+            "claudePermissionMode": settings.claudePermissionMode,
             "chats": activeChats,
             "recentChats": recentIdle,
             "todayChats": todayIdle,
@@ -245,6 +362,11 @@ final class WatchBridgeServer {
             "walkTalkActive": WalkAndTalkEngine.shared.isSessionActive,
             "walkTalkSeq": WalkAndTalkEngine.shared.latestEventSeq
         ]
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let req = latestPhoneOpenPayload, (nowMs - latestPhoneOpenAtMs) < 30_000 {
+            payload["phoneOpenRequest"] = req
+        }
+        return payload
     }
 
     // MARK: - Local & Tailscale Mesh IP Discovery
@@ -382,6 +504,9 @@ final class WatchBridgeServer {
 
         if parsed.method == "GET" && parsed.path == "/api/stream" {
             if Self.isAuthorized(parsed) {
+                if Self.isExternalRequest(parsed) {
+                    self.recordRemoteClientActivity()
+                }
                 self.handleSSEConnection(on: connection)
             } else {
                 self.sendHTTPResponse(
@@ -431,6 +556,10 @@ final class WatchBridgeServer {
             return
         }
 
+        if !isPublicShell && Self.isExternalRequest(parsed) {
+            self.recordRemoteClientActivity()
+        }
+
         // Lock-free <1ms health probe directly on WatchBridge queue (zero @MainActor contention)
         if parsed.method == "GET" && (parsed.path == "/api/health" || parsed.path == "/health") {
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
@@ -444,6 +573,50 @@ final class WatchBridgeServer {
                     "sseClients": self.sseClients.count,
                     "timestampMs": nowMs
                 ]),
+                for: parsed,
+                on: connection,
+                keepAlive: keepAlive,
+                remainingBuffer: remaining
+            )
+            return
+        }
+
+        // Lock-free <1ms /api/ping directly on WatchBridge queue so tunnel watchdogs & iPhone wake checks never block on @MainActor
+        if parsed.method == "GET" && parsed.path == "/api/ping" {
+            let endpoints = self.readCachedEndpoints()
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.sendHTTPResponse(
+                .json([
+                    "ok": true,
+                    "hostName": Self.cachedHostName,
+                    "tunnelURL": endpoints.tunnelURL,
+                    "tailscaleURL": Self.tailscaleEndpointURL(port: self.port) ?? "",
+                    "mode": "mac-hud",
+                    "runtimeRole": "mac",
+                    "isCloudRuntime": false,
+                    "cloudFallbackURL": endpoints.cloudFallbackURL,
+                    "timestamp": iso.string(from: Date())
+                ]),
+                for: parsed,
+                on: connection,
+                keepAlive: keepAlive,
+                remainingBuffer: remaining
+            )
+            return
+        }
+
+        // Fast-path cached /api/status + ETag (304 Not Modified in <0.5ms off-@MainActor!)
+        if parsed.method == "GET" && parsed.path == "/api/status",
+           let snap = self.loadFreshStatusSnapshot(maxAge: 3.0) {
+            self.sendHTTPResponse(
+                HTTPResponse(
+                    statusCode: 200,
+                    statusText: "OK",
+                    body: snap.data,
+                    contentType: "application/json; charset=utf-8",
+                    etag: snap.etag
+                ),
                 for: parsed,
                 on: connection,
                 keepAlive: keepAlive,
@@ -612,10 +785,25 @@ final class WatchBridgeServer {
         let body = contentLength > 0 ? data[bodyStart..<bodyEnd] : Data()
 
         let urlComponents = URLComponents(string: "http://localhost" + rawTarget)
-        let path = urlComponents?.path ?? rawTarget
+        let path: String
         var query: [String: String] = [:]
-        for item in urlComponents?.queryItems ?? [] {
-            query[item.name] = item.value ?? ""
+        if let urlComponents {
+            path = urlComponents.path
+            for item in urlComponents.queryItems ?? [] {
+                query[item.name] = item.value ?? ""
+            }
+        } else if let qIdx = rawTarget.firstIndex(of: "?") {
+            let rawPathPart = String(rawTarget[..<qIdx])
+            path = rawPathPart.removingPercentEncoding ?? rawPathPart
+            let rawQuery = String(rawTarget[rawTarget.index(after: qIdx)...])
+            for pair in rawQuery.split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+                let vRaw = kv.count > 1 ? String(kv[1]) : ""
+                query[k] = vRaw.removingPercentEncoding ?? vRaw
+            }
+        } else {
+            path = rawTarget.removingPercentEncoding ?? rawTarget
         }
 
         return HTTPRequest(
@@ -648,7 +836,7 @@ final class WatchBridgeServer {
             Access-Control-Allow-Origin: *\r
             Access-Control-Allow-Private-Network: true\r
             Access-Control-Allow-Methods: GET, POST, OPTIONS\r
-            Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, If-None-Match\r
+            Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, X-Bridge-Ts, X-Bridge-Nonce, X-Bridge-Sig, If-None-Match\r
             Connection: \(connectionHeader)\r
             \r\n
             """
@@ -688,7 +876,7 @@ final class WatchBridgeServer {
         \(extraHeaders)Access-Control-Allow-Origin: *\r
         Access-Control-Allow-Private-Network: true\r
         Access-Control-Allow-Methods: GET, POST, OPTIONS\r
-        Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, If-None-Match\r
+        Access-Control-Allow-Headers: Content-Type, Authorization, X-Bridge-Token, X-Bridge-Ts, X-Bridge-Nonce, X-Bridge-Sig, If-None-Match\r
         Connection: \(connectionHeader)\r
         \r\n
         """
@@ -757,11 +945,40 @@ final class WatchBridgeServer {
            constantTimeEquals(headerToken, expected) {
             return true
         }
+        // HMAC-SHA256 signed authentication (`X-Bridge-Ts` + `X-Bridge-Nonce` + `X-Bridge-Sig`) so plaintext Wi-Fi LAN
+        // never transmits the raw master token in cleartext on public/shared Wi-Fi networks.
+        if let tsStr = req.headers["x-bridge-ts"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let tsSec = Double(tsStr),
+           abs(Date().timeIntervalSince1970 - tsSec) <= 300.0,
+           let sigHex = req.headers["x-bridge-sig"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           sigHex.count == 64 {
+            let nonce = req.headers["x-bridge-nonce"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let canonicalPath = req.path.removingPercentEncoding ?? req.path
+            let msg = "agy-v1:\(req.method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
+            let mac = HMAC<SHA256>.authenticationCode(
+                for: Data(msg.utf8),
+                using: SymmetricKey(data: Data(expected.utf8))
+            )
+            let expectedHex = mac.map { String(format: "%02x", $0) }.joined()
+            if constantTimeEquals(sigHex, expectedHex) {
+                return true
+            }
+        }
         // Kept for the mobile web dashboard image links; remove once they move to headers.
         if let queryToken = req.query["token"], constantTimeEquals(queryToken, expected) {
             return true
         }
         return false
+    }
+
+    /// Safely normalizes a query parameter already decoded once by `URLComponents.queryItems` without collapsing
+    /// literal `%` signs (e.g. `"100% ready"` or `"100%_crop.png"`) into `nil`.
+    private static func cleanQueryParam(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        if raw.hasPrefix("%2F") || raw.hasPrefix("%2f") {
+            return raw.removingPercentEncoding ?? raw
+        }
+        return raw
     }
 
     // MARK: - API Router
@@ -932,9 +1149,14 @@ final class WatchBridgeServer {
             guard !chatId.isEmpty else {
                 return .json(["ok": false, "message": "No chat selected"], statusCode: 400, statusText: "Bad Request")
             }
-            let res = await monitor.sendMessageToConversation(conversationId: chatId, projectId: projectId, text: text)
+            let res: (ok: Bool, error: String?)
+            if ClaudeCodeMonitor.isClaudeChatId(chatId) {
+                res = await ClaudeCodeMonitor.shared.sendMessageToConversation(chatId: chatId, projectId: projectId, text: text)
+            } else {
+                res = await monitor.sendMessageToConversation(conversationId: chatId, projectId: projectId, text: text)
+            }
             if res.ok {
-                return .json(["ok": true, "message": "✓ Sent to Antigravity"])
+                return .json(["ok": true, "message": ClaudeCodeMonitor.isClaudeChatId(chatId) ? "Sent to Claude Code" : "Sent to Antigravity"])
             } else {
                 return .json(["ok": false, "message": "Error: \(res.error ?? "unknown")"], statusCode: 500, statusText: "Internal Server Error")
             }
@@ -942,7 +1164,43 @@ final class WatchBridgeServer {
 
         // GET /api/status
         if req.method == "GET" && req.path == "/api/status" {
-            return .json(buildStatusPayload())
+            let payload = buildStatusPayload()
+            let data = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
+            let snap = storeStatusSnapshot(data: data)
+            return HTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                body: snap.data,
+                contentType: "application/json; charset=utf-8",
+                etag: snap.etag
+            )
+        }
+
+        // POST /api/phone/open-chat — Apple Watch widget status-counter relay to iPhone over SSE
+        if req.method == "POST" && req.path == "/api/phone/open-chat" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let rawChatId = obj["chatId"] as? String else {
+                return .json(["ok": false, "error": "Missing chatId"], statusCode: 400, statusText: "Bad Request")
+            }
+            let chatId = rawChatId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !chatId.isEmpty else {
+                return .json(["ok": false, "error": "Empty chatId"], statusCode: 400, statusText: "Bad Request")
+            }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            phoneOpenSeq &+= 1
+            let openReq: [String: Any] = [
+                "seq": phoneOpenSeq,
+                "chatId": chatId,
+                "projectId": (obj["projectId"] as? String) ?? "",
+                "title": (obj["title"] as? String) ?? "",
+                "category": (obj["category"] as? String) ?? "",
+                "badge": (obj["badge"] as? String) ?? "",
+                "tsMs": nowMs
+            ]
+            latestPhoneOpenPayload = openReq
+            latestPhoneOpenAtMs = nowMs
+            broadcastStatusUpdate()
+            return .json(["ok": true, "seq": phoneOpenSeq])
         }
 
         // GET /api/chat-colors — Map of chatId -> colorTag
@@ -997,25 +1255,55 @@ final class WatchBridgeServer {
             ])
         }
 
-        // GET /api/commands?projectId=... — Built-in slash commands, installed skills, and workflows
+        // GET /api/commands?projectId=...&engine=... — Built-in slash commands, installed skills, and workflows
         if req.method == "GET" && req.path == "/api/commands" {
             let projectId = req.query["projectId"]?.removingPercentEncoding
+            let engine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if engine == "claude_code" || engine == "claude" {
+                let ccCommands = ClaudeCodeMonitor.shared.fetchSlashCommands(projectId: projectId)
+                return .json([
+                    "ok": true,
+                    "engine": "claude_code",
+                    "commands": ccCommands
+                ])
+            }
             let commands = monitor.fetchSlashCommands(projectId: projectId)
+            let claudeCommands = ClaudeCodeMonitor.shared.fetchSlashCommands(projectId: projectId)
             return .json([
                 "ok": true,
-                "commands": commands
+                "engine": "antigravity",
+                "commands": commands,
+                "claudeCommands": claudeCommands
             ])
         }
 
-        // GET /api/models — Current selected model + list of available models from Antigravity
+        // GET /api/models?engine=... — Current selected model + list of available models (Antigravity + Claude Code)
         if req.method == "GET" && req.path == "/api/models" {
             let forceRefresh = (req.query["refresh"] ?? "0") == "1"
-            let res = await monitor.fetchAvailableModels(forceRefresh: forceRefresh)
-            if res.ok {
+            let engine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if engine == "claude_code" || engine == "claude" {
+                let ccRes = await ClaudeCodeMonitor.shared.fetchAvailableModels(forceRefresh: forceRefresh)
+                return .json([
+                    "ok": ccRes.ok,
+                    "engine": "claude_code",
+                    "currentModel": ccRes.currentModel,
+                    "permissionMode": ccRes.permissionMode,
+                    "models": ccRes.models
+                ])
+            }
+            async let agyTask = monitor.fetchAvailableModels(forceRefresh: forceRefresh)
+            async let ccTask = ClaudeCodeMonitor.shared.fetchAvailableModels(forceRefresh: forceRefresh)
+            let res = await agyTask
+            let ccRes = await ccTask
+            if res.ok || ClaudeCodeMonitor.shared.isAvailable {
                 return .json([
                     "ok": true,
                     "currentModel": res.currentModel,
-                    "models": res.models
+                    "models": res.models,
+                    "claudeAvailable": ClaudeCodeMonitor.shared.isAvailable,
+                    "claudeCurrentModel": ccRes.currentModel,
+                    "claudePermissionMode": ccRes.permissionMode,
+                    "claudeModels": ccRes.models
                 ])
             } else {
                 return .json([
@@ -1065,22 +1353,53 @@ final class WatchBridgeServer {
             }
         }
 
-        // POST /api/model/select — Switch the active model in Antigravity composer
+        // POST /api/engine/select — Switch default launch engine ("antigravity" | "claude_code")
+        if req.method == "POST" && req.path == "/api/engine/select" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let rawEngine = (obj["engine"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+                return .json(["ok": false, "error": "Expected JSON {engine}"], statusCode: 400, statusText: "Bad Request")
+            }
+            let target: HUDAgentProvider = (rawEngine == "claude_code" || rawEngine == "claude") ? .claudeCode : .antigravity
+            HUDSettings.shared.agentProvider = target
+            broadcastStatusUpdate()
+            return .json([
+                "ok": true,
+                "defaultEngine": target.rawValue
+            ])
+        }
+
+        // POST /api/model/select — Switch the active model (Antigravity or Claude Code)
         if req.method == "POST" && req.path == "/api/model/select" {
             guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
                   let model = obj["model"] as? String,
                   !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return .json(["ok": false, "error": "Expected JSON {model}"], statusCode: 400, statusText: "Bad Request")
             }
+            let engine = ((obj["engine"] as? String) ?? req.query["engine"] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let permissionMode = obj["permissionMode"] as? String
+            if engine == "claude_code" || engine == "claude" {
+                let res = await ClaudeCodeMonitor.shared.selectModel(model, permissionMode: permissionMode)
+                broadcastStatusUpdate()
+                return .json([
+                    "ok": res.ok,
+                    "engine": "claude_code",
+                    "currentModel": res.currentModel ?? model,
+                    "permissionMode": HUDSettings.shared.claudePermissionMode
+                ])
+            }
             let res = await monitor.selectModel(model)
             if res.ok {
                 return .json([
                     "ok": true,
+                    "engine": "antigravity",
                     "currentModel": res.currentModel ?? model
                 ])
             } else {
                 return .json([
                     "ok": false,
+                    "engine": "antigravity",
                     "currentModel": res.currentModel ?? "",
                     "error": res.error ?? "Failed to switch model"
                 ], statusCode: 500, statusText: "Internal Server Error")
@@ -1089,8 +1408,41 @@ final class WatchBridgeServer {
 
         // GET / POST /api/voice/summon — Trigger Siri-style on-demand voice listener (0% idle mic)
         if (req.method == "GET" || req.method == "POST") && req.path == "/api/voice/summon" {
-            VoiceWakeManager.shared.summonManually(fromExternalTrigger: true)
+            let direct = (req.query["direct"] ?? "0") == "1"
+            VoiceWakeManager.shared.summonManually(fromExternalTrigger: !direct)
             return .json(["ok": true, "message": "Summoned voice assistant"])
+        }
+
+        if req.method == "GET" && req.path == "/api/voice/status" {
+            let vm = VoiceWakeManager.shared
+            return .json([
+                "ok": true,
+                "isVisible": vm.phase.isOverlayVisible,
+                "elapsedSeconds": vm.recordingElapsedSeconds,
+                "isParakeet": vm.isParakeetSessionActive,
+                "audioLevel": Double(vm.audioLevel)
+            ])
+        }
+
+        if (req.method == "GET" || req.method == "POST") && req.path == "/api/voice/cancel" {
+            VoiceWakeManager.shared.cancelSession(playSound: false, showCancelledBadge: false)
+            return .json(["ok": true])
+        }
+
+        if req.method == "GET" && req.path == "/api/voice/spokenly-dictionary.json" {
+            let data = VoiceVocabularyManager.shared.exportSpokenlyJSONData(writeICloud: true) ?? Data("[]".utf8)
+            return HTTPResponse(statusCode: 200, statusText: "OK", body: data, contentType: "application/json; charset=utf-8")
+        }
+
+        if req.method == "GET" && req.path == "/api/voice/history" {
+            let lim = max(1, min(200, Int(req.query["limit"] ?? "50") ?? 50))
+            let entries = DictationHistoryArchiver.shared.listRecentEntries(limit: lim)
+            return .json([
+                "ok": true,
+                "historyDir": DictationHistoryArchiver.shared.historyRootURL.path,
+                "count": entries.count,
+                "entries": entries
+            ])
         }
 
         // MARK: Walk-and-Talk Dispatcher Endpoints (Live AirPods Multi-Idea Voice Channel)
@@ -1197,7 +1549,7 @@ final class WatchBridgeServer {
             }
         }
 
-        // POST /api/chat/new — Create a new conversation inside a specific project
+        // POST /api/chat/new — Create a new conversation inside a specific project (Antigravity or Claude Code)
         if req.method == "POST" && req.path == "/api/chat/new" {
             guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
                   let text = obj["text"] as? String else {
@@ -1205,11 +1557,29 @@ final class WatchBridgeServer {
             }
             let projectId = obj["projectId"] as? String ?? ""
             let model = obj["model"] as? String
-            let res = await monitor.createChatInProject(projectId: projectId, text: text, model: model)
+            let rawEngine = ((obj["engine"] as? String) ?? req.query["engine"] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let permissionMode = obj["permissionMode"] as? String
+            let useClaude = (rawEngine == "claude_code" || rawEngine == "claude")
+                || (rawEngine.isEmpty && HUDSettings.shared.agentProvider == .claudeCode)
+
+            let res: (ok: Bool, chatId: String?, error: String?)
+            if useClaude {
+                res = await ClaudeCodeMonitor.shared.createChatInProject(
+                    projectId: projectId,
+                    text: text,
+                    model: model,
+                    permissionMode: permissionMode
+                )
+            } else {
+                res = await monitor.createChatInProject(projectId: projectId, text: text, model: model)
+            }
             if res.ok {
                 return .json([
                     "ok": true,
                     "chatId": res.chatId ?? "",
+                    "engine": useClaude ? "claude_code" : "antigravity",
                     "text": text
                 ])
             } else {
@@ -1217,13 +1587,16 @@ final class WatchBridgeServer {
             }
         }
 
-        // POST /api/chat/new/voice — Transcribe .m4a voice from Apple Watch and start a new chat in a project
+        // POST /api/chat/new/voice — Transcribe .m4a voice from Apple Watch / iPhone and start a new chat in a project
         if req.method == "POST" && req.path == "/api/chat/new/voice" {
             guard !req.body.isEmpty else {
                 return .json(["ok": false, "error": "Empty audio file"], statusCode: 400, statusText: "Bad Request")
             }
             let projectId = req.query["projectId"] ?? ""
             let lang = req.query["lang"] ?? "en-US"
+            let rawEngine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let useClaude = (rawEngine == "claude_code" || rawEngine == "claude")
+                || (rawEngine.isEmpty && HUDSettings.shared.agentProvider == .claudeCode)
 
             let tempURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("agy_new_voice_\(UUID().uuidString).m4a")
@@ -1239,48 +1612,81 @@ final class WatchBridgeServer {
                 return .json(["ok": false, "error": transcription.error ?? "Speech not recognized"], statusCode: 422, statusText: "Unprocessable Entity")
             }
 
-            let res = await monitor.createChatInProject(projectId: projectId, text: text)
+            let res: (ok: Bool, chatId: String?, error: String?)
+            if useClaude {
+                res = await ClaudeCodeMonitor.shared.createChatInProject(projectId: projectId, text: text)
+            } else {
+                res = await monitor.createChatInProject(projectId: projectId, text: text)
+            }
             if res.ok {
                 return .json([
                     "ok": true,
                     "chatId": res.chatId ?? "",
+                    "engine": useClaude ? "claude_code" : "antigravity",
                     "text": text
                 ])
             } else {
                 return .json([
                     "ok": false,
                     "text": text,
-                    "error": res.error ?? "Failed to create chat in Antigravity"
+                    "error": res.error ?? "Failed to create chat"
                 ], statusCode: 500, statusText: "Internal Server Error")
             }
         }
 
-        // POST /api/chat/new/upload — Upload a file/image from iPhone and attach it into a brand-new Antigravity chat
+        // POST /api/chat/new/upload — Upload a file/image from iPhone and attach it into a brand-new chat
         if req.method == "POST" && req.path == "/api/chat/new/upload" {
             guard !req.body.isEmpty else {
                 return .json(["ok": false, "error": "Empty file"], statusCode: 400, statusText: "Bad Request")
             }
-            let rawName = (req.query["filename"] ?? "attachment.bin")
-                .removingPercentEncoding ?? "attachment.bin"
+            let rawName = Self.cleanQueryParam(req.query["filename"]) ?? "attachment.bin"
             let safeName = (rawName as NSString).lastPathComponent
                 .replacingOccurrences(of: "/", with: "_")
                 .replacingOccurrences(of: "..", with: "_")
             let finalName = safeName.isEmpty ? "attachment.bin" : safeName
             let projectId = req.query["projectId"] ?? ""
-            let caption = (req.query["caption"] ?? "").removingPercentEncoding ?? ""
+            let caption = Self.cleanQueryParam(req.query["caption"]) ?? ""
             let autoSend = (req.query["autoSend"] ?? "1") != "0"
             let resetNewChat = (req.query["reset"] ?? "1") != "0"
-            let model = (req.query["model"] ?? "").removingPercentEncoding
+            let model = Self.cleanQueryParam(req.query["model"])
+            let rawEngine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let useClaude = (rawEngine == "claude_code" || rawEngine == "claude")
+                || (rawEngine.isEmpty && HUDSettings.shared.agentProvider == .claudeCode)
 
             let uploadsDir = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Caches/AntigravityHUD/uploads", isDirectory: true)
             try? FileManager.default.createDirectory(at: uploadsDir, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: uploadsDir.path)
 
             let destURL = uploadsDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))_\(finalName)")
             do {
                 try req.body.write(to: destURL)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destURL.path)
             } catch {
                 return .json(["ok": false, "error": "Failed to save file on Mac"], statusCode: 500, statusText: "Internal Server Error")
+            }
+
+            if useClaude {
+                if resetNewChat {
+                    stagedClaudeNewChatUploads.removeAll()
+                }
+                stagedClaudeNewChatUploads.append(destURL.path)
+                if !autoSend {
+                    return .json(["ok": true, "engine": "claude_code", "staged": true, "filename": finalName])
+                }
+                let allPaths = stagedClaudeNewChatUploads
+                stagedClaudeNewChatUploads.removeAll()
+                let res = await ClaudeCodeMonitor.shared.createChatInProject(
+                    projectId: projectId,
+                    text: caption.isEmpty ? "Inspect the attached file." : caption,
+                    model: model,
+                    attachmentPaths: allPaths
+                )
+                if res.ok {
+                    return .json(["ok": true, "chatId": res.chatId ?? "", "engine": "claude_code", "filename": finalName])
+                } else {
+                    return .json(["ok": false, "error": res.error ?? "Failed to attach file in Claude Code"], statusCode: 500, statusText: "Internal Server Error")
+                }
             }
 
             let res = await monitor.attachFileToNewChat(
@@ -1292,37 +1698,72 @@ final class WatchBridgeServer {
                 model: model
             )
             if res.ok {
-                return .json(["ok": true, "chatId": res.chatId ?? "", "filename": finalName])
+                return .json(["ok": true, "chatId": res.chatId ?? "", "engine": "antigravity", "filename": finalName])
             } else {
                 return .json(["ok": false, "error": res.error ?? "Failed to attach file"], statusCode: 500, statusText: "Internal Server Error")
             }
         }
 
-        // POST /api/chats/read-all — Mark all completed conversations as read in HUD and Antigravity desktop
+        // POST /api/chats/read-all — Mark all completed conversations as read across Antigravity & Claude Code
         if req.method == "POST" && req.path == "/api/chats/read-all" {
-            let didChange = monitor.clearAllCompleted()
-            if !didChange {
+            let didChangeAgy = monitor.clearAllCompleted()
+            let ccCleared = ClaudeCodeMonitor.shared.clearAllCompleted()
+            if !didChangeAgy && ccCleared == 0 {
                 broadcastStatusUpdate()
             }
             return .json([
                 "ok": true,
-                "activeCount": monitor.activeCount,
-                "waitingCount": monitor.waitingCount,
-                "completedCount": monitor.completedCount
+                "activeCount": monitor.activeCount + ClaudeCodeMonitor.shared.activeCount,
+                "waitingCount": monitor.waitingCount + ClaudeCodeMonitor.shared.waitingCount,
+                "completedCount": monitor.completedCount + ClaudeCodeMonitor.shared.completedCount
             ])
         }
 
         // Routes under /api/chat/{id}/...
         let segments = req.path.split(separator: "/").map(String.init)
         if segments.count == 4 && segments[0] == "api" && segments[1] == "chat" {
-            let chatId = segments[2]
+            let chatId = segments[2].removingPercentEncoding ?? segments[2]
             let action = segments[3]
+            let isClaudeChat = ClaudeCodeMonitor.isClaudeChatId(chatId)
+
+            // POST /api/chat/{id}/handoff — 1-Tap Fallback Handoff ("Continue in Claude Code" / "Continue in Antigravity")
+            if req.method == "POST" && action == "handoff" {
+                let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+                let projectId = (obj["projectId"] as? String) ?? req.query["projectId"] ?? ""
+                let targetEngine = (obj["targetEngine"] as? String) ?? req.query["targetEngine"]
+                let prompt = (obj["text"] as? String) ?? (obj["prompt"] as? String)
+                let model = obj["model"] as? String
+                let res = await monitor.handoffConversation(
+                    sourceChatId: chatId,
+                    projectId: projectId,
+                    targetEngine: targetEngine,
+                    extraInstruction: prompt,
+                    model: model
+                )
+                if res.ok {
+                    return .json([
+                        "ok": true,
+                        "chatId": res.chatId ?? "",
+                        "engine": res.engine
+                    ])
+                } else {
+                    return .json([
+                        "ok": false,
+                        "engine": res.engine,
+                        "error": res.error ?? "Failed to hand off conversation"
+                    ], statusCode: 500, statusText: "Internal Server Error")
+                }
+            }
 
             // GET /api/chat/{id}/messages
             if req.method == "GET" && action == "messages" {
                 if req.query["prefetch"] != "1" {
-                    monitor.markCompletedAsSeen(chatId)
-                    monitor.syncConversationReadStateToAntigravity(chatId)
+                    if isClaudeChat {
+                        _ = ClaudeCodeMonitor.shared.markCompletedAsSeen(chatId)
+                    } else {
+                        monitor.markCompletedAsSeen(chatId)
+                        monitor.syncConversationReadStateToAntigravity(chatId)
+                    }
                 }
                 let resolvedEntry = monitor.fetchChatById(chatId)
                 let appDataDir = monitor.items.first(where: { $0.id == chatId })?.appDataDir ?? resolvedEntry?.chat.appDataDir
@@ -1331,6 +1772,7 @@ final class WatchBridgeServer {
                 var payload: [String: Any] = [
                     "ok": true,
                     "chatId": chatId,
+                    "engine": isClaudeChat ? "claude_code" : "antigravity",
                     "messages": stream.messages,
                     "liveThinking": stream.liveThinking,
                     "liveTools": stream.liveTools,
@@ -1353,25 +1795,30 @@ final class WatchBridgeServer {
                 return .json(payload, enableETag: true)
             }
 
-            // POST /api/chat/{id}/read — Mark conversation as read in HUD and Antigravity desktop
+            // POST /api/chat/{id}/read — Mark conversation as read in HUD and Desktop
             if req.method == "POST" && action == "read" {
-                let didChange = monitor.markCompletedAsSeen(chatId)
-                monitor.syncConversationReadStateToAntigravity(chatId, force: true)
+                let didChange: Bool
+                if isClaudeChat {
+                    didChange = ClaudeCodeMonitor.shared.markCompletedAsSeen(chatId)
+                } else {
+                    didChange = monitor.markCompletedAsSeen(chatId)
+                    monitor.syncConversationReadStateToAntigravity(chatId, force: true)
+                }
                 if !didChange {
                     broadcastStatusUpdate()
                 }
                 return .json([
                     "ok": true,
                     "chatId": chatId,
-                    "activeCount": monitor.activeCount,
-                    "waitingCount": monitor.waitingCount,
-                    "completedCount": monitor.completedCount
+                    "activeCount": monitor.activeCount + ClaudeCodeMonitor.shared.activeCount,
+                    "waitingCount": monitor.waitingCount + ClaudeCodeMonitor.shared.waitingCount,
+                    "completedCount": monitor.completedCount + ClaudeCodeMonitor.shared.completedCount
                 ])
             }
 
             // GET /api/chat/{id}/media?path=...&maxWidth=900
             if req.method == "GET" && action == "media" {
-                guard let rawPath = req.query["path"]?.removingPercentEncoding, !rawPath.isEmpty else {
+                guard let rawPath = Self.cleanQueryParam(req.query["path"]), !rawPath.isEmpty else {
                     return .json(["ok": false, "error": "Missing path parameter"], statusCode: 400, statusText: "Bad Request")
                 }
                 guard let resolved = monitor.resolveAllowedMediaFile(conversationId: chatId, requestedPath: rawPath) else {
@@ -1429,12 +1876,17 @@ final class WatchBridgeServer {
                     items.append(.init(optionIndices: [], writeIn: writeIn, skip: false))
                 }
 
-                let res = await monitor.answerPendingQuestion(
-                    conversationId: chatId,
-                    projectId: projectId,
-                    answers: items,
-                    action: answerAction
-                )
+                let res: (ok: Bool, error: String?)
+                if isClaudeChat {
+                    res = ClaudeCodeMonitor.shared.answerPendingQuestion(chatId: chatId, answers: items, action: answerAction)
+                } else {
+                    res = await monitor.answerPendingQuestion(
+                        conversationId: chatId,
+                        projectId: projectId,
+                        answers: items,
+                        action: answerAction
+                    )
+                }
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1451,13 +1903,24 @@ final class WatchBridgeServer {
                 let projectId = obj["projectId"] as? String ?? ""
                 let model = obj["model"] as? String
                 let forceSend = (obj["forceSend"] as? Bool) ?? ((obj["forceSend"] as? Int).map { $0 != 0 })
-                let res = await monitor.sendMessageToConversation(
-                    conversationId: chatId,
-                    projectId: projectId,
-                    text: text,
-                    model: model,
-                    forceSend: forceSend
-                )
+                let res: (ok: Bool, error: String?)
+                if isClaudeChat {
+                    res = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                        chatId: chatId,
+                        projectId: projectId,
+                        text: text,
+                        model: model,
+                        forceSend: forceSend
+                    )
+                } else {
+                    res = await monitor.sendMessageToConversation(
+                        conversationId: chatId,
+                        projectId: projectId,
+                        text: text,
+                        model: model,
+                        forceSend: forceSend
+                    )
+                }
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1496,59 +1959,102 @@ final class WatchBridgeServer {
                     return .json(["ok": true, "chatId": chatId, "text": text, "transcribedOnly": true])
                 }
 
-                let isWaiting = monitor.items.first(where: { $0.id == chatId })?.phase == .waitingForUser
+                let isWaiting = isClaudeChat
+                    ? (ClaudeCodeMonitor.shared.items.first(where: { $0.id == chatId })?.phase == .waitingForUser)
+                    : (monitor.items.first(where: { $0.id == chatId })?.phase == .waitingForUser)
                 if isWaiting {
-                    let ansRes = await monitor.answerPendingQuestion(
-                        conversationId: chatId,
-                        projectId: projectId,
-                        answers: [.init(optionIndices: [], writeIn: text, skip: false)],
-                        action: "submit"
-                    )
+                    let ansRes: (ok: Bool, error: String?)
+                    if isClaudeChat {
+                        ansRes = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                            chatId: chatId,
+                            answers: [.init(optionIndices: [], writeIn: text, skip: false)],
+                            action: "submit"
+                        )
+                    } else {
+                        ansRes = await monitor.answerPendingQuestion(
+                            conversationId: chatId,
+                            projectId: projectId,
+                            answers: [.init(optionIndices: [], writeIn: text, skip: false)],
+                            action: "submit"
+                        )
+                    }
                     if ansRes.ok {
                         return .json(["ok": true, "chatId": chatId, "text": text])
                     }
                 }
 
                 let finalPrompt = commandPrefix.isEmpty ? text : "/\(commandPrefix) \(text)"
-                let res = await monitor.sendMessageToConversation(
-                    conversationId: chatId,
-                    projectId: projectId,
-                    text: finalPrompt,
-                    forceSend: forceSend ? true : nil
-                )
+                let res: (ok: Bool, error: String?)
+                if isClaudeChat {
+                    res = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                        chatId: chatId,
+                        projectId: projectId,
+                        text: finalPrompt,
+                        forceSend: forceSend ? true : nil
+                    )
+                } else {
+                    res = await monitor.sendMessageToConversation(
+                        conversationId: chatId,
+                        projectId: projectId,
+                        text: finalPrompt,
+                        forceSend: forceSend ? true : nil
+                    )
+                }
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId, "text": finalPrompt])
                 } else {
-                    return .json(["ok": false, "text": finalPrompt, "error": res.error ?? "Failed to send to Antigravity"], statusCode: 500, statusText: "Internal Server Error")
+                    return .json(["ok": false, "text": finalPrompt, "error": res.error ?? "Failed to send message"], statusCode: 500, statusText: "Internal Server Error")
                 }
             }
 
-            // POST /api/chat/{id}/upload — Upload a file/image from iPhone and attach it into Antigravity chat
+            // POST /api/chat/{id}/upload — Upload a file/image from iPhone and attach it into chat
             if req.method == "POST" && action == "upload" {
                 guard !req.body.isEmpty else {
                     return .json(["ok": false, "error": "Empty file"], statusCode: 400, statusText: "Bad Request")
                 }
-                let rawName = (req.query["filename"] ?? "attachment.bin")
-                    .removingPercentEncoding ?? "attachment.bin"
+                let rawName = Self.cleanQueryParam(req.query["filename"]) ?? "attachment.bin"
                 let safeName = (rawName as NSString).lastPathComponent
                     .replacingOccurrences(of: "/", with: "_")
                     .replacingOccurrences(of: "..", with: "_")
                 let finalName = safeName.isEmpty ? "attachment.bin" : safeName
                 let projectId = req.query["projectId"] ?? ""
-                let caption = (req.query["caption"] ?? "").removingPercentEncoding ?? ""
+                let caption = Self.cleanQueryParam(req.query["caption"]) ?? ""
                 let autoSend = (req.query["autoSend"] ?? "1") != "0"
                 let forceSend = (req.query["forceSend"] ?? "0") == "1"
-                let model = (req.query["model"] ?? "").removingPercentEncoding
+                let model = Self.cleanQueryParam(req.query["model"])
 
                 let uploadsDir = FileManager.default.homeDirectoryForCurrentUser
                     .appendingPathComponent("Library/Caches/AntigravityHUD/uploads", isDirectory: true)
                 try? FileManager.default.createDirectory(at: uploadsDir, withIntermediateDirectories: true)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: uploadsDir.path)
 
                 let destURL = uploadsDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))_\(finalName)")
                 do {
                     try req.body.write(to: destURL)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destURL.path)
                 } catch {
                     return .json(["ok": false, "error": "Failed to save file on Mac"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
+                if isClaudeChat {
+                    stagedClaudeChatUploads[chatId, default: []].append(destURL.path)
+                    if !autoSend {
+                        return .json(["ok": true, "chatId": chatId, "staged": true, "filename": finalName])
+                    }
+                    let allPaths = stagedClaudeChatUploads.removeValue(forKey: chatId) ?? [destURL.path]
+                    let res = await ClaudeCodeMonitor.shared.sendMessageToConversation(
+                        chatId: chatId,
+                        projectId: projectId,
+                        text: caption.isEmpty ? "Inspect the attached file." : caption,
+                        model: model,
+                        forceSend: forceSend ? true : nil,
+                        attachmentPaths: allPaths
+                    )
+                    if res.ok {
+                        return .json(["ok": true, "chatId": chatId, "filename": finalName])
+                    } else {
+                        return .json(["ok": false, "error": res.error ?? "Failed to attach file in Claude Code"], statusCode: 500, statusText: "Internal Server Error")
+                    }
                 }
 
                 let res = await monitor.attachFileToConversation(
@@ -1567,9 +2073,13 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/pin — Set or toggle pin on conversation in Antigravity Desktop
+            // POST /api/chat/{id}/pin — Set or toggle pin on conversation
             if req.method == "POST" && action == "pin" {
                 let requestedPinned = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["pinned"] as? Bool
+                if isClaudeChat {
+                    let applied = ClaudeCodeMonitor.shared.setChatPinned(chatId: chatId, pinned: requestedPinned)
+                    return .json(["ok": true, "chatId": chatId, "pinned": applied])
+                }
                 let res = await monitor.setChatPinned(conversationId: chatId, pinned: requestedPinned)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId, "pinned": res.pinned])
@@ -1578,8 +2088,12 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/unpin — Unpin conversation in Antigravity Desktop
+            // POST /api/chat/{id}/unpin — Unpin conversation
             if req.method == "POST" && action == "unpin" {
+                if isClaudeChat {
+                    _ = ClaudeCodeMonitor.shared.setChatPinned(chatId: chatId, pinned: false)
+                    return .json(["ok": true, "chatId": chatId, "pinned": false])
+                }
                 let res = await monitor.setChatPinned(conversationId: chatId, pinned: false)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId, "pinned": false])
@@ -1622,9 +2136,11 @@ final class WatchBridgeServer {
                 ])
             }
 
-            // POST /api/chat/{id}/archive — Archive conversation in Antigravity
+            // POST /api/chat/{id}/archive — Archive conversation
             if req.method == "POST" && action == "archive" {
-                let res = await monitor.performChatAction(conversationId: chatId, action: "archive")
+                let res = isClaudeChat
+                    ? ClaudeCodeMonitor.shared.performChatAction(chatId: chatId, action: "archive")
+                    : await monitor.performChatAction(conversationId: chatId, action: "archive")
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1632,9 +2148,11 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/unarchive — Restore archived conversation in Antigravity
+            // POST /api/chat/{id}/unarchive — Restore archived conversation
             if req.method == "POST" && action == "unarchive" {
-                let res = await monitor.performChatAction(conversationId: chatId, action: "unarchive")
+                let res = isClaudeChat
+                    ? ClaudeCodeMonitor.shared.performChatAction(chatId: chatId, action: "unarchive")
+                    : await monitor.performChatAction(conversationId: chatId, action: "unarchive")
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1642,9 +2160,11 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/delete — Permanently delete conversation in Antigravity
+            // POST /api/chat/{id}/delete — Delete conversation
             if req.method == "POST" && action == "delete" {
-                let res = await monitor.performChatAction(conversationId: chatId, action: "delete")
+                let res = isClaudeChat
+                    ? ClaudeCodeMonitor.shared.performChatAction(chatId: chatId, action: "delete")
+                    : await monitor.performChatAction(conversationId: chatId, action: "delete")
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1652,10 +2172,12 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/stop — Stop active generation in Antigravity conversation
+            // POST /api/chat/{id}/stop — Stop active generation
             if req.method == "POST" && action == "stop" {
                 let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
-                let res = await monitor.stopConversation(conversationId: chatId, projectId: projectId)
+                let res = isClaudeChat
+                    ? ClaudeCodeMonitor.shared.stopConversation(chatId: chatId)
+                    : await monitor.stopConversation(conversationId: chatId, projectId: projectId)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1663,10 +2185,12 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/retry — Resume an Antigravity conversation that terminated due to an error
+            // POST /api/chat/{id}/retry — Resume conversation that terminated due to an error
             if req.method == "POST" && action == "retry" {
                 let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
-                let res = await monitor.retryConversation(conversationId: chatId, projectId: projectId)
+                let res = isClaudeChat
+                    ? await ClaudeCodeMonitor.shared.sendMessageToConversation(chatId: chatId, projectId: projectId, text: "Continue from where the last step stopped.")
+                    : await monitor.retryConversation(conversationId: chatId, projectId: projectId)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1674,12 +2198,14 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/cancel-queued — Remove a queued message from Antigravity's queue so client can return it to input
+            // POST /api/chat/{id}/cancel-queued — Remove a queued message from queue
             if req.method == "POST" && action == "cancel-queued" {
                 let json = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
                 let projectId = json["projectId"] as? String ?? ""
                 let text = json["text"] as? String ?? ""
-                let res = await monitor.cancelQueuedMessage(conversationId: chatId, projectId: projectId, text: text)
+                let res = isClaudeChat
+                    ? ClaudeCodeMonitor.shared.cancelQueuedMessage(chatId: chatId, text: text)
+                    : await monitor.cancelQueuedMessage(conversationId: chatId, projectId: projectId, text: text)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1687,12 +2213,14 @@ final class WatchBridgeServer {
                 }
             }
 
-            // POST /api/chat/{id}/send-queued — Force-send a queued message immediately (Send Now / NEXT_INVOCATION)
+            // POST /api/chat/{id}/send-queued — Force-send a queued message immediately
             if req.method == "POST" && action == "send-queued" {
                 let json = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
                 let projectId = json["projectId"] as? String ?? ""
                 let text = json["text"] as? String ?? ""
-                let res = await monitor.sendQueuedMessageNow(conversationId: chatId, projectId: projectId, text: text)
+                let res = isClaudeChat
+                    ? ClaudeCodeMonitor.shared.sendQueuedMessageNow(chatId: chatId, text: text)
+                    : await monitor.sendQueuedMessageNow(conversationId: chatId, projectId: projectId, text: text)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
@@ -1735,6 +2263,30 @@ final class WatchBridgeServer {
 
             // POST /api/chat/{id}/open
             if req.method == "POST" && action == "open" {
+                if isClaudeChat {
+                    if let found = ClaudeCodeMonitor.shared.fetchChatById(chatId) {
+                        ClaudeCodeMonitor.shared.activateConversation(found.chat)
+                    } else {
+                        var stub = ChatActivity(
+                            id: chatId,
+                            title: "",
+                            projectName: "",
+                            projectId: "",
+                            workspacePath: nil,
+                            stepCount: 0,
+                            activeSubagents: 0,
+                            currentAction: "",
+                            actionIcon: "",
+                            phase: .running,
+                            startedAt: nil,
+                            lastModifiedAt: Date(),
+                            appDataDir: ""
+                        )
+                        stub.runtimeSource = .claudeCode
+                        ClaudeCodeMonitor.shared.activateConversation(stub)
+                    }
+                    return .json(["ok": true, "chatId": chatId])
+                }
                 if let chat = monitor.items.first(where: { $0.id == chatId }) {
                     monitor.activateConversation(chat)
                 } else {
@@ -1779,9 +2331,11 @@ final class WatchBridgeServer {
 
         let resolvedColor = chat.colorTag ?? AntigravityMonitor.shared.colorTag(for: chat.id) ?? ""
         let resolvedDone = chat.isDone || AntigravityMonitor.shared.isChatDone(for: chat.id)
+        let isClaude = chat.isClaudeCode || ClaudeCodeMonitor.isClaudeChatId(chat.id)
 
         return [
             "id": chat.id,
+            "engine": isClaude ? "claude_code" : "antigravity",
             "title": chat.title,
             "projectName": chat.projectName,
             "projectId": chat.projectId,
@@ -1907,15 +2461,59 @@ final class WatchBridgeServer {
     }
 
     private static func transcribeAudioFile(url: URL, localeId: String) async -> (text: String?, error: String?) {
+        let enginePref = await MainActor.run { HUDSettings.shared.voiceEngine }
+        if enginePref == "parakeet_ultra", ParakeetUltraEngine.isAvailableOnDisk() {
+            if let out = try? await ParakeetUltraEngine.shared.transcribeAudioFile(url: url),
+               !out.text.isEmpty {
+                let corrected = await MainActor.run { VoiceVocabularyManager.shared.apply(to: out.text) }
+                _ = DictationHistoryArchiver.shared.archiveAudioFile(
+                    sourceURL: url,
+                    source: "iphone_watch_remote",
+                    engine: "parakeet_ultra",
+                    elapsedMs: out.elapsedMs,
+                    targetApp: "AntigravityRemote",
+                    targetBundleId: "com.solotounicorn.AntigravityRemote",
+                    rawTranscript: out.text,
+                    correctedTranscript: corrected
+                )
+                return (corrected, nil)
+            }
+        }
         let preferWhisper = await MainActor.run { HUDSettings.shared.useWhisperTranscription }
         if preferWhisper {
             let langHint = localeId.lowercased().hasPrefix("ru") ? "ru" : "auto"
             let mlxRes = await LocalVoiceDaemonManager.shared.transcribe(audioURL: url, languageHint: langHint)
             if let text = mlxRes.text, !text.isEmpty {
-                return (text, nil)
+                let corrected = await MainActor.run { VoiceVocabularyManager.shared.apply(to: text) }
+                _ = DictationHistoryArchiver.shared.archiveAudioFile(
+                    sourceURL: url,
+                    source: "iphone_watch_remote",
+                    engine: mlxRes.model,
+                    elapsedMs: mlxRes.elapsedMs,
+                    targetApp: "AntigravityRemote",
+                    targetBundleId: "com.solotounicorn.AntigravityRemote",
+                    rawTranscript: text,
+                    correctedTranscript: corrected
+                )
+                return (corrected, nil)
             }
         }
-        return await transcribeAudioFileShared(url: url, localeId: localeId)
+        let fallback = await transcribeAudioFileShared(url: url, localeId: localeId)
+        if let raw = fallback.text, !raw.isEmpty {
+            let corrected = await MainActor.run { VoiceVocabularyManager.shared.apply(to: raw) }
+            _ = DictationHistoryArchiver.shared.archiveAudioFile(
+                sourceURL: url,
+                source: "iphone_watch_remote",
+                engine: "apple_speech",
+                elapsedMs: 0,
+                targetApp: "AntigravityRemote",
+                targetBundleId: "com.solotounicorn.AntigravityRemote",
+                rawTranscript: raw,
+                correctedTranscript: corrected
+            )
+            return (corrected, nil)
+        }
+        return fallback
     }
 
     static func transcribeAudioFileShared(url: URL, localeId: String) async -> (text: String?, error: String?) {
@@ -2059,12 +2657,24 @@ final class WatchBridgeServer {
       .cloud-banner.show{display:block}
       .cloud-b-title{font-size:12.5px;font-weight:700;color:var(--cyan);margin-bottom:3px}
       .cloud-b-sub{font-size:11.5px;color:var(--muted);line-height:1.35}
+      .cc-badge{font-size:10.5px;font-weight:700;padding:1.5px 6.5px;border-radius:999px;background:rgba(240,148,97,.18);color:#f09461;border:1px solid rgba(240,148,97,.36)}
+      .new-btn{background:var(--cyan);color:#04121d;border:none;border-radius:999px;padding:5px 11px;font-size:12.5px;font-weight:700;cursor:pointer}
+      .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.68);backdrop-filter:blur(6px);z-index:25;display:none;align-items:flex-end;justify-content:center}
+      .modal-bg.open{display:flex}
+      .modal-box{width:100%;max-width:520px;background:var(--card);border-top:1px solid var(--border);border-radius:20px 20px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom) + 18px);display:flex;flex-direction:column;gap:11px}
+      .eng-seg{display:flex;gap:6px;background:var(--bg);padding:3px;border-radius:11px;border:1px solid var(--border)}
+      .eng-opt{flex:1;border:none;background:transparent;color:var(--muted);font-size:13px;font-weight:600;padding:7px 10px;border-radius:8px;cursor:pointer}
+      .eng-opt.active-agy{background:var(--cyan);color:#04121d;font-weight:700}
+      .eng-opt.active-cc{background:#f09461;color:#1a0a03;font-weight:700}
     </style>
     </head>
     <body>
     <header>
       <h1>Antigravity</h1>
-      <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button type="button" class="new-btn" onclick="openNewChatModal()">+ New</button>
+        <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
+      </div>
     </header>
     <div id="cloudBanner" class="cloud-banner">
       <div class="cloud-b-title">☁️ Cloud Fallback Active (Mac Offline)</div>
@@ -2073,6 +2683,22 @@ final class WatchBridgeServer {
     <div id="labelFilterBar" class="label-strip"></div>
     <div id="list"></div>
 
+    <div id="newModal" class="modal-bg" onclick="if(event.target===this)closeNewChatModal()">
+      <div class="modal-box">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <div style="font-size:16px;font-weight:700">New Chat</div>
+          <button type="button" class="c-clear" onclick="closeNewChatModal()">Cancel</button>
+        </div>
+        <div class="eng-seg">
+          <button id="ncEngAgy" type="button" class="eng-opt active-agy" onclick="setNewChatEngine('antigravity')">Antigravity</button>
+          <button id="ncEngCc" type="button" class="eng-opt" onclick="setNewChatEngine('claude_code')">Claude Code</button>
+        </div>
+        <select id="ncProj" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:11px;padding:9px 11px;font-size:14px"></select>
+        <textarea id="ncText" rows="4" placeholder="Write a task or /command..." style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:15px;resize:none;font-family:inherit"></textarea>
+        <button id="ncSubmit" type="button" class="send" style="padding:12px;width:100%" onclick="submitNewWebChat()">Start Chat</button>
+      </div>
+    </div>
+
     <div id="detail">
       <div class="d-head">
         <button class="back" onclick="closeDetail()">‹ Back</button>
@@ -2080,6 +2706,7 @@ final class WatchBridgeServer {
           <div id="dTitle" class="d-title"></div>
           <div id="dSub" class="d-sub"></div>
         </div>
+        <button id="dHandoffBtn" class="c-clear" type="button" onclick="handoffCurrentChat()" title="Continue in fallback engine">⇄ Claude</button>
         <button id="dDoneBtn" class="done-btn" type="button" onclick="toggleDoneCurrent()">✓ Done</button>
         <button id="dColorBtn" class="back" onclick="toggleColorBar()" aria-label="Color tag">●</button>
         <button id="dPinBtn" class="back" onclick="togglePinCurrent()">Pin</button>
@@ -2111,6 +2738,8 @@ final class WatchBridgeServer {
     <script>
     let currentChat = null;
     let activeLabelFilter = 'all';
+    let activeEngineFilter = 'all';
+    let newChatEngine = 'antigravity';
     let lastData = null;
     let lastMessages = [];
     let lastQueued = [];
@@ -2139,6 +2768,116 @@ final class WatchBridgeServer {
         activeLabelFilter = filter || 'all';
       }
       if(lastData) renderList(lastData);
+    }
+
+    function isClaudeChatItem(c){
+      return !!(c && (c.engine === 'claude_code' || String(c.id || '').startsWith('cc:')));
+    }
+
+    function matchesEngineFilter(c){
+      if(activeEngineFilter === 'claude_code') return isClaudeChatItem(c);
+      if(activeEngineFilter === 'antigravity') return !isClaudeChatItem(c);
+      return true;
+    }
+
+    function setEngineFilter(eng){
+      activeEngineFilter = (activeEngineFilter === eng) ? 'all' : (eng || 'all');
+      if(lastData) renderList(lastData);
+    }
+
+    function setNewChatEngine(eng){
+      newChatEngine = (eng === 'claude_code') ? 'claude_code' : 'antigravity';
+      const agyBtn = document.getElementById('ncEngAgy');
+      const ccBtn = document.getElementById('ncEngCc');
+      const subBtn = document.getElementById('ncSubmit');
+      if(agyBtn) agyBtn.className = 'eng-opt' + (newChatEngine === 'antigravity' ? ' active-agy' : '');
+      if(ccBtn) ccBtn.className = 'eng-opt' + (newChatEngine === 'claude_code' ? ' active-cc' : '');
+      if(subBtn){
+        subBtn.style.background = newChatEngine === 'claude_code' ? '#f09461' : 'var(--cyan)';
+        subBtn.textContent = newChatEngine === 'claude_code' ? 'Start Claude Code Chat' : 'Start Antigravity Chat';
+      }
+    }
+
+    function openNewChatModal(){
+      const modal = document.getElementById('newModal');
+      const sel = document.getElementById('ncProj');
+      if(sel){
+        const projs = (lastData && lastData.projects) || [];
+        let opts = `<option value="outside-of-project">Global</option>`;
+        const seen = new Set(['outside-of-project', 'Global', '']);
+        for(const p of projs){
+          const pid = p.projectId || p.name || '';
+          if(!pid || seen.has(pid) || p.name === 'Global') continue;
+          seen.add(pid);
+          opts += `<option value="${esc(pid)}">${esc(p.name)}</option>`;
+        }
+        sel.innerHTML = opts;
+      }
+      const defEng = (lastData && lastData.defaultEngine === 'claude_code') ? 'claude_code' : 'antigravity';
+      setNewChatEngine(defEng);
+      if(modal) modal.classList.add('open');
+      setTimeout(() => { const ta = document.getElementById('ncText'); if(ta) ta.focus(); }, 60);
+    }
+
+    function closeNewChatModal(){
+      const modal = document.getElementById('newModal');
+      if(modal) modal.classList.remove('open');
+    }
+
+    async function submitNewWebChat(){
+      const ta = document.getElementById('ncText');
+      const sel = document.getElementById('ncProj');
+      const txt = (ta ? ta.value : '').trim();
+      if(!txt){ toast('Enter a task first'); return; }
+      const pid = sel ? sel.value : 'outside-of-project';
+      toast('Starting chat...');
+      try{
+        const r = await fetch('/api/chat/new', {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({text: txt, projectId: pid, engine: newChatEngine})
+        });
+        const d = await r.json();
+        if(d.ok){
+          if(ta) ta.value = '';
+          closeNewChatModal();
+          toast(newChatEngine === 'claude_code' ? '✓ Started in Claude Code' : '✓ Started in Antigravity');
+          await poll();
+          if(d.chatId) openDetail(d.chatId);
+        } else {
+          toast('Error: ' + (d.error || 'failed'));
+        }
+      }catch(e){ toast('Cannot reach server'); }
+    }
+
+    async function handoffCurrentChat(){
+      if(!currentChat) return;
+      const target = isClaudeChatItem(currentChat) ? 'antigravity' : 'claude_code';
+      const label = target === 'claude_code' ? 'Claude Code' : 'Antigravity';
+      toast('Handing off to ' + label + '...');
+      try{
+        const r = await fetch(`/api/chat/${encodeURIComponent(currentChat.id)}/handoff`, {
+          method:'POST',
+          headers: authHeaders({'Content-Type':'application/json'}),
+          body: JSON.stringify({projectId: currentChat.projectId || '', targetEngine: target})
+        });
+        const d = await r.json();
+        if(d.ok && d.chatId){
+          toast('✓ Continuing in ' + label);
+          await poll();
+          openDetail(d.chatId);
+        } else {
+          toast('Error: ' + (d.error || 'handoff failed'));
+        }
+      }catch(e){ toast('Cannot reach server'); }
+    }
+
+    function updateDetailHandoffButton(){
+      const btn = document.getElementById('dHandoffBtn');
+      if(!btn || !currentChat) return;
+      const toClaude = !isClaudeChatItem(currentChat);
+      btn.textContent = toClaude ? '⇄ Claude' : '⇄ AGY';
+      btn.style.color = toClaude ? '#f09461' : 'var(--cyan)';
     }
 
     const urlParams = new URLSearchParams(window.location.search);
@@ -2431,6 +3170,7 @@ final class WatchBridgeServer {
     }
 
     function cardHTML(c, hidePin, inToday){
+      const ccPill = isClaudeChatItem(c) ? `<span class="cc-badge">Claude</span>` : '';
       const sub = c.activeSubagents > 0 ? `<span class="badge">+${c.activeSubagents}</span>` : '';
       const pin = (!hidePin && c.isPinned) ? `<span class="badge" style="background:rgba(251,146,60,.18);color:var(--orange)">Pinned</span>` : '';
       const dr = draftFor(c.id);
@@ -2464,7 +3204,7 @@ final class WatchBridgeServer {
       }
       return `<div class="card"${cardStyle} onclick='openDetail(${JSON.stringify(c.id)})'>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${donePill} ${sub} ${pin} ${draftBadge}</div>
+          <div class="meta c-${esc(c.phase)}">${cDot}<span class="pulse p-${esc(c.phase)}"></span>${esc(c.projectName)} ${ccPill} ${donePill} ${sub} ${pin} ${draftBadge}</div>
           ${doneBtn}
         </div>
         <div class="title">${esc(c.title)}</div>
@@ -2479,7 +3219,9 @@ final class WatchBridgeServer {
       for(const c of labeled){
         counts[c.colorTag] = (counts[c.colorTag] || 0) + 1;
       }
-      let chips = `<button type="button" class="l-chip${activeLabelFilter==='all'?' active':''}" onclick="setLabelFilter('all')">All</button>`;
+      let chips = `<button type="button" class="l-chip${(activeLabelFilter==='all'&&activeEngineFilter==='all')?' active':''}" onclick="activeEngineFilter='all';setLabelFilter('all')">All</button>`;
+      chips += `<button type="button" class="l-chip${activeEngineFilter==='antigravity'?' active':''}" onclick="setEngineFilter('antigravity')">AGY</button>`;
+      chips += `<button type="button" class="l-chip" style="${activeEngineFilter==='claude_code'?'background:#f09461;border-color:#f09461;color:#1a0a03;font-weight:700':''}" onclick="setEngineFilter('claude_code')">Claude</button>`;
       chips += `<button type="button" class="l-chip${activeLabelFilter==='labeled'?' active':''}" onclick="setLabelFilter('labeled')">Labeled (${labeled.length})</button>`;
       for(const col of CHAT_COLORS){
         const cnt = counts[col.id] || 0;
@@ -2520,19 +3262,21 @@ final class WatchBridgeServer {
           </div>`;
         }).join('');
       }
-      if(d.pinnedChats && d.pinnedChats.length){
+      const pinnedVis = (d.pinnedChats || []).filter(matchesEngineFilter);
+      if(pinnedVis.length){
         const arrow = pinnedExpanded ? '▾' : '▸';
-        html += `<div class="sec" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between" onclick="togglePinnedSection()"><span>${arrow} Pinned (${d.pinnedChats.length})</span></div>`;
+        html += `<div class="sec" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between" onclick="togglePinnedSection()"><span>${arrow} Pinned (${pinnedVis.length})</span></div>`;
         if(pinnedExpanded){
-          html += d.pinnedChats.map(c => cardHTML(c, true)).join('');
+          html += pinnedVis.map(c => cardHTML(c, true)).join('');
         }
       }
-      if(d.chats && d.chats.length){
-        html += `<div class="sec">Active (${d.chats.length})</div>` + d.chats.map(c => cardHTML(c, false)).join('');
+      const activeVis = (d.chats || []).filter(matchesEngineFilter);
+      if(activeVis.length){
+        html += `<div class="sec">Active (${activeVis.length})</div>` + activeVis.map(c => cardHTML(c, false)).join('');
       } else {
         html += `<div class="sec">Active</div><div class="card"><div class="act">No active agents right now</div></div>`;
       }
-      const recentAll = mergedRecentChats(d);
+      const recentAll = mergedRecentChats(d).filter(matchesEngineFilter);
       const recentTotal = Math.max(Number(d.recentChatsTotal || 0), recentAll.length);
       const hasMoreRecent = !recentReachedEnd && (recentAll.length < recentTotal);
       if(recentNextOffset === 0 && d.recentChats && d.recentChats.length){
@@ -2615,6 +3359,7 @@ final class WatchBridgeServer {
       updateDetailPinButton();
       updateDetailColorButton();
       updateDetailDoneButton();
+      updateDetailHandoffButton();
       updateForceSendVisibility();
       const inp = document.getElementById('inp');
       const dr = draftFor(id);
@@ -2740,7 +3485,8 @@ final class WatchBridgeServer {
         `<div class="q-card"><div class="q-head"><span class="q-lbl">⏳ Queued</span><button class="q-act" type="button" onclick="sendQueuedNow(${qi})">⚡ Send Now</button></div><div style="font-size:14px;white-space:pre-wrap;word-break:break-word">${esc(q.text)}</div></div>`
       ).join('');
       const errObj = lastAgentErr;
-      const errHtml = errObj ? `<div class="q-card" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12)"><div class="q-head"><span class="q-lbl" style="color:#f87171">⚠️ ${esc(errObj.title || 'Agent terminated due to error')}</span><button class="q-act" style="background:#f87171;color:#1f0707" type="button" onclick="retryCurrentChat()">↻ Retry</button></div><div style="font-size:13px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(errObj.message || '')}</div></div>` : '';
+      const handoffLbl = (currentChat && isClaudeChatItem(currentChat)) ? '⇄ Continue in AGY' : '⇄ Continue in Claude';
+      const errHtml = errObj ? `<div class="q-card" style="border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12)"><div class="q-head"><span class="q-lbl" style="color:#f87171">⚠️ ${esc(errObj.title || 'Agent terminated due to error')}</span><div style="display:flex;gap:6px"><button class="q-act" style="background:#f09461;color:#1a0a03" type="button" onclick="handoffCurrentChat()">${handoffLbl}</button><button class="q-act" style="background:#f87171;color:#1f0707" type="button" onclick="retryCurrentChat()">↻ Retry</button></div></div><div style="font-size:13px;color:var(--muted);white-space:pre-wrap;word-break:break-word">${esc(errObj.message || '')}</div></div>` : '';
       const prevScrollTop = box.scrollTop;
       box.innerHTML = (msgsHtml + queuedHtml + errHtml) || '<div class="act">No messages yet</div>';
       box.scrollTop = prevScrollTop;

@@ -14,6 +14,9 @@ struct AntigravityWatchApp: App {
                 .onAppear {
                     BridgeClient.shared.startPolling()
                 }
+                .onOpenURL { url in
+                    BridgeClient.shared.handleWidgetURL(url)
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
                     case .active:

@@ -41,5 +41,16 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.solotounicorn.AntigravityRemote.watchkitapp</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>antigravity-watch</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
