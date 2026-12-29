@@ -5630,6 +5630,61 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        // Antigravity keeps a turn's prose in `PLANNER_RESPONSE.content`, yet a tool-heavy turn can
+        // burn hundreds of steps with that field empty and then stop. Without a fallback the phone
+        // renders the user's own bubbles and nothing else, so a turn that died mid-work looks exactly
+        // like a turn that is still thinking. Close every silent finished turn with one honest
+        // message built from the transcript tail.
+        let lastSignificantType = parsedSteps.reversed()
+            .first { ($0["type"] as? String) != "CHECKPOINT" }
+            .flatMap { $0["type"] as? String } ?? ""
+        if !isRunningNow,
+           pendingQuestions.isEmpty,
+           lastSignificantType != "ERROR_MESSAGE",
+           parsedMessages.last?.role != "assistant" {
+            var plannerStepsSinceReply = 0
+            var toolRunsSinceReply = 0
+            scan: for step in parsedSteps.reversed() {
+                switch step["type"] as? String ?? "" {
+                case "USER_INPUT", "ERROR_MESSAGE":
+                    break scan
+                case "PLANNER_RESPONSE":
+                    let content = (step["content"] as? String ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !content.isEmpty { break scan }
+                    plannerStepsSinceReply += 1
+                case "GENERIC":
+                    toolRunsSinceReply += 1
+                default:
+                    continue
+                }
+            }
+
+            if plannerStepsSinceReply > 0 {
+                let stepsPart = plannerStepsSinceReply == 1 ? "1 planning step" : "\(plannerStepsSinceReply) planning steps"
+                let toolsPart = toolRunsSinceReply == 1 ? "1 tool run" : "\(toolRunsSinceReply) tool runs"
+                var lines = [
+                    "\u{23F3} **No written reply for this turn.**",
+                    "The agent ran \(stepsPart) and \(toolsPart), then went idle without answering. Send a short nudge to make it summarize what it did."
+                ]
+                let thinkingTail = latestThinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !thinkingTail.isEmpty {
+                    lines.append("**Last thinking:** \(String(thinkingTail.suffix(400)))")
+                }
+                let toolTail = latestTools.filter { !$0.isEmpty }.suffix(4)
+                if !toolTail.isEmpty {
+                    lines.append("**Last tools:** \(toolTail.joined(separator: ", "))")
+                }
+                parsedMessages.append(ParsedMessage(
+                    role: "assistant",
+                    text: lines.joined(separator: "\n\n"),
+                    timestamp: parsedSteps.last?["created_at"] as? String ?? "",
+                    stepIndex: nil,
+                    isTruncated: false
+                ))
+            }
+        }
+
         var recent = Array(parsedMessages.suffix(limit))
 
         // Hydrate any messages that were truncated in compact transcript.jsonl from transcript_full.jsonl
