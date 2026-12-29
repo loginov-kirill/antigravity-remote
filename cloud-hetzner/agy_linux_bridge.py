@@ -3567,16 +3567,22 @@ class ClaudeCodeCloudManager:
                 ai_title = obj["aiTitle"].strip()
             elif t == "user":
                 msg = obj.get("message")
-                if str(obj.get("promptSource") or "") == "system":
-                    is_auto = True
-                origin = obj.get("origin")
-                if isinstance(origin, dict) and (
-                    origin.get("kind") == "task-notification"
-                    or origin.get("subkind") == "scheduled-trigger"
-                    or origin.get("fireReason") == "scheduled"
-                ):
-                    is_auto = True
-                if isinstance(msg, dict):
+                # Only the record that opens the session names its spawner. A background shell
+                # finishing reports back as a `task-notification` user turn mid-conversation, so
+                # reading any such record as proof of an automation retagged live human chats and
+                # dropped them out of the phone's Recent feed.
+                opens_session = not obj.get("parentUuid")
+                if opens_session:
+                    if str(obj.get("promptSource") or "") == "system":
+                        is_auto = True
+                    origin = obj.get("origin")
+                    if isinstance(origin, dict) and (
+                        origin.get("kind") == "task-notification"
+                        or origin.get("subkind") == "scheduled-trigger"
+                        or origin.get("fireReason") == "scheduled"
+                    ):
+                        is_auto = True
+                if opens_session and isinstance(msg, dict):
                     mc = msg.get("content")
                     if isinstance(mc, str) and "<scheduled-task " in mc:
                         is_auto = True

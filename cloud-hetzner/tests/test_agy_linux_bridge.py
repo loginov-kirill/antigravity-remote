@@ -1324,6 +1324,50 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_internal_cli_diagnostic("  [session_crash] boom"))
         self.assertFalse(is_internal_cli_diagnostic("Credit balance is too low"))
 
+    def test_background_task_report_keeps_the_chat_human(self) -> None:
+        mgr = self.bridge.claude
+
+        def summarize(name: str, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+            path = self.root / f"{name}.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            st = path.stat()
+            mgr._disk_transcript_cache.pop(str(path), None)
+            summary = mgr._parse_transcript_summary(path, st.st_mtime_ns, st.st_size)
+            self.assertIsNotNone(summary)
+            return summary or {}
+
+        opening = {
+            "type": "user",
+            "parentUuid": None,
+            "uuid": "u1",
+            "timestamp": utc_now_iso(),
+            "promptSource": "sdk",
+            "entrypoint": "sdk-cli",
+            "cwd": str(self.projects_root / "demo"),
+            "message": {"role": "user", "content": [{"type": "text", "text": "ship the bridge fix"}]},
+        }
+        task_report = {
+            "type": "user",
+            "parentUuid": "u1",
+            "uuid": "u2",
+            "timestamp": utc_now_iso(),
+            "origin": {"kind": "task-notification"},
+            "promptSource": "sdk",
+            "entrypoint": "sdk-cli",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "<task-notification><status>stopped</status></task-notification>"}],
+            },
+        }
+
+        # A background shell reporting back mid-chat must not retag the person's chat as a machine run
+        human = summarize("human_chat", [opening, task_report])
+        self.assertFalse(human.get("is_automation"))
+
+        # A session a notification actually opened still counts as one
+        machine = summarize("machine_chat", [dict(task_report, parentUuid=None, uuid="u1")])
+        self.assertTrue(machine.get("is_automation"))
+
     async def test_forced_send_interrupt_is_not_reported_as_an_error(self) -> None:
         mgr = self.bridge.claude
         sent: List[Dict[str, Any]] = []
