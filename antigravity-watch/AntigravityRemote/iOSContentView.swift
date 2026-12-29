@@ -3528,6 +3528,9 @@ struct iOSNewChatSheet: View {
     @State private var showCamera = false
     @State private var previewMedia: WatchMessageMedia?
     @State private var showSlashMenu = false
+    @StateObject private var voiceRecorder = iOSVoiceRecorder()
+    @State private var isTranscribing = false
+    @State private var showMicPermissionAlert = false
 
     init(
         initialProjectId: String,
@@ -3734,7 +3737,9 @@ struct iOSNewChatSheet: View {
                         ModelPickerPill(engine: selectedEngine) { err in
                             errorText = err
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
+
+                        voiceDictationControls
                     }
                     .padding(.horizontal, 16)
 
@@ -4022,10 +4027,135 @@ struct iOSNewChatSheet: View {
                 .ignoresSafeArea()
             }
         }
+        .alert("Microphone Access Required", isPresented: $showMicPermissionAlert) {
+            Button("Open Settings") {
+                voiceRecorder.openAppSettings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enable microphone access in iPhone Settings to dictate a new task.")
+        }
+        .onDisappear {
+            if voiceRecorder.isRecording {
+                voiceRecorder.cancelRecording()
+            }
+        }
         .presentationDetents([.medium, .large])
     }
 
+    // Kept as its own view so the sheet body stays inside the Swift 6.1 type-checker budget.
+    @ViewBuilder
+    private var voiceDictationControls: some View {
+        if voiceRecorder.isRecording {
+            HStack(spacing: 6) {
+                Button {
+                    voiceRecorder.cancelRecording()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(AGYTheme.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(AGYTheme.surfaceElevated)
+                        .overlay(Circle().stroke(AGYTheme.border, lineWidth: 1))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Discard recording")
+
+                Button {
+                    Task { await finishVoiceDictation() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 6, height: 6)
+                        Text(String(format: "%d:%02d", voiceRecorder.elapsedSeconds / 60, voiceRecorder.elapsedSeconds % 60))
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Color.red)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop recording and insert the transcript")
+            }
+        } else {
+            Button {
+                Task { await startVoiceDictation() }
+            } label: {
+                Group {
+                    if isTranscribing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(engineAccent)
+                    } else {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AGYTheme.textPrimary)
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .background(AGYTheme.surfaceElevated)
+                .overlay(Circle().stroke(AGYTheme.border, lineWidth: 1))
+                .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isCreating || isTranscribing || !canDictate)
+            .accessibilityLabel("Dictate the task")
+        }
+    }
+
+    private var canDictate: Bool {
+        client.isConnected || client.isCloudFallbackAllowed
+    }
+
+    private func dictationLanguage() -> String {
+        if promptText.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil {
+            return "ru-RU"
+        }
+        return Locale.preferredLanguages.first ?? "en-US"
+    }
+
+    private func startVoiceDictation() async {
+        errorText = nil
+        let ok = await voiceRecorder.startRecording()
+        guard !ok else { return }
+        errorText = voiceRecorder.errorMessage ?? "Cannot start recording"
+        if voiceRecorder.permissionDenied {
+            showMicPermissionAlert = true
+        }
+    }
+
+    private func finishVoiceDictation() async {
+        guard let audioData = voiceRecorder.stopAndReadData(), !audioData.isEmpty else {
+            errorText = "Recording is empty"
+            return
+        }
+        isTranscribing = true
+        errorText = nil
+        let res = await client.transcribeVoiceForNewChat(
+            projectId: selectedProjectId,
+            audioData: audioData,
+            lang: dictationLanguage()
+        )
+        isTranscribing = false
+        guard res.ok, let spoken = res.text, !spoken.isEmpty else {
+            errorText = res.error ?? "Speech not recognized"
+            return
+        }
+        let current = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        promptText = current.isEmpty ? spoken : "\(current) \(spoken)"
+        isInputFocused = true
+    }
+
     private func closeSheet() {
+        if voiceRecorder.isRecording {
+            voiceRecorder.cancelRecording()
+        }
         isInputFocused = false
         if let onDismissOverride {
             onDismissOverride()

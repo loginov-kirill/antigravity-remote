@@ -6794,6 +6794,30 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
     }
 
+    /// Dictation for composers that do not have a conversation yet (the New Chat sheet).
+    /// Calls the per-chat voice route in transcribe-only mode: that branch returns the
+    /// transcript before the chat id is ever touched, so nothing is created or sent.
+    func transcribeVoiceForNewChat(
+        projectId: String,
+        audioData: Data,
+        lang: String = "en-US"
+    ) async -> (ok: Bool, text: String?, error: String?) {
+        let res = await sendVoice(
+            chatId: "__dictation__",
+            projectId: projectId,
+            audioData: audioData,
+            lang: lang,
+            command: nil,
+            transcribeOnly: true
+        )
+        let spoken = (res.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard res.ok, !spoken.isEmpty else {
+            return (false, nil, res.error ?? "Speech not recognized")
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return (true, spoken, nil)
+    }
+
     func performWalkTalkRequest(
         path: String,
         queryItems: [URLQueryItem] = [],
