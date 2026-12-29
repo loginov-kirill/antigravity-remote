@@ -1510,6 +1510,7 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         var isAgentLaunched = false
         var classifiedOpeningPrompt = false
         var startedAt: Date? = nil
+        var lastTurnAt: Date? = nil
         var stepCount = 0
         var lastAssistantText: String? = nil
         var hasRealConversationTurn = false
@@ -1545,8 +1546,17 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                 if cwd.isEmpty, let c = obj["cwd"] as? String, !c.isEmpty {
                     cwd = c
                 }
-                if startedAt == nil, !isTail, let ts = parseTs(obj["timestamp"]) {
-                    startedAt = ts
+                if let ts = parseTs(obj["timestamp"]) {
+                    if startedAt == nil, !isTail {
+                        startedAt = ts
+                    }
+                    // Quitting the HUD tears down every live `claude` child, and each one appends a
+                    // trailing `last-prompt` marker on its way out. That rewrites the file's mtime
+                    // without adding a turn, which used to float months-old chats back to the top of
+                    // the phone feed. Rank on the newest timestamped record instead.
+                    if ts > (lastTurnAt ?? .distantPast) {
+                        lastTurnAt = ts
+                    }
                 }
                 let type = (obj["type"] as? String) ?? ""
                 if type == "custom-title",
@@ -1667,7 +1677,7 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             isAgentLaunched: isAgentLaunched,
             stepCount: max(stepCount, 1),
             startedAt: startedAt ?? mtime,
-            lastModifiedAt: mtime,
+            lastModifiedAt: lastTurnAt.map { min($0, mtime) } ?? mtime,
             summaryText: tldr,
             actionNeededText: actionNeeded,
             producedVisibleOutput: !(lastAssistantText ?? "")
