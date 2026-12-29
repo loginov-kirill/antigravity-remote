@@ -535,7 +535,7 @@ struct HUDRootView: View {
         }
         if combinedActiveCount > 0 {
             if combinedCompletedCount > 0 {
-                return "Antigravity · \(combinedActiveCount) · ✓\(combinedCompletedCount)"
+                return "Agents · \(combinedActiveCount) · ✓\(combinedCompletedCount)"
             }
             return "Agents · \(combinedActiveCount)"
         }
@@ -1191,93 +1191,13 @@ struct HUDRootView: View {
 
     private var quickNewChatDrawer: some View {
         let isCloudTarget = (newChatTargetRuntime == .cloud && isCloudActiveInUI)
-        let isClaudeTarget = (newChatTargetRuntime == .claudeCode)
-        let accent: Color = isClaudeTarget
-            ? Color(red: 0.94, green: 0.58, blue: 0.38)
-            : (isCloudTarget ? Color(red: 0.34, green: 0.78, blue: 1.0) : Color(red: 0.45, green: 0.65, blue: 1.0))
-        let runtimeChoices: [ChatRuntimeSource] = isCloudActiveInUI
-            ? [.mac, .claudeCode, .cloud]
-            : [.mac, .claudeCode]
+        let accent = newChatAccent(isCloudTarget: isCloudTarget)
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                HStack(spacing: 2) {
-                    ForEach(runtimeChoices, id: \.rawValue) { rt in
-                        let active = newChatTargetRuntime == rt
-                        let rtIcon = rt == .cloud ? "icloud.fill" : (rt == .claudeCode ? "chevron.left.forwardslash.chevron.right" : "sparkles")
-                        let rtLabel = rt == .cloud ? "Cloud" : (rt == .claudeCode ? "Claude" : "AGY")
-                        Button {
-                            newChatTargetRuntime = rt
-                            if rt == .claudeCode {
-                                settings.agentProvider = .claudeCode
-                            } else if rt == .mac {
-                                settings.agentProvider = .antigravity
-                            }
-                            reloadAvailableProjects(for: rt)
-                        } label: {
-                            HStack(spacing: 2.5) {
-                                Image(systemName: rtIcon)
-                                    .font(.system(size: 7.5, weight: .semibold))
-                                Text(rtLabel)
-                                    .font(.system(size: 9, weight: active ? .bold : .medium, design: .rounded))
-                            }
-                            .foregroundStyle(active ? .white : .white.opacity(0.55))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2.5)
-                            .background(active ? accent.opacity(0.32) : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(1.5)
-                .background(Color.black.opacity(0.28))
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                newChatRuntimePicker(accent: accent)
 
-                Menu {
-                    ForEach(availableProjects, id: \.id) { proj in
-                        Button {
-                            selectedProjectId = proj.id
-                        } label: {
-                            HStack {
-                                Text(proj.name)
-                                if proj.id == selectedProjectId {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button {
-                        selectedProjectId = ""
-                    } label: {
-                        HStack {
-                            Text("No Project (Global)")
-                            if selectedProjectId.isEmpty {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(accent)
-                        Text(selectedProjectName)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.45))
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                newChatProjectMenu(accent: accent)
 
                 Spacer(minLength: 4)
 
@@ -1289,45 +1209,7 @@ struct HUDRootView: View {
                 }
             }
 
-            HStack(spacing: 5) {
-                TextField(isCloudTarget ? "Start on Cloud 24/7… (Enter)" : "Start a task… (Enter)", text: $newChatPrompt)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white)
-                    .focused($isNewChatFieldFocused)
-                    .disabled(isCreatingChat)
-                    .onSubmit {
-                        submitNewChat()
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                    )
-
-                Button {
-                    submitNewChat()
-                } label: {
-                    if isCreatingChat {
-                        OrbitalSpinner(color: accent, size: 13)
-                            .frame(width: 22, height: 22)
-                    } else {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(
-                                newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? Color.white.opacity(0.25)
-                                    : accent
-                            )
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(isCreatingChat || newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help(isCloudTarget ? "Launch task on 24/7 Cloud Server (Enter)" : "Create new chat on Mac (Enter)")
-            }
+            newChatInputRow(accent: accent, isCloudTarget: isCloudTarget)
         }
         .padding(7)
         .background(Color.white.opacity(0.06))
@@ -1336,6 +1218,168 @@ struct HUDRootView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(accent.opacity(0.35), lineWidth: 0.9)
         )
+    }
+
+    // The drawer is built from small typed pieces. As a single expression it ran past the
+    // type checker's budget on the Swift 6.1 toolchain that CI uses.
+    private func newChatAccent(isCloudTarget: Bool) -> Color {
+        if newChatTargetRuntime == .claudeCode {
+            return Color(red: 0.94, green: 0.58, blue: 0.38)
+        }
+        if isCloudTarget {
+            return Color(red: 0.34, green: 0.78, blue: 1.0)
+        }
+        return Color(red: 0.45, green: 0.65, blue: 1.0)
+    }
+
+    private func newChatRuntimeIcon(_ rt: ChatRuntimeSource) -> String {
+        switch rt {
+        case .cloud: return "icloud.fill"
+        case .claudeCode: return "chevron.left.forwardslash.chevron.right"
+        case .mac: return "sparkles"
+        }
+    }
+
+    private func newChatRuntimeLabel(_ rt: ChatRuntimeSource) -> String {
+        switch rt {
+        case .cloud: return "Cloud"
+        case .claudeCode: return "Claude"
+        case .mac: return "AGY"
+        }
+    }
+
+    private func newChatRuntimeButton(_ rt: ChatRuntimeSource, accent: Color) -> some View {
+        let active = newChatTargetRuntime == rt
+        let labelWeight: Font.Weight = active ? .bold : .medium
+        let labelColor: Color = active ? .white : .white.opacity(0.55)
+        let fill: Color = active ? accent.opacity(0.32) : .clear
+
+        return Button {
+            newChatTargetRuntime = rt
+            if rt == .claudeCode {
+                settings.agentProvider = .claudeCode
+            } else if rt == .mac {
+                settings.agentProvider = .antigravity
+            }
+            reloadAvailableProjects(for: rt)
+        } label: {
+            HStack(spacing: 2.5) {
+                Image(systemName: newChatRuntimeIcon(rt))
+                    .font(.system(size: 7.5, weight: .semibold))
+                Text(newChatRuntimeLabel(rt))
+                    .font(.system(size: 9, weight: labelWeight, design: .rounded))
+            }
+            .foregroundStyle(labelColor)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2.5)
+            .background(fill)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func newChatRuntimePicker(accent: Color) -> some View {
+        let runtimeChoices: [ChatRuntimeSource] = isCloudActiveInUI
+            ? [.mac, .claudeCode, .cloud]
+            : [.mac, .claudeCode]
+
+        return HStack(spacing: 2) {
+            ForEach(runtimeChoices, id: \.rawValue) { rt in
+                newChatRuntimeButton(rt, accent: accent)
+            }
+        }
+        .padding(1.5)
+        .background(Color.black.opacity(0.28))
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+
+    private func newChatProjectMenu(accent: Color) -> some View {
+        Menu {
+            ForEach(availableProjects, id: \.id) { proj in
+                Button {
+                    selectedProjectId = proj.id
+                } label: {
+                    HStack {
+                        Text(proj.name)
+                        if proj.id == selectedProjectId {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button {
+                selectedProjectId = ""
+            } label: {
+                HStack {
+                    Text("No Project (Global)")
+                    if selectedProjectId.isEmpty {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text(selectedProjectName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private func newChatInputRow(accent: Color, isCloudTarget: Bool) -> some View {
+        HStack(spacing: 5) {
+            TextField(isCloudTarget ? "Start on Cloud 24/7… (Enter)" : "Start a task… (Enter)", text: $newChatPrompt)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.white)
+                .focused($isNewChatFieldFocused)
+                .disabled(isCreatingChat)
+                .onSubmit {
+                    submitNewChat()
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.32))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                )
+
+            Button {
+                submitNewChat()
+            } label: {
+                if isCreatingChat {
+                    OrbitalSpinner(color: accent, size: 13)
+                        .frame(width: 22, height: 22)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(
+                            newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? Color.white.opacity(0.25)
+                                : accent
+                        )
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(isCreatingChat || newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .help(isCloudTarget ? "Launch task on 24/7 Cloud Server (Enter)" : "Create new chat on Mac (Enter)")
+        }
     }
 
     private func toggleNewChatDrawer() {
