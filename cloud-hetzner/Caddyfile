@@ -171,6 +171,20 @@ https://network.hq.solotounicorn.com {
 	}
 }
 
+https://collab.hq.solotounicorn.com, https://crm.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:4782
+	}
+}
+
+https://pitch-queue.hq.solotounicorn.com, https://queue.hq.solotounicorn.com {
+	import hq_private_tls
+	handle {
+		reverse_proxy 127.0.0.1:4785
+	}
+}
+
 https://studio.hq.solotounicorn.com {
 	import hq_private_tls
 	handle {
