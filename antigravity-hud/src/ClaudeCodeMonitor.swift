@@ -1568,24 +1568,34 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                           !at.isEmpty {
                     aiTitle = at
                 } else if type == "user" {
-                    if (obj["promptSource"] as? String) == "system" {
-                        isAutomation = true
-                    }
-                    if let origin = obj["origin"] as? [String: Any] {
-                        let kind = (origin["kind"] as? String) ?? ""
-                        let subkind = (origin["subkind"] as? String) ?? ""
-                        let fireReason = (origin["fireReason"] as? String) ?? ""
-                        if kind == "task-notification" || subkind == "scheduled-trigger" || fireReason == "scheduled" {
+                    // Only the record that opens the session names its spawner. A background shell
+                    // finishing reports back as a `task-notification` user turn mid-conversation, and
+                    // a scheduled run can relay text into a chat the person is holding; treating those
+                    // as proof of an automation retagged live human chats, which then dropped out of
+                    // the phone's Recent feed and looked finished with no reply in sight.
+                    let opensSession = !isTail && !((obj["parentUuid"] as? String)?.isEmpty == false)
+                    if opensSession {
+                        if (obj["promptSource"] as? String) == "system" {
                             isAutomation = true
+                        }
+                        if let origin = obj["origin"] as? [String: Any] {
+                            let kind = (origin["kind"] as? String) ?? ""
+                            let subkind = (origin["subkind"] as? String) ?? ""
+                            let fireReason = (origin["fireReason"] as? String) ?? ""
+                            if kind == "task-notification" || subkind == "scheduled-trigger" || fireReason == "scheduled" {
+                                isAutomation = true
+                            }
                         }
                     }
                     if let msg = obj["message"] {
                         let rawContent = (msg as? [String: Any])?["content"]
-                        if let str = rawContent as? String, str.contains("<scheduled-task ") {
-                            isAutomation = true
-                        } else if let blocks = rawContent as? [[String: Any]],
-                                  blocks.contains(where: { ($0["text"] as? String)?.contains("<scheduled-task ") == true }) {
-                            isAutomation = true
+                        if opensSession {
+                            if let str = rawContent as? String, str.contains("<scheduled-task ") {
+                                isAutomation = true
+                            } else if let blocks = rawContent as? [[String: Any]],
+                                      blocks.contains(where: { ($0["text"] as? String)?.contains("<scheduled-task ") == true }) {
+                                isAutomation = true
+                            }
                         }
                         if let clean = Self.extractCleanUserText(from: msg) {
                             hasRealConversationTurn = true
