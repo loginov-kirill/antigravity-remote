@@ -59,15 +59,17 @@ install: $(TARGET)
 restart: install
 	@# Claude Code sessions started from the phone are child processes of the HUD. Killing the
 	@# HUD orphans them mid-turn (their stdio pipes die with it), so refuse unless FORCE=1.
-	@hud_pid=$$(pgrep -x AntigravityHUD | head -1); \
+	@# `pgrep`/`pkill` see nothing from a sandboxed agent shell, so discover the HUD with `ps`.
+	@hud_pid=$$(ps -ax -o pid=,command= | awk '/Antigravity[H]UD\.app\/Contents\/MacOS\/AntigravityHUD/ {print $$1; exit}'); \
 	if [ -n "$$hud_pid" ] && [ "$(FORCE)" != "1" ]; then \
-		live=$$(pgrep -P "$$hud_pid" -f '\.local/bin/claude' | wc -l | tr -d ' '); \
+		live=$$(ps -ax -o ppid=,command= | awk -v hud="$$hud_pid" '$$1 == hud && /\.local\/bin\/[c]laude/' | wc -l | tr -d ' '); \
 		if [ "$$live" != "0" ]; then \
 			echo "restart: $$live Claude Code session(s) are running under the HUD. Wait for them or run: make restart FORCE=1"; \
 			exit 1; \
 		fi; \
 	fi
-	@pkill -x AntigravityHUD 2>/dev/null || true
+	@hud_pid=$$(ps -ax -o pid=,command= | awk '/Antigravity[H]UD\.app\/Contents\/MacOS\/AntigravityHUD/ {print $$1; exit}'); \
+	if [ -n "$$hud_pid" ]; then kill "$$hud_pid" 2>/dev/null || true; fi
 	@if launchctl print gui/$$(id -u)/com.solotounicorn.AntigravityHUD >/dev/null 2>&1; then \
 		launchctl kickstart -k gui/$$(id -u)/com.solotounicorn.AntigravityHUD; \
 	else \

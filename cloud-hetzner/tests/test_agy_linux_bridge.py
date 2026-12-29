@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 CLOUD_DIR = Path(__file__).resolve().parents[1]
 if str(CLOUD_DIR) not in sys.path:
@@ -49,7 +49,13 @@ from agy_bridge_crypto import (  # noqa: E402
     derive_ntfy_rendezvous_topic,
     encrypt_rendezvous_beacon_envelope,
 )
-from agy_linux_bridge import AntigravityLinuxBridge, BridgeConfig  # noqa: E402
+from agy_linux_bridge import (  # noqa: E402
+    AntigravityLinuxBridge,
+    BridgeConfig,
+    LiveClaudeSession,
+    is_internal_cli_diagnostic,
+    utc_now_iso,
+)
 
 
 FAKE_AGY_SCRIPT = textwrap.dedent(
@@ -1278,6 +1284,125 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lite["activeCount"], 1)
         self.assertNotIn("projects", lite)
         self.assertNotIn("chatColors", lite)
+
+    # -------------------------------------------------------------------
+    # Force-send interrupts (`[ede_diagnostic]` noise must never reach chat)
+    # -------------------------------------------------------------------
+
+    def _stub_claude_session(self, sent: List[Dict[str, Any]]) -> LiveClaudeSession:
+        class _StubStdin:
+            def write(self, data: bytes) -> None:
+                sent.append(json.loads(data.decode("utf-8")))
+
+            async def drain(self) -> None:
+                return None
+
+        class _StubProc:
+            returncode = None
+            stdin = _StubStdin()
+
+        session = LiveClaudeSession(
+            chat_id="cc:stub-session",
+            raw_session_id="stub-session",
+            project_id="proj-demo-uuid",
+            project_name="demo-repo",
+            workspace_path=self.demo_repo,
+            model_slug="default",
+            effort="high",
+            permission_mode="bypassPermissions",
+            title="Stub Claude session",
+        )
+        session.proc = _StubProc()  # type: ignore[assignment]
+        session.turn_active = True
+        self.bridge.claude.sessions[session.chat_id] = session
+        return session
+
+    def test_internal_cli_diagnostics_are_recognized(self) -> None:
+        self.assertTrue(
+            is_internal_cli_diagnostic("[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use")
+        )
+        self.assertTrue(is_internal_cli_diagnostic("  [session_crash] boom"))
+        self.assertFalse(is_internal_cli_diagnostic("Credit balance is too low"))
+
+    async def test_forced_send_interrupt_is_not_reported_as_an_error(self) -> None:
+        mgr = self.bridge.claude
+        sent: List[Dict[str, Any]] = []
+        session = self._stub_claude_session(sent)
+
+        session.forced_prompt = {
+            "id": "held-1",
+            "text": "check the Antigravity chats too",
+            "attachments": [],
+            "timestamp": utc_now_iso(),
+        }
+        await mgr._interrupt_turn(session, keep_queue=True)
+        self.assertTrue(session.interrupt_requested)
+        self.assertTrue(any(f.get("type") == "control_request" for f in sent))
+
+        # The aborted turn closes with the CLI's internal diagnostic line.
+        await mgr._handle_stdout_event(
+            session,
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "errors": ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"],
+            },
+        )
+
+        self.assertIsNone(session.agent_error)
+        self.assertIsNone(session.forced_prompt)
+        self.assertFalse(session.interrupt_requested)
+        self.assertTrue(session.turn_active)
+        user_frames = [f for f in sent if f.get("type") == "user"]
+        self.assertEqual(len(user_frames), 1)
+        self.assertIn("check the Antigravity chats too", json.dumps(user_frames[0]))
+
+    async def test_queued_message_survives_a_diagnostic_only_result(self) -> None:
+        mgr = self.bridge.claude
+        sent: List[Dict[str, Any]] = []
+        session = self._stub_claude_session(sent)
+        session.queued_messages.append(
+            {"id": "q-1", "text": "and then push it", "attachments": [], "timestamp": utc_now_iso()}
+        )
+
+        await mgr._handle_stdout_event(
+            session,
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "errors": ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"],
+            },
+        )
+
+        self.assertIsNone(session.agent_error)
+        self.assertEqual(session.queued_messages, [])
+        user_frames = [f for f in sent if f.get("type") == "user"]
+        self.assertEqual(len(user_frames), 1)
+        self.assertIn("and then push it", json.dumps(user_frames[0]))
+
+    async def test_real_claude_error_still_reaches_the_chat(self) -> None:
+        mgr = self.bridge.claude
+        sent: List[Dict[str, Any]] = []
+        session = self._stub_claude_session(sent)
+
+        await mgr._handle_stdout_event(
+            session,
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "errors": [
+                    "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use",
+                    "Credit balance is too low",
+                ],
+            },
+        )
+
+        self.assertIsNotNone(session.agent_error)
+        self.assertEqual(session.agent_error["message"], "Credit balance is too low")
+        self.assertFalse(session.turn_active)
 
 
 if __name__ == "__main__":

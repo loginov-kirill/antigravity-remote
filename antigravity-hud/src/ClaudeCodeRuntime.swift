@@ -905,6 +905,8 @@ private final class LiveProcessBox: @unchecked Sendable {
     private var queuedPrompts: [ClaudeCodeRuntime.QueuedPromptItem] = []
     private var pendingControl: ClaudeCodeRuntime.PendingToolControl? = nil
     private var errorText: String? = nil
+    private var interruptRequestedAt: Date? = nil
+    private var forcedPrompt: ClaudeCodeRuntime.QueuedPromptItem? = nil
     private let startedAt = Date()
     private var lastActivityAt = Date()
     private var finishedTurnAt: Date? = nil
@@ -954,7 +956,7 @@ private final class LiveProcessBox: @unchecked Sendable {
             activeSubagents: activeSubagentToolIds.count,
             streamingAssistantText: streamingAssistantText,
             optimisticMessages: optimisticMessages,
-            queuedMessages: queuedPrompts,
+            queuedMessages: (forcedPrompt.map { [$0] } ?? []) + queuedPrompts,
             pendingQuestions: pendingControl?.pendingQuestions ?? [],
             pendingSummaryText: pendingControl?.summaryText,
             errorText: errorText,
@@ -970,7 +972,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         defer { stateLock.unlock() }
         let current = ClaudeCodeRuntime.canonicalEffort(effort)
         guard canonical != current else { return false }
-        return !isRunningTurn && pendingControl == nil && queuedPrompts.isEmpty
+        return !isRunningTurn && pendingControl == nil && queuedPrompts.isEmpty && forcedPrompt == nil
     }
 
     func setPendingEffortForNextRestart(_ targetEffort: String) {
@@ -1138,15 +1140,58 @@ private final class LiveProcessBox: @unchecked Sendable {
         stateLock.unlock()
 
         if busy && forceNow {
+            // The turn is still mid tool call. Interrupt it and hold this prompt until the aborted
+            // turn's `result` frame lands: a user frame written into the abort window is dropped.
+            let item = ClaudeCodeRuntime.QueuedPromptItem(
+                id: UUID().uuidString,
+                text: text,
+                attachmentPaths: attachmentPaths,
+                timestamp: nowIso
+            )
+            stateLock.lock()
+            guard isRunningTurn else {
+                // The turn finished between the busy check and here, so just send it.
+                stateLock.unlock()
+                dispatchUserTurnNow(text: text, attachmentPaths: attachmentPaths, timestampIso: nowIso)
+                return
+            }
+            forcedPrompt = item
+            lastActivityAt = Date()
+            stateLock.unlock()
             interruptTurn(keepQueue: true)
+            scheduleForcedPromptWatchdog(id: item.id)
+            return
         }
         dispatchUserTurnNow(text: text, attachmentPaths: attachmentPaths, timestampIso: nowIso)
+    }
+
+    /// An `interrupt` is normally answered with a terminal `result` frame in well under a second.
+    /// If that frame never arrives the held prompt still goes out instead of being stranded.
+    private func scheduleForcedPromptWatchdog(id: String) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            guard let held = self.forcedPrompt, held.id == id, !self.isClosed else {
+                self.stateLock.unlock()
+                return
+            }
+            self.forcedPrompt = nil
+            self.interruptRequestedAt = nil
+            self.stateLock.unlock()
+            self.dispatchUserTurnNow(
+                text: held.text,
+                attachmentPaths: held.attachmentPaths,
+                timestampIso: held.timestamp
+            )
+            ClaudeCodeRuntime.shared.notifyMonitorChanged()
+        }
     }
 
     private func dispatchUserTurnNow(text: String, attachmentPaths: [String], timestampIso: String) {
         stateLock.lock()
         isRunningTurn = true
         errorText = nil
+        interruptRequestedAt = nil
         finishedTurnAt = nil
         currentAction = "Thinking..."
         liveThinking = ""
@@ -1190,6 +1235,13 @@ private final class LiveProcessBox: @unchecked Sendable {
             ]
         ]
         writeJSONLine(frame)
+    }
+
+    /// `[ede_diagnostic]` / `[session_crash]` entries are CLI-internal telemetry. The official
+    /// stream adapter strips them from `errors[]`, so they must never surface as a chat error card.
+    private static func isInternalDiagnostic(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("[ede_diagnostic]") || trimmed.hasPrefix("[session_crash]")
     }
 
     private static func mimeType(forExt ext: String) -> String {
@@ -1263,10 +1315,16 @@ private final class LiveProcessBox: @unchecked Sendable {
             return false
         }
         let item = queuedPrompts.remove(at: idx)
+        let busy = isRunningTurn
+        if busy { forcedPrompt = item }
         stateLock.unlock()
 
+        guard busy else {
+            dispatchUserTurnNow(text: item.text, attachmentPaths: item.attachmentPaths, timestampIso: item.timestamp)
+            return true
+        }
         interruptTurn(keepQueue: true)
-        dispatchUserTurnNow(text: item.text, attachmentPaths: item.attachmentPaths, timestampIso: item.timestamp)
+        scheduleForcedPromptWatchdog(id: item.id)
         return true
     }
 
@@ -1274,8 +1332,10 @@ private final class LiveProcessBox: @unchecked Sendable {
         stateLock.lock()
         let pending = pendingControl
         pendingControl = nil
+        interruptRequestedAt = Date()
         if !keepQueue {
             queuedPrompts.removeAll()
+            forcedPrompt = nil
         }
         currentAction = "Stopping..."
         stateLock.unlock()
@@ -1607,11 +1667,13 @@ private final class LiveProcessBox: @unchecked Sendable {
             let subtype = (obj["subtype"] as? String) ?? ""
             var errMsg: String? = nil
             if isErr || subtype.hasPrefix("error") {
+                let rawErrors = (obj["errors"] as? [String]) ?? []
+                let visibleErrors = rawErrors.filter { !Self.isInternalDiagnostic($0) }
                 if let resTxt = obj["result"] as? String, !resTxt.isEmpty {
                     errMsg = resTxt
-                } else if let errs = obj["errors"] as? [String], !errs.isEmpty {
-                    errMsg = errs.joined(separator: "; ")
-                } else {
+                } else if !visibleErrors.isEmpty {
+                    errMsg = visibleErrors.joined(separator: "; ")
+                } else if rawErrors.isEmpty {
                     errMsg = "Claude Code reported an error (\(subtype))"
                 }
             }
@@ -1626,13 +1688,22 @@ private final class LiveProcessBox: @unchecked Sendable {
             liveTools = []
             optimisticMessages.removeAll()
             lastActivityAt = Date()
-            if !queuedPrompts.isEmpty && errMsg == nil {
+            let userStopped = interruptRequestedAt != nil
+            interruptRequestedAt = nil
+            if userStopped {
+                // The turn was aborted on purpose, so the abort report is not a failure to show.
+                errMsg = nil
+            }
+            if let held = forcedPrompt {
+                forcedPrompt = nil
+                nextQueued = held
+            } else if !queuedPrompts.isEmpty && errMsg == nil {
                 nextQueued = queuedPrompts.removeFirst()
             } else {
                 isRunningTurn = false
                 errorText = errMsg
                 finishedTurnAt = Date()
-                currentAction = errMsg ?? "Turn finished"
+                currentAction = errMsg ?? (userStopped ? "Stopped by you" : "Turn finished")
                 if pendingRestartEffort != nil {
                     pendingRestartEffort = nil
                     shouldRecycleAfterTurn = true
@@ -1671,6 +1742,11 @@ private final class LiveProcessBox: @unchecked Sendable {
         let wasRunning = isRunningTurn
         isRunningTurn = false
         pendingControl = nil
+        interruptRequestedAt = nil
+        if let stranded = forcedPrompt {
+            forcedPrompt = nil
+            queuedPrompts.insert(stranded, at: 0)
+        }
         activeSubagentToolIds.removeAll()
         streamingAssistantText = ""
         if wasRunning && status != 0 && !isClosed && errorText == nil {

@@ -161,6 +161,15 @@ METADATA_BLOCK_RE = re.compile(
 )
 
 
+# `[ede_diagnostic]` / `[session_crash]` entries are Claude Code CLI-internal telemetry. The official
+# stream adapter strips them from `errors[]`, so they must never surface as a chat error card.
+INTERNAL_CLI_DIAGNOSTIC_PREFIXES = ("[ede_diagnostic]", "[session_crash]")
+
+
+def is_internal_cli_diagnostic(line: str) -> bool:
+    return str(line or "").strip().startswith(INTERNAL_CLI_DIAGNOSTIC_PREFIXES)
+
+
 def utc_now_iso(ts: Optional[float] = None) -> str:
     dt_obj = dt.datetime.fromtimestamp(ts if ts is not None else time.time(), tz=dt.timezone.utc)
     return dt_obj.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -2963,6 +2972,8 @@ class LiveClaudeSession:
     req_counter: int = 0
     last_prompt: str = ""
     stderr_tail: List[str] = field(default_factory=list)
+    forced_prompt: Optional[Dict[str, Any]] = None
+    interrupt_requested: bool = False
 
 
 class ClaudeCodeCloudManager:
@@ -3743,7 +3754,11 @@ class ClaudeCodeCloudManager:
             "messages": messages,
             "liveThinking": sess.live_thinking if sess else "",
             "liveTools": list(sess.live_tools) if sess else [],
-            "queuedMessages": list(sess.queued_messages) if sess else [],
+            "queuedMessages": (
+                ([sess.forced_prompt] if (sess and sess.forced_prompt) else []) + list(sess.queued_messages)
+                if sess
+                else []
+            ),
             "pendingQuestions": list(sess.pending_control.pending_questions) if (sess and sess.pending_control) else [],
             "agentError": sess.agent_error if (sess and sess.agent_error and not sess.turn_active) else None,
         }
@@ -4006,7 +4021,20 @@ class ClaudeCodeCloudManager:
 
             if session.turn_active:
                 if force_send:
+                    # The turn is still mid tool call. Hold this prompt until the aborted turn's
+                    # `result` frame lands: a user frame written into the abort window is dropped.
+                    held = {
+                        "id": str(uuid.uuid4()),
+                        "text": prompt,
+                        "attachments": list(attachment_paths or []),
+                        "timestamp": utc_now_iso(now),
+                    }
+                    session.forced_prompt = held
+                    session.last_modified_ts = now
                     await self._interrupt_turn(session, keep_queue=True)
+                    asyncio.create_task(self._forced_prompt_watchdog(session, str(held["id"])))
+                    self._notify_change(immediate=True)
+                    return {"ok": True, "chatId": cid, "engine": "claude_code", "interrupting": True}
                 else:
                     session.queued_messages.append(
                         {
@@ -4095,6 +4123,7 @@ class ClaudeCodeCloudManager:
         session.streaming_assistant_text = ""
         session.pending_control = None
         session.agent_error = None
+        session.interrupt_requested = False
         session.last_prompt = prompt
         session.step_count += 1
         session.last_modified_ts = now
@@ -4269,11 +4298,28 @@ class ClaudeCodeCloudManager:
         self._notify_change(immediate=True)
         return {"ok": True, "chatId": cid}
 
+    async def _forced_prompt_watchdog(self, session: LiveClaudeSession, held_id: str, delay: float = 6.0) -> None:
+        """An `interrupt` is normally answered with a terminal `result` frame in well under a second.
+
+        If that frame never arrives, send the held prompt anyway instead of stranding it.
+        """
+        await asyncio.sleep(delay)
+        held = session.forced_prompt
+        if held is None or str(held.get("id") or "") != held_id:
+            return
+        if session.proc is None or session.proc.returncode is not None:
+            return
+        session.forced_prompt = None
+        session.interrupt_requested = False
+        await self._dispatch_user_turn(session, str(held.get("text") or ""), held.get("attachments"))
+
     async def _interrupt_turn(self, session: LiveClaudeSession, keep_queue: bool = False) -> None:
         pending = session.pending_control
         session.pending_control = None
+        session.interrupt_requested = True
         if not keep_queue:
             session.queued_messages.clear()
+            session.forced_prompt = None
         session.current_action = "Stopping..."
         if pending:
             await self._send_control_success(
@@ -4489,6 +4535,10 @@ class ClaudeCodeCloudManager:
             if session.turn_active:
                 session.turn_active = False
                 session.pending_control = None
+                session.interrupt_requested = False
+                if session.forced_prompt is not None:
+                    session.queued_messages.insert(0, session.forced_prompt)
+                    session.forced_prompt = None
                 session.active_subagent_ids.clear()
                 session.streaming_assistant_text = ""
                 if rc not in (0, None) and not session.agent_error:
@@ -4598,11 +4648,13 @@ class ClaudeCodeCloudManager:
             is_err = bool(obj.get("is_error")) or str(obj.get("subtype") or "").startswith("error")
             err_txt = ""
             if is_err:
+                raw_errors = [str(e) for e in obj["errors"]] if isinstance(obj.get("errors"), list) else []
+                visible_errors = [e for e in raw_errors if not is_internal_cli_diagnostic(e)]
                 if isinstance(obj.get("result"), str) and obj["result"].strip():
                     err_txt = obj["result"].strip()
-                elif isinstance(obj.get("errors"), list) and obj["errors"]:
-                    err_txt = "; ".join(str(e) for e in obj["errors"])
-                else:
+                elif visible_errors:
+                    err_txt = "; ".join(visible_errors)
+                elif not raw_errors:
                     err_txt = f"Claude Code reported an error ({obj.get('subtype', 'error')})"
             elif isinstance(obj.get("result"), str) and obj["result"].strip():
                 res_txt = obj["result"].strip()
@@ -4615,6 +4667,18 @@ class ClaudeCodeCloudManager:
             session.live_thinking = ""
             session.live_tools = []
             session.last_modified_ts = now
+
+            if session.interrupt_requested:
+                # The turn was aborted on purpose, so the abort report is not a failure to show.
+                session.interrupt_requested = False
+                err_txt = ""
+            is_err = bool(err_txt)
+
+            held = session.forced_prompt
+            if held is not None:
+                session.forced_prompt = None
+                await self._dispatch_user_turn(session, str(held.get("text") or ""), held.get("attachments"))
+                return
 
             if session.queued_messages and not is_err:
                 nxt = session.queued_messages.pop(0)
@@ -4668,6 +4732,7 @@ class ClaudeCodeCloudManager:
                 not sess.turn_active
                 and not sess.pending_control
                 and not sess.queued_messages
+                and not sess.forced_prompt
                 and sess.proc is not None
                 and sess.proc.returncode is None
                 and (now - sess.last_active_ts) >= self.cfg.idle_process_ttl_sec
