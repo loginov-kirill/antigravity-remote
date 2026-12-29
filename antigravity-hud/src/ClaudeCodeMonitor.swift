@@ -91,6 +91,7 @@ final class ClaudeCodeMonitor: ObservableObject {
         var summaryText: String?
         var actionNeededText: String?
         var liveProcessStatus: String?
+        var producedVisibleOutput: Bool
     }
 
     private init() {
@@ -219,7 +220,9 @@ final class ClaudeCodeMonitor: ObservableObject {
                 transcriptPath: tr.path,
                 title: tr.title,
                 cwd: tr.cwd,
-                isAutomation: tr.isAutomation,
+                // Sessions this HUD spawned (phone, Walk & Talk, handoffs) are the person's even though
+                // they also come in through the SDK; only unknown SDK spawners count as agent-launched.
+                isAutomation: tr.isAutomation || (tr.isAgentLaunched && liveRuntimeMap[tr.sessionId] == nil),
                 isDesktopArchived: false,
                 stepCount: tr.stepCount,
                 startedAt: tr.startedAt,
@@ -231,7 +234,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                 summaryCategory: nil,
                 summaryText: tr.summaryText,
                 actionNeededText: tr.actionNeededText,
-                liveProcessStatus: nil
+                liveProcessStatus: nil,
+                producedVisibleOutput: tr.producedVisibleOutput
             )
         }
 
@@ -271,6 +275,7 @@ final class ClaudeCodeMonitor: ObservableObject {
                 existing.summaryCategory = rec.summaryCategory
                 if !desktopDetail.isEmpty {
                     existing.summaryText = desktopDetail
+                    existing.producedVisibleOutput = true
                 }
                 if !desktopAction.isEmpty {
                     existing.actionNeededText = desktopAction
@@ -301,7 +306,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                     summaryCategory: rec.summaryCategory,
                     summaryText: desktopDetail.isEmpty ? nil : desktopDetail,
                     actionNeededText: desktopAction.isEmpty ? nil : desktopAction,
-                    liveProcessStatus: liveProc?.status
+                    liveProcessStatus: liveProc?.status,
+                    producedVisibleOutput: true
                 )
             }
         }
@@ -341,7 +347,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                     summaryCategory: nil,
                     summaryText: nil,
                     actionNeededText: liveSnap.pendingSummaryText,
-                    liveProcessStatus: liveSnap.isRunningTurn ? "busy" : "idle"
+                    liveProcessStatus: liveSnap.isRunningTurn ? "busy" : "idle",
+                    producedVisibleOutput: true
                 )
             }
         }
@@ -466,6 +473,10 @@ final class ClaudeCodeMonitor: ObservableObject {
             return nil
         }
 
+        // A scheduled run cut off before its first visible reply has nothing to report: it would
+        // only render as a green "Turn finished" card with an empty body, and sit there for a day.
+        if Self.isSilentTurn(rec) { return nil }
+
         // Only surface Desktop/Runtime unread completions (historical terminal JSONLs without focus tracking stay in Recent)
         guard rec.desktopLocalId != nil || liveRuntime?.finishedTurnAt != nil else { return nil }
         guard rec.lastTurnEdgeAtMs > 0, rec.stepCount > 0 || rec.summaryCategory != nil else { return nil }
@@ -474,6 +485,15 @@ final class ClaudeCodeMonitor: ObservableObject {
         if age > Self.completedMaxAge { return nil }
         if holdSeconds > 0 && age > Double(holdSeconds) { return nil }
         return .completed(finishedAt: edge)
+    }
+
+    /// A parsed transcript with zero assistant text and no Desktop wrap-up: the turn was stopped,
+    /// denied or killed before it answered. Nothing to show, so it must not pose as a completion.
+    static func isSilentTurn(_ rec: MergedClaudeRecord) -> Bool {
+        guard rec.transcriptPath != nil, !rec.producedVisibleOutput else { return false }
+        let summary = (rec.summaryText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let action = (rec.actionNeededText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.isEmpty && action.isEmpty
     }
 
     private static func isWaitingStatus(_ s: String) -> Bool {
@@ -527,9 +547,14 @@ final class ClaudeCodeMonitor: ObservableObject {
 
         let action: String
         let icon: String
+        let silent = Self.isSilentTurn(rec)
         if isIdle {
-            action = detail.isEmpty ? "Idle" : detail
-            icon = "chevron.left.forwardslash.chevron.right"
+            if !detail.isEmpty {
+                action = detail
+            } else {
+                action = silent ? "Stopped before it answered" : "Idle"
+            }
+            icon = silent ? "xmark.circle" : "chevron.left.forwardslash.chevron.right"
         } else {
             switch phase {
             case .running, .backgroundTask:
@@ -543,8 +568,13 @@ final class ClaudeCodeMonitor: ObservableObject {
                     action = runtimeErr
                     icon = "exclamationmark.triangle.fill"
                 } else {
-                    action = detail.isEmpty ? "Turn finished" : detail
-                    icon = "checkmark.circle.fill"
+                    if !detail.isEmpty {
+                        action = detail
+                        icon = "checkmark.circle.fill"
+                    } else {
+                        action = silent ? "Stopped before it answered" : "Turn finished"
+                        icon = silent ? "xmark.circle.fill" : "checkmark.circle.fill"
+                    }
                 }
             }
         }
@@ -565,6 +595,7 @@ final class ClaudeCodeMonitor: ObservableObject {
             appDataDir: rec.transcriptPath ?? ""
         )
         chat.runtimeSource = .claudeCode
+        chat.isAutomation = proj.isAutomation
         chat.isPinned = pinnedIds.contains(rec.chatId)
         chat.colorTag = AntigravityMonitor.shared.colorTag(for: rec.chatId)
         chat.isDone = AntigravityMonitor.shared.isChatDone(for: rec.chatId)
@@ -619,8 +650,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                 if activeIds.contains(rec.chatId) || deletedIds.contains(rec.chatId) || isRecordArchived(rec) {
                     continue
                 }
-                // Hide empty 0-step scratch sessions from Recent feed
-                if rec.cwd.contains("/Claude/scratch-workspaces/") && rec.stepCount == 0 {
+                // Hide empty 0-step unstarted placeholders from feeds unless pinned
+                if (rec.cwd.contains("/Claude/scratch-workspaces/") || rec.transcriptPath == nil) && rec.stepCount == 0 && !pinnedIds.contains(rec.chatId) {
                     continue
                 }
                 let proj = resolveProjectMeta(for: rec)
@@ -641,7 +672,22 @@ final class ClaudeCodeMonitor: ObservableObject {
         if includeAutomations {
             return allItems
         }
-        return allItems.filter { !$0.isAutomation }
+        return allItems.filter { entry in
+            if entry.isAutomation { return false }
+            let chat = entry.chat
+            if chat.isPinned || (chat.colorTag?.isEmpty == false) {
+                return true
+            }
+            if chat.currentAction == "Stopped before it answered" {
+                return false
+            }
+            if chat.stepCount <= 1,
+               let sum = chat.summaryText,
+               sum.hasPrefix("There's an issue with the selected model") {
+                return false
+            }
+            return true
+        }
     }
 
     func fetchArchivedChats() -> [ChatActivity] {
@@ -742,7 +788,7 @@ final class ClaudeCodeMonitor: ObservableObject {
                 path: path,
                 chatId: canonicalId,
                 cwd: rec?.cwd ?? liveSnap?.cwd ?? "",
-                limit: max(1, min(limit, 40))
+                limit: max(1, min(limit, 80))
             )
         }
 
@@ -1286,11 +1332,17 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         let title: String
         let cwd: String
         let isAutomation: Bool
+        /// The opening prompt was written by a program (Agent SDK, `claude -p`), not typed by the
+        /// person: scheduler runs, deferred-task executors, dispatcher jobs. See `looksAgentLaunched`.
+        let isAgentLaunched: Bool
         let stepCount: Int
         let startedAt: Date
         let lastModifiedAt: Date
         let summaryText: String?
         let actionNeededText: String?
+        /// `false` when the whole transcript holds tool calls only: a run that was cut off
+        /// (guard denial, stop, crash) before it ever wrote a word back.
+        let producedVisibleOutput: Bool
     }
 
     struct LiveProcess {
@@ -1327,6 +1379,7 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         "<bash-input>",
         "<bash-stdout>",
         "<bash-stderr>",
+        "[Image: original ",
         "[Request interrupted by user",
         "Caveat: The messages below were generated by the user while running local commands"
     ]
@@ -1451,7 +1504,11 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
 
         var cwd = ""
         var firstUserTitle: String? = nil
-        var isAutomation = dirSlug.contains("claude-sidecars")
+        var fallbackAttachmentTitle: String? = nil
+        var aiTitle: String? = nil
+        var isAutomation = dirSlug.contains("claude-sidecars") || dirSlug.contains("scheduled-tasks")
+        var isAgentLaunched = false
+        var classifiedOpeningPrompt = false
         var startedAt: Date? = nil
         var stepCount = 0
         var lastAssistantText: String? = nil
@@ -1473,6 +1530,14 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             return nil
         }
 
+        func isPlaceholderAttachmentTitle(_ title: String) -> Bool {
+            let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lower == "inspect the attached file."
+                || lower == "inspect the attached file"
+                || lower == "inspect attached file"
+                || (lower.hasPrefix("[") && lower.contains("image") && lower.hasSuffix("attached]"))
+        }
+
         func inspectLines(_ lines: [String], isTail: Bool) {
             for line in lines where !line.isEmpty && line.first == "{" {
                 guard let data = line.data(using: .utf8),
@@ -1488,16 +1553,47 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                    let ct = (obj["customTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !ct.isEmpty {
                     customTitle = ct
+                } else if type == "ai-title",
+                          let at = (obj["aiTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !at.isEmpty {
+                    aiTitle = at
                 } else if type == "user" {
+                    if (obj["promptSource"] as? String) == "system" {
+                        isAutomation = true
+                    }
+                    if let origin = obj["origin"] as? [String: Any] {
+                        let kind = (origin["kind"] as? String) ?? ""
+                        let subkind = (origin["subkind"] as? String) ?? ""
+                        let fireReason = (origin["fireReason"] as? String) ?? ""
+                        if kind == "task-notification" || subkind == "scheduled-trigger" || fireReason == "scheduled" {
+                            isAutomation = true
+                        }
+                    }
                     if let msg = obj["message"] {
                         let rawContent = (msg as? [String: Any])?["content"]
                         if let str = rawContent as? String, str.contains("<scheduled-task ") {
                             isAutomation = true
+                        } else if let blocks = rawContent as? [[String: Any]],
+                                  blocks.contains(where: { ($0["text"] as? String)?.contains("<scheduled-task ") == true }) {
+                            isAutomation = true
                         }
                         if let clean = Self.extractCleanUserText(from: msg) {
                             hasRealConversationTurn = true
+                            let candidateTitle = ClaudeCodeRuntime.deriveShortTitle(from: clean)
                             if firstUserTitle == nil {
-                                firstUserTitle = ClaudeCodeRuntime.deriveShortTitle(from: clean)
+                                if isPlaceholderAttachmentTitle(candidateTitle) {
+                                    if fallbackAttachmentTitle == nil {
+                                        fallbackAttachmentTitle = candidateTitle
+                                    }
+                                } else {
+                                    firstUserTitle = candidateTitle
+                                }
+                            }
+                            // Only the opening prompt tells us who started the session; later turns
+                            // may be the person steering an automation or an automation relaying text.
+                            if !classifiedOpeningPrompt, !isTail, (obj["isMeta"] as? Bool) != true {
+                                classifiedOpeningPrompt = true
+                                isAgentLaunched = Self.looksAgentLaunched(record: obj, text: clean)
                             }
                         }
                     }
@@ -1515,6 +1611,34 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
 
         let headLines = headStr.components(separatedBy: "\n")
         inspectLines(headLines, isTail: false)
+
+        // Photo-first sessions embed a 200 KB..1.5 MB base64 JPEG on the opening `user` JSONL line,
+        // which overflows the 32 KB fast-head slice and leaves the session titled "Claude Code session".
+        // Read forward up to 2 MB once (cached by mtime+size) when the 32 KB head held an incomplete opening turn.
+        if !classifiedOpeningPrompt && firstUserTitle == nil && fileSize > Int64(headLimit) {
+            let lastNewlineOffset: UInt64 = {
+                if let lastNL = headData.lastIndex(of: 0x0A) {
+                    return UInt64(headData.distance(from: headData.startIndex, to: lastNL) + 1)
+                }
+                return 0
+            }()
+            let extendedCap = Int(min(fileSize, 2_097_152)) - Int(lastNewlineOffset)
+            if extendedCap > 0 {
+                try? fh.seek(toOffset: lastNewlineOffset)
+                if let extData = try? fh.read(upToCount: extendedCap), !extData.isEmpty {
+                    let extSlice: Data
+                    if Int64(Int(lastNewlineOffset) + extData.count) < fileSize,
+                       let lastNL = extData.lastIndex(of: 0x0A) {
+                        extSlice = extData[..<lastNL]
+                    } else {
+                        extSlice = extData
+                    }
+                    let extStr = String(decoding: extSlice, as: UTF8.self)
+                    inspectLines(extStr.components(separatedBy: "\n"), isTail: false)
+                }
+            }
+        }
+
         if !tailStr.isEmpty {
             let tailLines = tailStr.components(separatedBy: "\n")
             inspectLines(tailLines, isTail: true)
@@ -1525,7 +1649,13 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             cwd = Self.inferPathFromSlug(dirSlug)
         }
 
-        let resolvedTitle = customTitle ?? firstUserTitle ?? "Claude Code session"
+        let cleanAiTitle: String? = {
+            guard let at = aiTitle, !isPlaceholderAttachmentTitle(at) else { return nil }
+            return at
+        }()
+        // Claude Code's own `ai-title` record rescues sessions whose opening message is an image or a
+        // synthetic command, which otherwise fall through to the generic placeholder.
+        let resolvedTitle = customTitle ?? firstUserTitle ?? cleanAiTitle ?? fallbackAttachmentTitle ?? aiTitle ?? "Claude Code session"
         let (tldr, actionNeeded) = Self.extractOutcomeCallouts(from: lastAssistantText)
 
         return TranscriptSummary(
@@ -1534,12 +1664,57 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             title: resolvedTitle,
             cwd: cwd,
             isAutomation: isAutomation,
+            isAgentLaunched: isAgentLaunched,
             stepCount: max(stepCount, 1),
             startedAt: startedAt ?? mtime,
             lastModifiedAt: mtime,
             summaryText: tldr,
-            actionNeededText: actionNeeded
+            actionNeededText: actionNeeded,
+            producedVisibleOutput: !(lastAssistantText ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         )
+    }
+
+    /// Distinguishes sessions a program opened (scheduled runs, Lifelog deferred-task executors,
+    /// dispatcher jobs spawned through the Agent SDK or `claude -p`) from sessions the person opened.
+    ///
+    /// The transcript alone cannot name the spawner, so the rule stacks three cheap signals:
+    /// 1. `origin.kind == "human"` (agent-pod relays, Telegram-driven chats) is never agent-launched.
+    /// 2. Interactive terminals and Claude Desktop never match; only `promptSource == "sdk"` or an
+    ///    `sdk-*` entrypoint can. Phone sessions also arrive through the SDK, which is why step 3 exists
+    ///    and why `apply()` additionally trusts every session `ClaudeCodeRuntime` spawned itself.
+    /// 3. The opening prompt reads like a role brief ("You run the morning bug hunt...", "You are
+    ///    executing a waiting_external deferred follow-up task... Task ID: ...") rather than a request.
+    static func looksAgentLaunched(record obj: [String: Any], text: String) -> Bool {
+        if let origin = obj["origin"] as? [String: Any] {
+            let kind = (origin["kind"] as? String) ?? ""
+            if kind == "human" { return false }
+            if kind == "task-notification"
+                || (origin["subkind"] as? String) == "scheduled-trigger"
+                || (origin["fireReason"] as? String) == "scheduled" {
+                return true
+            }
+        }
+        let promptSource = (obj["promptSource"] as? String) ?? ""
+        if promptSource == "system" { return true }
+        let entrypoint = (obj["entrypoint"] as? String) ?? ""
+        guard promptSource == "sdk" || entrypoint.hasPrefix("sdk-") else { return false }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let head = String(trimmed.prefix(450))
+        if head.hasPrefix("[Automated")
+            || head.hasPrefix("<automation")
+            || head.hasPrefix("<scheduled-task")
+            || head.contains("waiting_external deferred follow-up")
+            || head.contains("sidecar_precheck_gate") {
+            return true
+        }
+        if head.range(of: #"(^|\n)\s*Task ID:\s*[0-9a-fA-F-]{8,}"#, options: .regularExpression) != nil {
+            return true
+        }
+        guard trimmed.count >= 120 else { return false }
+        let roleBrief = #"^You (run|are|write|report|execute|handle|operate|monitor|act|serve|manage|review|check|audit|triage|prepare|produce|draft|maintain|own|work)\b"#
+        return head.range(of: roleBrief, options: .regularExpression) != nil
     }
 
     private static func inferPathFromSlug(_ slug: String) -> String {
@@ -1662,6 +1837,127 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         return (summary, action)
     }
 
+    // MARK: - Visible-Message Tail Scanner
+
+    /// Byte markers that let the tail scanner skip multi-megabyte tool-call and tool-result
+    /// lines without ever handing them to `JSONSerialization`.
+    private static let markerTextBlock = Data("\"type\":\"text\"".utf8)
+    private static let markerImageBlock = Data("\"type\":\"image\"".utf8)
+    private static let markerToolResult = Data("\"type\":\"tool_result\"".utf8)
+    private static let markerToolUse = Data("\"type\":\"tool_use\"".utf8)
+    private static let markerStringContent = Data("\"content\":\"".utf8)
+
+    private struct TailMessage {
+        var role: String
+        var text: String
+        var timestamp: String
+        var media: [[String: Any]]
+        var offset: UInt64
+    }
+
+    private static let tailHintLock = NSLock()
+    /// `transcript path -> byte offset known to still hold a full window of visible turns`,
+    /// so repeat polls of a huge session start close to the answer instead of at EOF.
+    private static var tailScanHints: [String: (offset: UInt64, touchedAt: Date)] = [:]
+
+    private static func cachedTailHint(for path: String, fileSize: UInt64) -> UInt64? {
+        tailHintLock.lock()
+        defer { tailHintLock.unlock() }
+        guard let hint = tailScanHints[path], hint.offset < fileSize else { return nil }
+        tailScanHints[path] = (hint.offset, Date())
+        return hint.offset
+    }
+
+    private static func storeTailHint(_ offset: UInt64, for path: String) {
+        tailHintLock.lock()
+        defer { tailHintLock.unlock() }
+        tailScanHints[path] = (offset, Date())
+        if tailScanHints.count > 64 {
+            let stale = tailScanHints.sorted { $0.value.touchedAt < $1.value.touchedAt }.prefix(24)
+            for (key, _) in stale { tailScanHints.removeValue(forKey: key) }
+        }
+    }
+
+    private static func lineMayHoldVisibleText(_ line: Data) -> Bool {
+        if line.range(of: markerTextBlock) != nil || line.range(of: markerImageBlock) != nil {
+            return true
+        }
+        if line.range(of: markerToolResult) != nil || line.range(of: markerToolUse) != nil {
+            return false
+        }
+        return line.range(of: markerStringContent) != nil
+    }
+
+    private static func parseTranscriptChunk(
+        _ chunk: Data,
+        baseOffset: UInt64,
+        chatId: String,
+        cwd: String,
+        isoNow: String
+    ) -> [TailMessage] {
+        var out: [TailMessage] = []
+        let base = chunk.startIndex
+        var cursor = base
+
+        while cursor < chunk.endIndex {
+            let lineEnd = chunk[cursor...].firstIndex(of: 0x0A) ?? chunk.endIndex
+            let line = chunk[cursor..<lineEnd]
+            let lineOffset = baseOffset + UInt64(cursor - base)
+            cursor = lineEnd < chunk.endIndex ? chunk.index(after: lineEnd) : chunk.endIndex
+
+            guard line.first == 0x7B else { continue }
+            let lineData = Data(line)
+            guard lineMayHoldVisibleText(lineData),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
+            // Skip nested subagent sidechain turns so main timeline stays crisp
+            if (obj["parent_tool_use_id"] as? String) != nil || (obj["isSidechain"] as? Bool) == true {
+                continue
+            }
+            let type = (obj["type"] as? String) ?? ""
+            let ts = (obj["timestamp"] as? String) ?? isoNow
+
+            if type == "user", let msg = obj["message"] {
+                guard let clean = extractCleanUserText(from: msg), !clean.isEmpty else { continue }
+                out.append(TailMessage(
+                    role: "user",
+                    text: clean,
+                    timestamp: ts,
+                    media: extractMediaAttachments(fromText: clean, messageObj: msg, chatId: chatId, cwd: cwd),
+                    offset: lineOffset
+                ))
+            } else if type == "assistant", let msg = obj["message"] as? [String: Any] {
+                guard let visible = extractAssistantVisibleText(from: msg), !visible.isEmpty else { continue }
+                if var last = out.last, last.role == "assistant" {
+                    // Coalesce consecutive assistant text segments within the same multi-tool turn
+                    if last.text != visible {
+                        last.text += "\n\n" + visible
+                    }
+                    last.timestamp = ts
+                    let media = extractMediaAttachments(fromText: last.text, messageObj: msg, chatId: chatId, cwd: cwd)
+                    if !media.isEmpty {
+                        last.media = media
+                    }
+                    out[out.count - 1] = last
+                } else {
+                    out.append(TailMessage(
+                        role: "assistant",
+                        text: visible,
+                        timestamp: ts,
+                        media: extractMediaAttachments(fromText: visible, messageObj: msg, chatId: chatId, cwd: cwd),
+                        offset: lineOffset
+                    ))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Reads the last `limit` *visible* chat turns from a Claude Code transcript.
+    ///
+    /// Transcripts interleave a handful of visible turns with multi-megabyte tool results, so a
+    /// fixed byte tail routinely contains zero messages (a 23 MB session can need 20 MB of
+    /// backtracking for 14 turns). The scanner walks backwards in growing chunks and byte-filters
+    /// tool noise before parsing, so the phone sees the same history the Mac does.
     static func readMessagesFromTranscript(
         path: String,
         chatId: String,
@@ -1672,79 +1968,89 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         defer { try? fh.close() }
 
         let fileSize = (try? fh.seekToEnd()) ?? 0
-        let tailWindow: UInt64 = 786_432
-        let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
-        try? fh.seek(toOffset: startOffset)
-        guard let rawData = try? fh.readToEnd(), !rawData.isEmpty else { return [] }
+        guard fileSize > 0 else { return [] }
 
-        let aligned: Data
-        if startOffset > 0, let nl = rawData.firstIndex(of: 0x0A) {
-            aligned = rawData[rawData.index(after: nl)...]
-        } else {
-            aligned = rawData
-        }
-
-        let contentStr = String(decoding: aligned, as: UTF8.self)
-        let lines = contentStr.components(separatedBy: "\n")
-
-        var messages: [[String: Any]] = []
+        let wanted = max(1, limit)
         let isoNow = ISO8601DateFormatter().string(from: Date())
+        let maxChunk: UInt64 = 16 * 1024 * 1024
+        let maxScanBytes: UInt64 = 64 * 1024 * 1024
 
-        for line in lines where !line.isEmpty && line.first == "{" {
-            guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            // Skip nested subagent sidechain turns so main timeline stays crisp
-            if (obj["parent_tool_use_id"] as? String) != nil || (obj["isSidechain"] as? Bool) == true {
-                continue
-            }
-            let type = (obj["type"] as? String) ?? ""
-            let ts = (obj["timestamp"] as? String) ?? isoNow
-
-            if type == "user", let msg = obj["message"] {
-                if let clean = extractCleanUserText(from: msg), !clean.isEmpty {
-                    var item: [String: Any] = [
-                        "role": "user",
-                        "text": clean,
-                        "timestamp": ts
-                    ]
-                    let media = extractMediaAttachments(fromText: clean, messageObj: msg, chatId: chatId, cwd: cwd)
-                    if !media.isEmpty {
-                        item["media"] = media
-                    }
-                    messages.append(item)
-                }
-            } else if type == "assistant", let msg = obj["message"] as? [String: Any] {
-                if let visible = extractAssistantVisibleText(from: msg), !visible.isEmpty {
-                    if let last = messages.last, (last["role"] as? String) == "assistant" {
-                        // Coalesce consecutive assistant text segments within the same multi-tool turn
-                        let prevText = (last["text"] as? String) ?? ""
-                        let mergedText = prevText != visible ? "\(prevText)\n\n\(visible)" : prevText
-                        messages[messages.count - 1]["text"] = mergedText
-                        messages[messages.count - 1]["timestamp"] = ts
-                        let media = extractMediaAttachments(fromText: mergedText, messageObj: msg, chatId: chatId, cwd: cwd)
-                        if !media.isEmpty {
-                            messages[messages.count - 1]["media"] = media
-                        }
-                    } else {
-                        var item: [String: Any] = [
-                            "role": "assistant",
-                            "text": visible,
-                            "timestamp": ts
-                        ]
-                        let media = extractMediaAttachments(fromText: visible, messageObj: msg, chatId: chatId, cwd: cwd)
-                        if !media.isEmpty {
-                            item["media"] = media
-                        }
-                        messages.append(item)
-                    }
-                }
-            }
+        var chunkSize: UInt64 = 1024 * 1024
+        if let hint = cachedTailHint(for: path, fileSize: fileSize) {
+            chunkSize = max(chunkSize, min(fileSize - hint, maxChunk))
         }
 
-        if messages.count > limit {
-            return Array(messages.suffix(limit))
+        var scanEnd = fileSize
+        var scannedBytes: UInt64 = 0
+        var collected: [TailMessage] = []
+
+        while scanEnd > 0 && scannedBytes < maxScanBytes {
+            let start = scanEnd > chunkSize ? scanEnd - chunkSize : 0
+            guard (try? fh.seek(toOffset: start)) != nil,
+                  let raw = try? fh.read(upToCount: Int(scanEnd - start)),
+                  !raw.isEmpty else { break }
+            scannedBytes += UInt64(raw.count)
+
+            var alignedStart = start
+            var slice = raw
+            if start > 0 {
+                // Drop the half line we seeked into; the next (earlier) chunk re-reads it whole.
+                guard let newline = raw.firstIndex(of: 0x0A) else {
+                    scanEnd = start
+                    chunkSize = min(chunkSize * 4, maxChunk)
+                    continue
+                }
+                let next = raw.index(after: newline)
+                alignedStart = start + UInt64(next - raw.startIndex)
+                slice = raw[next...]
+            }
+
+            var chunkMessages = parseTranscriptChunk(
+                slice,
+                baseOffset: alignedStart,
+                chatId: chatId,
+                cwd: cwd,
+                isoNow: isoNow
+            )
+            // An assistant turn split across the chunk seam stays one bubble
+            if let tail = chunkMessages.last, let head = collected.first,
+               tail.role == "assistant", head.role == "assistant" {
+                var merged = head
+                if tail.text != head.text {
+                    merged.text = tail.text + "\n\n" + head.text
+                }
+                merged.offset = tail.offset
+                if merged.media.isEmpty {
+                    merged.media = tail.media
+                }
+                collected[0] = merged
+                chunkMessages.removeLast()
+            }
+            collected.insert(contentsOf: chunkMessages, at: 0)
+
+            scanEnd = alignedStart
+            if collected.count >= wanted || start == 0 { break }
+            chunkSize = min(chunkSize * 4, maxChunk)
         }
-        return messages
+
+        if collected.count > wanted {
+            storeTailHint(collected[collected.count - wanted - 1].offset, for: path)
+            collected = Array(collected.suffix(wanted))
+        } else if let first = collected.first {
+            storeTailHint(first.offset, for: path)
+        }
+
+        return collected.map { msg in
+            var dict: [String: Any] = [
+                "role": msg.role,
+                "text": msg.text,
+                "timestamp": msg.timestamp
+            ]
+            if !msg.media.isEmpty {
+                dict["media"] = msg.media
+            }
+            return dict
+        }
     }
 
     private static func extractMediaAttachments(

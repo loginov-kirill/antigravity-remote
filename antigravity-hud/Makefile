@@ -57,6 +57,16 @@ install: $(TARGET)
 	cp -R $(APP_BUNDLE) /Applications/
 
 restart: install
+	@# Claude Code sessions started from the phone are child processes of the HUD. Killing the
+	@# HUD orphans them mid-turn (their stdio pipes die with it), so refuse unless FORCE=1.
+	@hud_pid=$$(pgrep -x AntigravityHUD | head -1); \
+	if [ -n "$$hud_pid" ] && [ "$(FORCE)" != "1" ]; then \
+		live=$$(pgrep -P "$$hud_pid" -f '\.local/bin/claude' | wc -l | tr -d ' '); \
+		if [ "$$live" != "0" ]; then \
+			echo "restart: $$live Claude Code session(s) are running under the HUD. Wait for them or run: make restart FORCE=1"; \
+			exit 1; \
+		fi; \
+	fi
 	@pkill -x AntigravityHUD 2>/dev/null || true
 	@if launchctl print gui/$$(id -u)/com.solotounicorn.AntigravityHUD >/dev/null 2>&1; then \
 		launchctl kickstart -k gui/$$(id -u)/com.solotounicorn.AntigravityHUD; \

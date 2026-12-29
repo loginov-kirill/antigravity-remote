@@ -374,6 +374,7 @@ def check_antigravity_core(home: Path, procs: Sequence[ProcessEntry]) -> List[Ch
                 summary=(
                     f"PID {main_ls.pid} online (CPU {main_ls.cpu_pct:.1f}%, "
                     f"RSS {rss_mb:.0f} MB, uptime {main_ls.etime_raw}, "
+                    f"{len(ls_procs)} desktop client(s), "
                     f"{len(cron_procs)} scheduled sidecar workers){note_suffix}"
                 ),
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
@@ -382,6 +383,9 @@ def check_antigravity_core(home: Path, procs: Sequence[ProcessEntry]) -> List[Ch
                     "cpu_pct": main_ls.cpu_pct,
                     "rss_mb": round(rss_mb, 1),
                     "uptime": main_ls.etime_raw,
+                    # One standalone language server runs per Antigravity client profile
+                    "desktop_clients": len(ls_procs),
+                    "client_pids": [p.pid for p in ls_procs],
                     "scheduled_workers": len(cron_procs),
                 },
                 fix_hint="Restart Antigravity Desktop periodically when language_server_real exceeds 3.5 GB RSS." if st == STATUS_WARN else "",

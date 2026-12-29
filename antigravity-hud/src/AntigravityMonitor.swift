@@ -64,6 +64,7 @@ final class AntigravityMonitor: ObservableObject {
     private var cachedAccountStatusAt: Date = .distantPast
     private var cachedRecentIdleChats: [ChatActivity] = []
     private var cachedRecentIdleCount: Int?
+    private var cachedRecentIdleCountsByEngine: (total: Int, antigravity: Int, claudeCode: Int)?
     private var cachedAllIdleChatsForPaging: [ChatActivity]?
     private var cachedProjectsByKey: [String: [ProjectGroup]] = [:]
     private var cachedArchivedCount: Int?
@@ -140,6 +141,7 @@ final class AntigravityMonitor: ObservableObject {
     private var cachedArchivedRawByDB: [String: (uptime: TimeInterval, ids: Set<String>)] = [:]
     private var lastRecentIdleFetchUptime: TimeInterval = 0
     private var lastRecentIdleFetchLimit: Int = 0
+    private var lastRecentIdleMinPerEngine: Int = 0
     private var cachedTodayIdleChats: [ChatActivity] = []
     private var lastTodayIdleFetchUptime: TimeInterval = 0
     private var lastRecentIdleCountUptime: TimeInterval = 0
@@ -175,13 +177,12 @@ final class AntigravityMonitor: ObservableObject {
         return "\(home)/.gemini/antigravity/sidecar_data"
     }()
 
-    private let candidateDataDirs: [String] = {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return [
-            "\(home)/.gemini/antigravity",
-            "\(home)/.gemini/antigravity-ide"
-        ]
-    }()
+    /// Conversation stores to read, covering every Antigravity client profile on this Mac.
+    /// Profiles normally share one store, and `dataRoots()` collapses symlinked duplicates, so a
+    /// chat never shows up twice just because two clients are running.
+    private var candidateDataDirs: [String] {
+        AntigravityProfiles.shared.dataRoots()
+    }
 
     private init() {
         if let saved = UserDefaults.standard.dictionary(forKey: Self.chatColorTagsDefaultsKey) as? [String: String] {
@@ -724,19 +725,35 @@ final class AntigravityMonitor: ObservableObject {
         let cleanCwd = URL(fileURLWithPath: trimmed).standardizedFileURL.path
         let configured = cachedConfiguredProjectsList.filter { !$0.isArchived }
 
-        // Exact or deepest ancestor workspace match against Antigravity configured projects
-        var bestMatch: (proj: ConfiguredProject, depth: Int)? = nil
+        // Exact or deepest ancestor workspace match against Antigravity configured projects.
+        //
+        // A dozen sidecar entries can all claim the very same folder (every social automation points
+        // at `~/Projects/social-media`), so depth alone leaves the winner down to directory order and
+        // a Gmail run ends up labelled `facebook-groups-comment-responder`. Equal depth is therefore
+        // broken by: the project actually named after that folder, then a real project over an
+        // automation entry, then alphabetically so the label never changes between scans.
+        var candidates: [(proj: ConfiguredProject, depth: Int, rank: Int)] = []
         for proj in configured {
             guard let wp = proj.workspacePath, !wp.isEmpty else { continue }
             let cleanWp = URL(fileURLWithPath: wp).standardizedFileURL.path
-            if cleanCwd == cleanWp || cleanCwd.hasPrefix(cleanWp + "/") {
-                let depth = cleanWp.count
-                if bestMatch == nil || depth > bestMatch!.depth {
-                    bestMatch = (proj, depth)
-                }
+            guard cleanCwd == cleanWp || cleanCwd.hasPrefix(cleanWp + "/") else { continue }
+            let folderName = (cleanWp as NSString).lastPathComponent
+            let rank: Int
+            if proj.name.caseInsensitiveCompare(folderName) == .orderedSame {
+                rank = 0
+            } else if !proj.isAutomation {
+                rank = 1
+            } else {
+                rank = 2
             }
+            candidates.append((proj, cleanWp.count, rank))
         }
-        if let matched = bestMatch?.proj {
+        candidates.sort { lhs, rhs in
+            if lhs.depth != rhs.depth { return lhs.depth > rhs.depth }
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            return lhs.proj.name.localizedCaseInsensitiveCompare(rhs.proj.name) == .orderedAscending
+        }
+        if let matched = candidates.first?.proj {
             let result = (matched.id, matched.name, matched.isAutomation)
             workspacePathMatchCache[trimmed] = result
             return result
@@ -1269,12 +1286,15 @@ final class AntigravityMonitor: ObservableObject {
         // 1. Navigate inside Antigravity SPA via local DevTools port (instant tab switch, no reload)
         if !conversationId.isEmpty {
             Task.detached(priority: .userInitiated) {
-                await Self.navigateAntigravityViaCDP(conversationId: conversationId, projectId: projectId)
+                let servedBy = await Self.navigateAntigravityViaCDP(conversationId: conversationId, projectId: projectId)
+                // 2. Raise the client that actually took the chat, not just any Antigravity window
+                await MainActor.run {
+                    AntigravityMonitor.shared.bringAntigravityAppToFront(profileId: servedBy)
+                }
             }
+        } else {
+            bringAntigravityAppToFront()
         }
-
-        // 2. Bring Antigravity window to foreground reliably on macOS 14/15+
-        bringAntigravityAppToFront()
     }
 
     @discardableResult
@@ -1628,53 +1648,21 @@ final class AntigravityMonitor: ObservableObject {
         conversationId: String,
         projectId: String
     ) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-        guard !candidatePorts.isEmpty else {
-            return (false, "Antigravity DevTools port not found")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 6.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.finishTasksAndInvalidate() }
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -3107,6 +3095,7 @@ final class AntigravityMonitor: ObservableObject {
         cachedRecentIdleChats = []
         cachedTodayIdleChats = []
         cachedRecentIdleCount = nil
+        cachedRecentIdleCountsByEngine = nil
         cachedAllIdleChatsForPaging = nil
         cachedProjectsByKey = [:]
         cachedArchivedCount = nil
@@ -3939,21 +3928,26 @@ final class AntigravityMonitor: ObservableObject {
         return archived
     }
 
-    /// Fetches the latest N idle chats from SQLite (excluding ones currently in `items` and archived chats) so Apple Watch & iPhone can also reply to recent chats.
-    func fetchRecentIdleChats(limit: Int = 6) -> [ChatActivity] {
+    /// Fetches the latest N idle chats from SQLite & Claude Code (excluding ones currently in `items` and archived chats).
+    /// When `minPerEngine > 0`, extends the contiguous chronological prefix up to `maxAdaptiveLimit` so neither engine
+    /// is pushed out of the initial mobile screen by a burst of sessions in the other engine.
+    func fetchRecentIdleChats(limit: Int = 6, minPerEngine: Int = 0, maxAdaptiveLimit: Int = 60) -> [ChatActivity] {
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
         let nowUp = ProcessInfo.processInfo.systemUptime
         if !cachedRecentIdleChats.isEmpty,
            limit <= lastRecentIdleFetchLimit,
+           minPerEngine <= lastRecentIdleMinPerEngine,
            (nowUp - lastRecentIdleFetchUptime) < 2.5 {
-            return Array(
-                cachedRecentIdleChats
-                    .filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) && !isLocallyArchived($0.id) }
-                    .prefix(limit)
-            )
+            let filtered = cachedRecentIdleChats
+                .filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) && !isLocallyArchived($0.id) }
+            if minPerEngine > 0 {
+                return filtered
+            }
+            return Array(filtered.prefix(limit))
         }
 
+        let scanCap = minPerEngine > 0 ? max(limit, maxAdaptiveLimit) : limit
         let restoredTimestamps = effectiveRestoredTimestamps()
         var byId: [String: ChatActivity] = [:]
         var hadReadFailure = false
@@ -3991,7 +3985,7 @@ final class AntigravityMonitor: ObservableObject {
             }
             defer { sqlite3_finalize(stmt) }
 
-            sqlite3_bind_int(stmt, 1, Int32(limit + existingIds.count + archivedIds.count + deletedIds.count + 4))
+            sqlite3_bind_int(stmt, 1, Int32(scanCap + existingIds.count + archivedIds.count + deletedIds.count + 4))
 
             var dirCount = 0
             while true {
@@ -4040,7 +4034,7 @@ final class AntigravityMonitor: ObservableObject {
                     byId[id] = activity
                 }
                 dirCount += 1
-                if dirCount >= limit { break }
+                if dirCount >= scanCap { break }
             }
 
             // Explicitly fetch any recently restored (unarchived) chats whose original last_modified_time
@@ -4110,25 +4104,44 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true).prefix(limit) {
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: false).prefix(scanCap) {
             byId[entry.chat.id] = entry.chat
         }
 
         if hadReadFailure && !cachedRecentIdleChats.isEmpty {
-            return Array(cachedRecentIdleChats.filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) }.prefix(limit))
+            let filtered = cachedRecentIdleChats.filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) }
+            return minPerEngine > 0 ? filtered : Array(filtered.prefix(limit))
         }
 
-        let sorted = Array(
-            byId.values.sorted { lhs, rhs in
-                let lDate = effectiveRecencyDate(for: lhs.id, lastModifiedAt: lhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
-                let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
-                return lDate > rDate
-            }.prefix(limit)
-        ).map { enrichWithOutcomeSummary($0) }
+        let allSorted = byId.values.sorted { lhs, rhs in
+            let lDate = effectiveRecencyDate(for: lhs.id, lastModifiedAt: lhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
+            let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
+            return lDate > rDate
+        }
+        var takeCount = min(limit, allSorted.count)
+        if minPerEngine > 0 && takeCount < allSorted.count {
+            let cap = min(scanCap, allSorted.count)
+            let totalAgyInCap = allSorted[..<cap].filter { !$0.isClaudeCode }.count
+            let totalCcInCap = allSorted[..<cap].filter { $0.isClaudeCode }.count
+            let targetAgy = min(minPerEngine, totalAgyInCap)
+            let targetCc = min(minPerEngine, totalCcInCap)
+            var agySeen = allSorted[..<takeCount].filter { !$0.isClaudeCode }.count
+            var ccSeen = allSorted[..<takeCount].filter { $0.isClaudeCode }.count
+            while takeCount < cap && (agySeen < targetAgy || ccSeen < targetCc) {
+                if allSorted[takeCount].isClaudeCode {
+                    ccSeen += 1
+                } else {
+                    agySeen += 1
+                }
+                takeCount += 1
+            }
+        }
+        let sorted = Array(allSorted.prefix(takeCount)).map { enrichWithOutcomeSummary($0) }
         if !hadReadFailure && (!sorted.isEmpty || cachedRecentIdleChats.isEmpty) {
             if sorted.count >= cachedRecentIdleChats.count || limit >= 20 {
                 cachedRecentIdleChats = sorted
                 lastRecentIdleFetchLimit = max(limit, sorted.count)
+                lastRecentIdleMinPerEngine = max(lastRecentIdleMinPerEngine, minPerEngine)
                 lastRecentIdleFetchUptime = ProcessInfo.processInfo.systemUptime
             }
         }
@@ -4253,7 +4266,7 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: false) {
             let chat = entry.chat
             if cal.isDateInToday(chat.lastModifiedAt) || (chat.startedAt.map(cal.isDateInToday) ?? false) {
                 byId[chat.id] = chat
@@ -4282,16 +4295,17 @@ final class AntigravityMonitor: ObservableObject {
         return todayResult
     }
 
-    /// Returns total count of top-level idle chats in SQLite (excluding ones currently in `items`).
-    func countRecentIdleChats() -> Int {
+    /// Returns total and per-engine counts of top-level idle chats (excluding ones currently in `items`).
+    func countRecentIdleChatsCounts() -> (total: Int, antigravity: Int, claudeCode: Int) {
         let nowUp = ProcessInfo.processInfo.systemUptime
-        if let cached = cachedRecentIdleCount, (nowUp - lastRecentIdleCountUptime) < 2.5 {
+        if let cached = cachedRecentIdleCountsByEngine, (nowUp - lastRecentIdleCountUptime) < 2.5 {
             return cached
         }
 
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
-        var seenIds = Set<String>()
+        var agyIds = Set<String>()
+        var ccIds = Set<String>()
         var hadReadFailure = false
 
         for dataDir in candidateDataDirs {
@@ -4332,33 +4346,46 @@ final class AntigravityMonitor: ObservableObject {
                 }
                 let id = columnString(stmt, 0)
                 if !id.isEmpty && !existingIds.contains(id) && !archivedIds.contains(id) && !deletedIds.contains(id) {
-                    seenIds.insert(id)
+                    agyIds.insert(id)
                 }
             }
         }
-        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
-            seenIds.insert(entry.chat.id)
+        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: false) {
+            ccIds.insert(entry.chat.id)
         }
-        if hadReadFailure, let cached = cachedRecentIdleCount {
+        if hadReadFailure, let cached = cachedRecentIdleCountsByEngine {
             return cached
         }
+        let counts = (total: agyIds.count + ccIds.count, antigravity: agyIds.count, claudeCode: ccIds.count)
         if !hadReadFailure {
-            cachedRecentIdleCount = seenIds.count
+            cachedRecentIdleCount = counts.total
+            cachedRecentIdleCountsByEngine = counts
             lastRecentIdleCountUptime = ProcessInfo.processInfo.systemUptime
         }
-        return seenIds.count
+        return counts
     }
 
-    /// Paginated fetch of all top-level idle chats from SQLite, ordered newest-first down to the very first chat.
-    func fetchRecentIdleChatsPage(offset: Int = 0, limit: Int = 40, query: String? = nil) -> (chats: [ChatActivity], total: Int, hasMore: Bool) {
+    func countRecentIdleChats() -> Int {
+        countRecentIdleChatsCounts().total
+    }
+
+    /// Paginated fetch of all top-level idle chats from SQLite & Claude Code, ordered newest-first down to the very first chat.
+    func fetchRecentIdleChatsPage(
+        offset: Int = 0,
+        limit: Int = 40,
+        query: String? = nil,
+        engine: HUDAgentProvider? = nil
+    ) -> (chats: [ChatActivity], total: Int, hasMore: Bool) {
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
         let restoredTimestamps = effectiveRestoredTimestamps()
         let trimmedQuery = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let includeAntigravity = (engine == nil || engine == .antigravity)
+        let includeClaude = (engine == nil || engine == .claudeCode)
         var byId: [String: ChatActivity] = [:]
         var hadReadFailure = false
 
-        for dataDir in candidateDataDirs {
+        for dataDir in (includeAntigravity ? candidateDataDirs : []) {
             let dbPath = "\(dataDir)/conversation_summaries.db"
             guard FileManager.default.fileExists(atPath: dbPath) else { continue }
 
@@ -4446,19 +4473,25 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
-            let chat = entry.chat
-            if !trimmedQuery.isEmpty {
-                let hay = "\(chat.title) \(chat.projectName) \(chat.summaryText ?? "") \(chat.actionNeededText ?? "")".lowercased()
-                if !hay.contains(trimmedQuery) { continue }
+        if includeClaude {
+            for entry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: !trimmedQuery.isEmpty) {
+                let chat = entry.chat
+                if !trimmedQuery.isEmpty {
+                    let hay = "\(chat.title) \(chat.projectName) \(chat.summaryText ?? "") \(chat.actionNeededText ?? "")".lowercased()
+                    if !hay.contains(trimmedQuery) { continue }
+                }
+                byId[chat.id] = chat
             }
-            byId[chat.id] = chat
         }
 
         let sorted: [ChatActivity]
         if hadReadFailure, let cached = cachedAllIdleChatsForPaging {
             sorted = cached.filter { chat in
                 guard !existingIds.contains(chat.id) && !deletedIds.contains(chat.id) else { return false }
+                if let engine {
+                    let matchesEngine = (engine == .claudeCode) ? chat.isClaudeCode : !chat.isClaudeCode
+                    if !matchesEngine { return false }
+                }
                 if trimmedQuery.isEmpty { return true }
                 return "\(chat.title) \(chat.projectName)".lowercased().contains(trimmedQuery)
             }
@@ -4468,7 +4501,7 @@ final class AntigravityMonitor: ObservableObject {
                 let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
                 return lDate > rDate
             }
-            if !hadReadFailure && trimmedQuery.isEmpty {
+            if !hadReadFailure && trimmedQuery.isEmpty && engine == nil {
                 cachedAllIdleChatsForPaging = sorted
             }
         }
@@ -4549,12 +4582,19 @@ final class AntigravityMonitor: ObservableObject {
         return seenIds.count
     }
 
-    /// Paginated fetch of all top-level archived chats from SQLite, ordered newest-first.
-    func fetchArchivedChatsPage(offset: Int = 0, limit: Int = 40, query: String? = nil) -> (chats: [ChatActivity], total: Int, hasMore: Bool) {
+    /// Paginated fetch of all top-level archived chats from SQLite & Claude Code, ordered newest-first.
+    func fetchArchivedChatsPage(
+        offset: Int = 0,
+        limit: Int = 40,
+        query: String? = nil,
+        engine: HUDAgentProvider? = nil
+    ) -> (chats: [ChatActivity], total: Int, hasMore: Bool) {
         let trimmedQuery = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let includeAntigravity = (engine == nil || engine == .antigravity)
+        let includeClaude = (engine == nil || engine == .claudeCode)
         var byId: [String: ChatActivity] = [:]
 
-        for dataDir in candidateDataDirs {
+        for dataDir in (includeAntigravity ? candidateDataDirs : []) {
             let dbPath = "\(dataDir)/conversation_summaries.db"
             guard FileManager.default.fileExists(atPath: dbPath) else { continue }
 
@@ -4638,16 +4678,18 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        for ccArch in ClaudeCodeMonitor.shared.fetchArchivedChats() {
-            if !trimmedQuery.isEmpty {
-                let hay = "\(ccArch.title) \(ccArch.projectName) \(ccArch.summaryText ?? "")".lowercased()
-                if !hay.contains(trimmedQuery) { continue }
+        if includeClaude {
+            for ccArch in ClaudeCodeMonitor.shared.fetchArchivedChats() {
+                if !trimmedQuery.isEmpty {
+                    let hay = "\(ccArch.title) \(ccArch.projectName) \(ccArch.summaryText ?? "")".lowercased()
+                    if !hay.contains(trimmedQuery) { continue }
+                }
+                byId[ccArch.id] = ccArch
             }
-            byId[ccArch.id] = ccArch
         }
 
         let sorted = byId.values.sorted { $0.lastModifiedAt > $1.lastModifiedAt }
-        if trimmedQuery.isEmpty {
+        if trimmedQuery.isEmpty && engine == nil {
             cachedArchivedCount = sorted.count
         }
         let total = sorted.count
@@ -4931,6 +4973,9 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     struct ProjectGroup {
+        /// Payload identity. Equals `projectId` (or `name` when it is empty) for normal groups and
+        /// `agents:<projectId>` for the split bucket holding a project's agent-launched Claude runs.
+        let id: String
         let name: String
         let projectId: String
         let workspacePath: String?
@@ -4965,6 +5010,7 @@ final class AntigravityMonitor: ObservableObject {
                 }
                 let activeCnt = updatedChats.filter { !$0.isIdle && $0.chat.phase.isActive }.count
                 return ProjectGroup(
+                    id: grp.id,
                     name: grp.name,
                     projectId: grp.projectId,
                     workspacePath: grp.workspacePath,
@@ -5140,54 +5186,51 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        // Merge active & idle Claude Code sessions into their matching workspace project buckets
+        // Merge active & idle Claude Code sessions into their matching workspace project buckets.
+        //
+        // Scheduled runs and sessions a program opened (Lifelog deferred tasks, dispatcher jobs, sidecar
+        // follow-ups) share a project folder with the person's own chats but are not theirs to read.
+        // They go into a sibling `<project>/agents` bucket flagged as automation, so the phone and the
+        // watch fold them under the collapsed Automations section instead of the project's chat list.
+        // Projects that are automations themselves (configured sidecars) keep everything in one bucket.
         var claudeAutomationBucketKeys = Set<String>()
-        for ccActive in ClaudeCodeMonitor.shared.items where !deletedIds.contains(ccActive.id) {
-            let resolvedName = configuredById[ccActive.projectId]?.name
-                ?? (ccActive.projectName.isEmpty ? "Global" : ccActive.projectName)
-            let key = bucketKey(projectId: ccActive.projectId, projectName: resolvedName)
-            if ClaudeCodeMonitor.shared.isAutomationChat(ccActive.id) {
+        func mergeClaudeChat(_ chat: ChatActivity, isIdle: Bool, isAgentRun: Bool) {
+            let resolvedName = configuredById[chat.projectId]?.name
+                ?? (chat.projectName.isEmpty ? "Global" : chat.projectName)
+            let baseKey = bucketKey(projectId: chat.projectId, projectName: resolvedName)
+            let hostIsAutomationProject = configuredById[chat.projectId]?.isAutomation ?? false
+            let splitOut = isAgentRun && !hostIsAutomationProject
+            let key = splitOut ? "agents:\(baseKey)" : baseKey
+            if isAgentRun {
                 claudeAutomationBucketKeys.insert(key)
             }
             var entry = grouped[key] ?? GroupBucket(
-                name: resolvedName,
-                projectId: ccActive.projectId,
-                workspacePath: ccActive.workspacePath ?? configuredById[ccActive.projectId]?.workspacePath,
-                fallbackModifiedAt: configuredById[ccActive.projectId]?.modifiedAt,
+                name: splitOut ? "\(resolvedName)/agents" : resolvedName,
+                projectId: splitOut ? "agents:\(chat.projectId)" : chat.projectId,
+                workspacePath: chat.workspacePath ?? configuredById[chat.projectId]?.workspacePath,
+                fallbackModifiedAt: configuredById[chat.projectId]?.modifiedAt,
                 chats: [],
                 seenIds: []
             )
-            if entry.workspacePath == nil { entry.workspacePath = ccActive.workspacePath }
-            if !entry.seenIds.contains(ccActive.id) {
-                entry.chats.append((ccActive, false))
-                entry.seenIds.insert(ccActive.id)
+            if entry.workspacePath == nil { entry.workspacePath = chat.workspacePath }
+            if !entry.seenIds.contains(chat.id) {
+                entry.seenIds.insert(chat.id)
+                entry.chats.append((chat, isIdle))
                 grouped[key] = entry
             }
         }
 
-        for ccEntry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
-            let ccIdle = ccEntry.chat
-            if deletedIds.contains(ccIdle.id) { continue }
-            let resolvedName = configuredById[ccIdle.projectId]?.name
-                ?? (ccIdle.projectName.isEmpty ? "Global" : ccIdle.projectName)
-            let key = bucketKey(projectId: ccIdle.projectId, projectName: resolvedName)
-            if ccEntry.isAutomation && configuredById[ccIdle.projectId] == nil {
-                claudeAutomationBucketKeys.insert(key)
-            }
-            var entry = grouped[key] ?? GroupBucket(
-                name: resolvedName,
-                projectId: ccIdle.projectId,
-                workspacePath: ccIdle.workspacePath ?? configuredById[ccIdle.projectId]?.workspacePath,
-                fallbackModifiedAt: configuredById[ccIdle.projectId]?.modifiedAt,
-                chats: [],
-                seenIds: []
+        for ccActive in ClaudeCodeMonitor.shared.items where !deletedIds.contains(ccActive.id) {
+            mergeClaudeChat(
+                ccActive,
+                isIdle: false,
+                isAgentRun: ClaudeCodeMonitor.shared.isAutomationChat(ccActive.id)
             )
-            if entry.workspacePath == nil { entry.workspacePath = ccIdle.workspacePath }
-            if !entry.seenIds.contains(ccIdle.id) {
-                entry.seenIds.insert(ccIdle.id)
-                entry.chats.append((ccIdle, true))
-                grouped[key] = entry
-            }
+        }
+
+        for ccEntry in ClaudeCodeMonitor.shared.fetchIdleChats(includeAutomations: true) {
+            if deletedIds.contains(ccEntry.chat.id) { continue }
+            mergeClaudeChat(ccEntry.chat, isIdle: true, isAgentRun: ccEntry.isAutomation)
         }
 
         // Seed all configured user projects (including newly created projects with 0 conversations)
@@ -5242,9 +5285,11 @@ final class AntigravityMonitor: ObservableObject {
                 .map { effectiveRecencyDate(for: $0.chat.id, lastModifiedAt: $0.chat.lastModifiedAt, restoredTimestamps: restoredTimestamps) }
                 .max()
             let latest = latestChatDate ?? entry.fallbackModifiedAt ?? Date.distantPast
-            let isAuto = configuredById[entry.projectId]?.isAutomation
-                ?? (claudeAutomationBucketKeys.contains(bucketK) || entry.name.contains("/"))
+            let isAuto = claudeAutomationBucketKeys.contains(bucketK)
+                || (configuredById[entry.projectId]?.isAutomation ?? entry.name.contains("/"))
+            let baseId = entry.projectId.isEmpty ? entry.name : entry.projectId
             return ProjectGroup(
+                id: bucketK.hasPrefix("agents:") ? "agents:\(baseId)" : baseId,
                 name: entry.name,
                 projectId: entry.projectId,
                 workspacePath: entry.workspacePath,
@@ -5387,7 +5432,8 @@ final class AntigravityMonitor: ObservableObject {
         defer { try? fh.close() }
 
         let fileSize = (try? fh.seekToEnd()) ?? 0
-        let tailWindow: UInt64 = 524_288
+        // Deep-history requests ("Load earlier" on the phone) need a wider tail than a live poll
+        let tailWindow: UInt64 = limit > 16 ? 3_145_728 : 524_288
         let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
         try? fh.seek(toOffset: startOffset)
 
@@ -6099,7 +6145,19 @@ final class AntigravityMonitor: ObservableObject {
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func bringAntigravityAppToFront() {
+    /// Brings an Antigravity client forward, preferring a specific profile when one is known.
+    ///
+    /// With several clients running, focusing "the first Antigravity we find" would raise the
+    /// wrong account's window, so chat-targeted actions pass the client that served the chat.
+    func bringAntigravityAppToFront(profileId: String? = nil) {
+        if let profileId,
+           let profile = AntigravityProfiles.shared.profiles().first(where: { $0.id == profileId }),
+           let pid = profile.runningPID,
+           let app = NSRunningApplication(processIdentifier: pid) {
+            app.activate(options: [.activateAllWindows])
+            return
+        }
+
         let workspace = NSWorkspace.shared
         let runningApps = workspace.runningApplications.filter { app in
             guard let name = app.localizedName?.lowercased() else { return false }
@@ -6132,63 +6190,32 @@ final class AntigravityMonitor: ObservableObject {
     /// Falls back to `("", "Global")` if Global is open or no project window is active.
     func detectActiveDesktopProject() async -> (projectId: String, projectName: String) {
         let groups = fetchProjectsWithChats(maxPerProject: 4)
+        // With several clients open, "active" means the one the user is actually looking at
+        let frontProfileId = AntigravityProfiles.frontmostProfileId()
         let rawTarget = await Task.detached(priority: .userInitiated) { () -> (section: String, convId: String, titleProject: String)? in
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let portFiles = [
-                "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-            ]
-            var candidatePorts: [Int] = []
-            for file in portFiles {
-                if let content = try? String(contentsOfFile: file, encoding: .utf8),
-                   let firstLine = content.components(separatedBy: .newlines).first,
-                   let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-                   port > 0, !candidatePorts.contains(port) {
-                    candidatePorts.append(port)
-                }
-            }
-            guard !candidatePorts.isEmpty else { return nil }
-
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 0.7
             cfg.timeoutIntervalForResource = 1.2
             let session = URLSession(configuration: cfg)
 
-            for port in candidatePorts {
-                guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                      let (data, _) = try? await session.data(from: listURL),
-                      let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                    continue
-                }
-                let validPages = targets.filter { t in
-                    let type = t["type"] as? String ?? ""
-                    let url = t["url"] as? String ?? ""
-                    return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-                }
-                guard let topPage = validPages.first else { continue }
-                let urlStr = topPage["url"] as? String ?? ""
-                let titleStr = topPage["title"] as? String ?? ""
+            let windows = await AntigravityProfiles.windows(session: session)
+            let ordered = windows.enumerated().sorted { lhs, rhs in
+                let lFront = (lhs.element.profileId == frontProfileId) ? 0 : 1
+                let rFront = (rhs.element.profileId == frontProfileId) ? 0 : 1
+                if lFront != rFront { return lFront < rFront }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
 
-                var sectionVal = ""
-                var convIdVal = ""
-                if let comps = URLComponents(string: urlStr) {
-                    sectionVal = comps.queryItems?.first(where: { $0.name == "section" })?.value ?? ""
-                    if comps.path.hasPrefix("/c/") {
-                        convIdVal = String(comps.path.dropFirst(3)).components(separatedBy: "/").first ?? ""
-                    }
-                }
+            guard let topPage = ordered.first else { return nil }
 
-                // Antigravity window titles follow: "<Chat Title> - <projectName> - Antigravity" or "<projectName> - Antigravity"
-                var parsedTitleProject = ""
-                let titleParts = titleStr.components(separatedBy: " - ")
-                if titleParts.count >= 2, titleParts.last?.trimmingCharacters(in: .whitespaces).lowercased().contains("antigravity") == true {
-                    parsedTitleProject = titleParts[titleParts.count - 2].trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-
-                return (sectionVal, convIdVal, parsedTitleProject)
+            // Antigravity window titles follow: "<Chat Title> - <projectName> - Antigravity" or "<projectName> - Antigravity"
+            var parsedTitleProject = ""
+            let titleParts = topPage.title.components(separatedBy: " - ")
+            if titleParts.count >= 2, titleParts.last?.trimmingCharacters(in: .whitespaces).lowercased().contains("antigravity") == true {
+                parsedTitleProject = titleParts[titleParts.count - 2].trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            return nil
+
+            return (topPage.openSection, topPage.openConversationId, parsedTitleProject)
         }.value
 
         guard let rawTarget else {
@@ -6234,40 +6261,11 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         func hasLiveTarget() async -> Bool {
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let portFiles = [
-                "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-            ]
-            var ports: [Int] = []
-            for file in portFiles {
-                if let content = try? String(contentsOfFile: file, encoding: .utf8),
-                   let firstLine = content.components(separatedBy: .newlines).first,
-                   let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-                   port > 0, !ports.contains(port) {
-                    ports.append(port)
-                }
-            }
-            guard !ports.isEmpty else { return false }
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 0.7
             cfg.timeoutIntervalForResource = 1.2
             let session = URLSession(configuration: cfg)
-            for port in ports {
-                guard let url = URL(string: "http://127.0.0.1:\(port)/json"),
-                      let (data, _) = try? await session.data(from: url),
-                      let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                    continue
-                }
-                let ok = targets.contains { t in
-                    let type = t["type"] as? String ?? ""
-                    let u = t["url"] as? String ?? ""
-                    return type == "page" && !u.hasPrefix("devtools://") && !u.hasPrefix("plugin://")
-                }
-                if ok { return true }
-            }
-            return false
+            return await !AntigravityProfiles.windows(session: session).isEmpty
         }
 
         if await Task.detached(priority: .userInitiated, operation: { await hasLiveTarget() }).value {
@@ -6295,22 +6293,9 @@ final class AntigravityMonitor: ObservableObject {
         guard ready else {
             return (false, "Antigravity is not running")
         }
+        // Voice already brought a client forward, so start with that one's window
+        let frontProfileId = AntigravityProfiles.frontmostProfileId()
         return await Task.detached(priority: .userInitiated) { () -> (ok: Bool, error: String?) in
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let portFiles = [
-                "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-            ]
-            var ports: [Int] = []
-            for file in portFiles {
-                if let content = try? String(contentsOfFile: file, encoding: .utf8),
-                   let firstLine = content.components(separatedBy: .newlines).first,
-                   let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-                   port > 0, !ports.contains(port) {
-                    ports.append(port)
-                }
-            }
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 1.5
             cfg.timeoutIntervalForResource = 5.0
@@ -6318,19 +6303,15 @@ final class AntigravityMonitor: ObservableObject {
             let validSection = (!projectId.isEmpty && projectId != "outside-of-project" && projectId != "Global") ? projectId : ""
             let routePath = validSection.isEmpty ? "/?section=outside-of-project" : "/?section=\(validSection)"
 
-            for port in ports {
-                guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                      let (data, _) = try? await session.data(from: listURL),
-                      let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-                      let pageTarget = targets.first(where: {
-                          let type = $0["type"] as? String ?? ""
-                          let u = $0["url"] as? String ?? ""
-                          return type == "page" && !u.hasPrefix("devtools://") && !u.hasPrefix("plugin://")
-                      }),
-                      let wsUrlStr = pageTarget["webSocketDebuggerUrl"] as? String,
-                      let wsUrl = URL(string: wsUrlStr) else {
-                    continue
-                }
+            let windowTargets = await AntigravityProfiles.rankedWindows(
+                conversationId: "",
+                projectId: projectId,
+                session: session,
+                preferredProfileId: frontProfileId
+            )
+
+            for window in windowTargets {
+                let wsUrl = window.wsURL
                 let ws = session.webSocketTask(with: wsUrl)
                 ws.resume()
                 defer { ws.cancel(with: .normalClosure, reason: nil) }
@@ -6365,53 +6346,23 @@ final class AntigravityMonitor: ObservableObject {
         }.value
     }
 
-    nonisolated private static func navigateAntigravityViaCDP(conversationId: String, projectId: String) async {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else { return }
-
+    /// Opens a conversation in whichever client is best placed for it, returning that client's id.
+    @discardableResult
+    nonisolated private static func navigateAntigravityViaCDP(conversationId: String, projectId: String) async -> String? {
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 0.6
         sessionConfig.timeoutIntervalForResource = 1.2
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return nil }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            // Prefer window already open to this conversation or project section
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -6457,58 +6408,28 @@ final class AntigravityMonitor: ObservableObject {
             }
 
             ws.cancel(with: .normalClosure, reason: nil)
-            break
+            // Later actions on this chat should stay with the client that just took it
+            AntigravityProfiles.shared.bindChat(conversationId, toProfile: window.profileId)
+            return window.profileId
         }
+        return nil
     }
 
     nonisolated private static func stopGenerationViaCDP(conversationId: String, projectId: String) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, "Antigravity DevTools port not found")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 4.0
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -6604,53 +6525,20 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func cancelQueuedMessageViaCDP(conversationId: String, projectId: String, text: String) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, "Antigravity DevTools port not found")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 4.0
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -6878,53 +6766,20 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func sendQueuedMessageNowViaCDP(conversationId: String, projectId: String, text: String) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, "Antigravity DevTools port not found")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 4.5
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -7076,47 +6931,25 @@ final class AntigravityMonitor: ObservableObject {
 
     /// Inserts dictated text directly at the caret inside the active Antigravity Desktop composer without submitting.
     func insertDictationIntoFocusedComposer(text: String) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let portFiles = [
-                "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-                "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-            ]
-            var candidatePorts: [Int] = []
-            for file in portFiles {
-                if let content = try? String(contentsOfFile: file, encoding: .utf8),
-                   let firstLine = content.components(separatedBy: .newlines).first,
-                   let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-                   port > 0, !candidatePorts.contains(port) {
-                    candidatePorts.append(port)
-                }
-            }
-            guard !candidatePorts.isEmpty else { return false }
-
+        // Dictation lands in whatever composer the user focused, so the frontmost client wins
+        let frontProfileId = AntigravityProfiles.frontmostProfileId()
+        return await Task.detached(priority: .userInitiated) {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 1.2
             cfg.timeoutIntervalForResource = 2.5
             let session = URLSession(configuration: cfg)
             defer { session.finishTasksAndInvalidate() }
 
-            for port in candidatePorts {
-                guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                      let (data, _) = try? await session.data(from: listURL),
-                      let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                    continue
-                }
-                let validPages = targets.filter { t in
-                    let type = t["type"] as? String ?? ""
-                    let url = t["url"] as? String ?? ""
-                    return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-                }
-                guard let topPage = validPages.first,
-                      let wsStr = topPage["webSocketDebuggerUrl"] as? String,
-                      let wsURL = URL(string: wsStr) else {
-                    continue
-                }
+            let windowTargets = await AntigravityProfiles.rankedWindows(
+                conversationId: "",
+                projectId: "",
+                session: session,
+                preferredProfileId: frontProfileId
+            )
+            guard !windowTargets.isEmpty else { return false }
 
+            for window in windowTargets {
+                let wsURL = window.wsURL
                 let ws = session.webSocketTask(with: wsURL)
                 ws.resume()
                 defer { ws.cancel(with: .normalClosure, reason: nil) }
@@ -7188,53 +7021,20 @@ final class AntigravityMonitor: ObservableObject {
         model: String? = nil,
         forceSend: Bool? = nil
     ) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, "Antigravity DevTools port not found — is Antigravity running?")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 4.0
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found — is Antigravity running?") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -7705,51 +7505,21 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func createNewConversationViaCDP(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, nil, "Antigravity DevTools port not found — is Antigravity running?")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.finishTasksAndInvalidate() }
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: "",
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, nil, "Antigravity DevTools port not found — is Antigravity running?") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            guard let pageTarget = validPages.first,
-                  let wsUrlStr = pageTarget["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -7887,54 +7657,21 @@ final class AntigravityMonitor: ObservableObject {
         model: String? = nil,
         forceSend: Bool? = nil
     ) async -> (ok: Bool, chatId: String?, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, nil, "Antigravity DevTools port not found — is Antigravity running?")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.finishTasksAndInvalidate() }
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, nil, "Antigravity DevTools port not found — is Antigravity running?") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -8172,52 +7909,20 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func createChatViaCDP(projectId: String, text: String, model: String? = nil) async -> (ok: Bool, chatId: String?, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, nil, "Antigravity DevTools port not found — is Antigravity running?")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: "",
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, nil, "Antigravity DevTools port not found — is Antigravity running?") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -8662,50 +8367,21 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func fetchModelsViaCDP(scrapeList: Bool) async -> (ok: Bool, currentModel: String, models: [[String: Any]], error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, "", [], "Antigravity DevTools port not found")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.finishTasksAndInvalidate() }
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: "",
+            projectId: "",
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "", [], "Antigravity DevTools port not found") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            guard let wsUrlStr = validPages.first?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -8801,50 +8477,21 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func selectModelViaCDP(modelName: String) async -> (ok: Bool, currentModel: String?, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, nil, "Antigravity DevTools port not found")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 2.0
         sessionConfig.timeoutIntervalForResource = 8.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.finishTasksAndInvalidate() }
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: "",
+            projectId: "",
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, nil, "Antigravity DevTools port not found") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            guard let wsUrlStr = validPages.first?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -8886,53 +8533,20 @@ final class AntigravityMonitor: ObservableObject {
         answers: [QuestionAnswerItem],
         action: String
     ) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-
-        guard !candidatePorts.isEmpty else {
-            return (false, "Antigravity DevTools port not found — is Antigravity running?")
-        }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 6.0
         let session = URLSession(configuration: sessionConfig)
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: projectId,
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found — is Antigravity running?") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            let pageTarget = validPages.first(where: { ($0["url"] as? String ?? "").contains(conversationId) })
-                ?? (!projectId.isEmpty ? validPages.first(where: { ($0["url"] as? String ?? "").contains(projectId) }) : nil)
-                ?? validPages.first
-
-            guard let wsUrlStr = pageTarget?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -9297,24 +8911,6 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     nonisolated private static func performChatActionViaCDP(conversationId: String, action: String) async -> (ok: Bool, error: String?) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var candidatePorts: [Int] = []
-        for file in portFiles {
-            if let content = try? String(contentsOfFile: file, encoding: .utf8),
-               let firstLine = content.components(separatedBy: .newlines).first,
-               let port = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-               port > 0, !candidatePorts.contains(port) {
-                candidatePorts.append(port)
-            }
-        }
-        guard !candidatePorts.isEmpty else { return (false, "Antigravity is not running") }
-
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 4.0
@@ -9322,23 +8918,15 @@ final class AntigravityMonitor: ObservableObject {
 
         let testId = (action == "pin") ? "conversation-pin-button" : "conversation-archive-button"
 
-        for port in candidatePorts {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await session.data(from: listURL),
-                  let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
+        let windowTargets = await AntigravityProfiles.rankedWindows(
+            conversationId: conversationId,
+            projectId: "",
+            session: session
+        )
+        guard !windowTargets.isEmpty else { return (false, "Antigravity is not running") }
 
-            let validPages = targets.filter { t in
-                let type = t["type"] as? String ?? ""
-                let url = t["url"] as? String ?? ""
-                return type == "page" && !url.hasPrefix("devtools://") && !url.hasPrefix("plugin://")
-            }
-
-            guard let wsUrlStr = validPages.first?["webSocketDebuggerUrl"] as? String,
-                  let wsUrl = URL(string: wsUrlStr) else {
-                continue
-            }
+        for window in windowTargets {
+            let wsUrl = window.wsURL
 
             let ws = session.webSocketTask(with: wsUrl)
             ws.resume()
@@ -11407,68 +10995,63 @@ actor AntigravityLanguageServerClient {
         return false
     }
 
+    /// Builds one endpoint per reachable language server, keeping every CSRF token with the ports
+    /// of its own process.
+    ///
+    /// Each running client profile starts its own `language_server_real`, so the previous
+    /// "first process wins" lookup paired profile A's token with profile B's HTTPS port and the
+    /// request failed authentication.
     private func discoverCandidateEndpoints() async -> [Endpoint] {
-        guard let serverProc = findLanguageServerProcess() else { return [] }
+        let servers = findLanguageServerProcesses()
+        guard !servers.isEmpty else { return [] }
 
-        var baseURLs: [String] = []
+        // Which language server owns which localhost port
+        var portOwner: [Int: AntigravityLanguageServerProcess] = [:]
+        for server in servers {
+            for port in findListeningPorts(pid: server.pid) where portOwner[port] == nil {
+                portOwner[port] = server
+            }
+        }
+
+        var endpoints: [Endpoint] = []
         var seen = Set<String>()
 
-        // Fast path: read origin directly from Antigravity renderer DevTools page URL
+        func append(baseURL: String, server: AntigravityLanguageServerProcess) {
+            guard !seen.contains(baseURL) else { return }
+            seen.insert(baseURL)
+            endpoints.append(Endpoint(pid: server.pid, baseURL: baseURL, csrfToken: server.csrfToken))
+        }
+
+        // Fast path: origins the renderers actually talk to, matched back to their own server
         for origin in await discoverOriginsFromDevTools() {
-            if !seen.contains(origin) {
+            guard let comps = URLComponents(string: origin), let port = comps.port else { continue }
+            if let owner = portOwner[port] {
+                append(baseURL: origin, server: owner)
+            } else {
+                // Port is not in lsof output (sandboxed lsof, race on restart): try every token
+                for server in servers {
+                    endpoints.append(Endpoint(pid: server.pid, baseURL: origin, csrfToken: server.csrfToken))
+                }
                 seen.insert(origin)
-                baseURLs.append(origin)
             }
         }
 
-        // Fallback path: inspect listening localhost ports of language_server_real via lsof
-        for port in findListeningPorts(pid: serverProc.pid) {
-            let httpsOrigin = "https://127.0.0.1:\(port)"
-            if !seen.contains(httpsOrigin) {
-                seen.insert(httpsOrigin)
-                baseURLs.append(httpsOrigin)
-            }
+        // Fallback path: every listening localhost port of every language server
+        for (port, server) in portOwner.sorted(by: { $0.key < $1.key }) {
+            append(baseURL: "https://127.0.0.1:\(port)", server: server)
         }
 
-        return baseURLs.map { Endpoint(pid: serverProc.pid, baseURL: $0, csrfToken: serverProc.csrfToken) }
+        return endpoints
     }
 
-    private func findLanguageServerProcess() -> (pid: Int32, csrfToken: String)? {
-        let out = runProcess("/bin/ps", args: ["-axo", "pid=,command="])
-        for rawLine in out.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.contains("language_server_real"),
-                  !line.contains("multicall"),
-                  let tokenRange = line.range(of: "--csrf_token ") else {
-                continue
-            }
-            guard let firstSpace = line.firstIndex(of: " "),
-                  let pid = Int32(line[..<firstSpace].trimmingCharacters(in: .whitespaces)) else {
-                continue
-            }
-            let afterToken = line[tokenRange.upperBound...]
-            let token = afterToken.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-            guard !token.isEmpty else { continue }
-            return (pid, token)
-        }
-        return nil
+    private func findLanguageServerProcesses() -> [AntigravityLanguageServerProcess] {
+        AntigravityProfiles.languageServers(psOutput: runProcess("/bin/ps", args: ["-axo", "pid=,command="]))
     }
 
     private func discoverOriginsFromDevTools() async -> [String] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
         var origins: [String] = []
-        for file in portFiles {
-            guard let text = try? String(contentsOfFile: file, encoding: .utf8),
-                  let firstLine = text.components(separatedBy: .newlines).first,
-                  let cdpPort = Int(firstLine.trimmingCharacters(in: .whitespaces)),
-                  cdpPort > 0,
-                  let listURL = URL(string: "http://127.0.0.1:\(cdpPort)/json"),
+        for port in AntigravityProfiles.liveDevToolsPorts() {
+            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
                   let (data, _) = try? await session.data(from: listURL),
                   let pages = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
                 continue

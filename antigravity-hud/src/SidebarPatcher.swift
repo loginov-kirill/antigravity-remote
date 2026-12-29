@@ -192,55 +192,17 @@ final class AntigravitySidebarPatcher {
         let wsURL: URL
     }
 
+    /// Every renderer window of every client profile, so sidebar power-ups land in both accounts.
     nonisolated private static func discoverRendererTargets() async -> [RendererTarget] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let portFiles = [
-            "\(home)/Library/Application Support/Antigravity/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity 2/DevToolsActivePort",
-            "\(home)/Library/Application Support/Antigravity-2/DevToolsActivePort"
-        ]
-
-        var ports: [Int] = []
-        for file in portFiles {
-            if let text = try? String(contentsOfFile: file, encoding: .utf8),
-               let first = text.components(separatedBy: .newlines).first,
-               let port = Int(first.trimmingCharacters(in: .whitespaces)),
-               port > 0, !ports.contains(port) {
-                ports.append(port)
-            }
-        }
-
-        guard !ports.isEmpty else { return [] }
-
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 0.6
         config.timeoutIntervalForResource = 1.2
         let urlSession = URLSession(configuration: config)
         defer { urlSession.finishTasksAndInvalidate() }
 
-        var found: [RendererTarget] = []
-        for port in ports {
-            guard let listURL = URL(string: "http://127.0.0.1:\(port)/json"),
-                  let (data, _) = try? await urlSession.data(from: listURL),
-                  let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                continue
-            }
-
-            for item in items {
-                let type = item["type"] as? String ?? ""
-                let url = item["url"] as? String ?? ""
-                guard type == "page",
-                      !url.hasPrefix("devtools://"),
-                      !url.hasPrefix("plugin://"),
-                      let id = item["id"] as? String,
-                      let wsStr = item["webSocketDebuggerUrl"] as? String,
-                      let wsURL = URL(string: wsStr) else {
-                    continue
-                }
-                found.append(RendererTarget(id: id, wsURL: wsURL))
-            }
-        }
-        return found
+        return await AntigravityProfiles.windows(session: urlSession)
+            .filter { !$0.targetId.isEmpty }
+            .map { RendererTarget(id: $0.targetId, wsURL: $0.wsURL) }
     }
 }
 

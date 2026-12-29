@@ -288,7 +288,7 @@ private struct AntigravityDashboardWidgetView: View {
                 Circle()
                     .fill(entry.snapshot.isConnected ? (entry.snapshot.isCloudFallback ? WidgetTheme.accent : WidgetTheme.green) : WidgetTheme.textMuted)
                     .frame(width: 6, height: 6)
-                Text(entry.snapshot.isCloudFallback ? "Cloud" : "Antigravity")
+                Text(entry.snapshot.isCloudFallback ? "Cloud" : "Agents")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(WidgetTheme.textPrimary)
                     .lineLimit(1)

@@ -2,7 +2,7 @@
   <img src="docs/assets/app-icon.png" alt="Antigravity Remote Icon" width="128" height="128" />
 
   <h1>Antigravity Remote</h1>
-  <p><strong>Native iOS, Apple Watch, Dynamic Island &amp; macOS Notch Mission Control for Google Antigravity</strong></p>
+  <p><strong>Native iOS, Apple Watch, Dynamic Island &amp; macOS Notch Mission Control for Google Antigravity and Claude Code</strong></p>
 
   <p>
     <a href="https://github.com/loginov-kirill/antigravity-remote/actions"><img src="https://img.shields.io/github/actions/workflow/status/loginov-kirill/antigravity-remote/ci.yml?branch=main&label=macOS%20%2B%20iOS%20Build" alt="Build Status" /></a>
@@ -79,6 +79,7 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 - **Zero-Locking SQLite WAL Watcher (`<0.1%` Idle CPU)**: Uses kernel `kqueue` (`EVFILT_VNODE`) on `~/.gemini/antigravity/conversation_summaries.db-wal` in `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` mode.
 - **Optional Desktop Sidebar Power-Ups**: Bidirectional 7-color conversation tags (`LWW` sync), collapsible `Automations (N)` grouping for scheduled sidecars, interactive list checkboxes, and per-project model/effort memory.
 - **Hands-Free Voice Summon ("Orbit")**: `⌥ Space` global hotkey and zero-CPU Apple Vocal Shortcuts integration with CoreAudio built-in mic routing (keeping AirPods in stereo A2DP) and phonetic project routing (`"in project <name> ..."`).
+- **Multi-Account Client Routing (`agy-profiles`)**: Run several Antigravity Desktop clients side by side, each signed into its own Google account, with one shared `~/.gemini/antigravity` store so projects and chat logs are identical everywhere. Every phone, watch and voice action is ranked across all clients' CDP windows (already-open chat -> same project -> sticky per-chat binding -> primary), so nothing has to be selected or switched by hand. See **[docs/MULTI_CLIENT_PROFILES.md](docs/MULTI_CLIENT_PROFILES.md)**.
 
 ### 5. `harness_doctor.py` (Sub-3-Second Harness Self-Diagnostics)
 - **Zero-Dependency 360-Degree Audit (`make doctor`)**: Concurrently verifies `language_server_real` & SQLite WAL health, `<20 KB` `GEMINI.md`/`AGENTS.md` byte caps, `hooks.json` GUI `PATH` safety, local daemons (`:17389` lock-free `/api/health`, `:17420`, `:17435`, `:9222`, `:11434`), `Cognee` Kuzu lock/CPU contention, all configured stdio & remote JSON-RPC MCP servers, OAuth token refresh grants, and `LaunchAgents` in `~2.5s` (`--json`, `--offline`, `--fix-safe`).

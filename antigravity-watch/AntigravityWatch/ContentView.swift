@@ -156,7 +156,7 @@ struct ContentView: View {
                 }
             }
             .listStyle(.carousel)
-            .navigationTitle("Antigravity")
+            .navigationTitle("Agents")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -360,12 +360,17 @@ struct WatchNewChatView: View {
                     Button {
                         selectedEngineRaw = selectedEngine.opposite.rawValue
                     } label: {
+                        let engineAccent = Color(
+                            red: selectedEngine.badgeRGB.r,
+                            green: selectedEngine.badgeRGB.g,
+                            blue: selectedEngine.badgeRGB.b
+                        )
                         Text(selectedEngine.shortLabel)
                             .font(.system(size: 10, weight: .bold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(selectedEngine == .claudeCode ? Color(red: 0.94, green: 0.58, blue: 0.38).opacity(0.28) : Color.cyan.opacity(0.25))
-                            .foregroundStyle(selectedEngine == .claudeCode ? Color(red: 0.96, green: 0.64, blue: 0.44) : .cyan)
+                            .background(engineAccent.opacity(0.28))
+                            .foregroundStyle(engineAccent)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -590,15 +595,7 @@ struct ChatRowView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(phaseColor)
                     .lineLimit(1)
-                if chat.isClaudeCode {
-                    Text("Claude")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .padding(.horizontal, 3.5)
-                        .padding(.vertical, 0.5)
-                        .background(Color(red: 0.94, green: 0.58, blue: 0.38).opacity(0.24))
-                        .foregroundStyle(Color(red: 0.96, green: 0.64, blue: 0.44))
-                        .clipShape(Capsule())
-                }
+                WatchEngineBadge(engine: chat.resolvedEngine)
                 if chat.activeSubagents > 0 {
                     Text("+\(chat.activeSubagents)")
                         .font(.system(size: 9, weight: .bold))
@@ -633,5 +630,25 @@ struct ChatRowView: View {
         }
         .padding(.vertical, 1)
         .id("\(chat.id)|\(chat.phase)|\(chat.title)|\(chat.currentAction)|\(chat.summaryText ?? "")|\(chat.actionNeededText ?? "")|\(chat.colorTag ?? "")")
+    }
+}
+
+/// Compact engine capsule ("AGY" / "Claude") shown on watch chat rows and headers.
+struct WatchEngineBadge: View {
+    let engine: AgentEngine
+
+    private var accent: Color {
+        let c = engine.badgeRGB
+        return Color(red: c.r, green: c.g, blue: c.b)
+    }
+
+    var body: some View {
+        Text(engine.shortLabel)
+            .font(.system(size: 8.5, weight: .bold))
+            .padding(.horizontal, 3.5)
+            .padding(.vertical, 0.5)
+            .background(accent.opacity(0.24))
+            .foregroundStyle(accent)
+            .clipShape(Capsule())
     }
 }

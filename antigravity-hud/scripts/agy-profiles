@@ -1,0 +1,502 @@
+#!/usr/bin/env bash
+#
+# agy-profiles: manage multiple Antigravity Desktop clients on one Mac.
+#
+# Every profile is one Electron `--user-data-dir`, which is what separates the signed-in Google
+# account and the window set. All profiles launched from the same app bundle share
+# `~/.gemini/antigravity`, so projects, conversations and chat logs stay identical across clients,
+# and `~/.gemini/config` keeps rules, MCP servers and project definitions in sync.
+#
+# AntigravityHUD reads the registry this script writes (`~/.gemini/config/agy_profiles.json`) and
+# routes phone, watch and voice actions to whichever client already has the chat open, so nothing
+# has to be selected by hand.
+#
+#   agy-profiles list                      show every client, its account and live state
+#   agy-profiles add 2 --label "Account 2" register a second client
+#   agy-profiles launch 2 | launch all     start or focus clients
+#   agy-profiles app 2                     build /Applications/Antigravity <label>.app
+#   agy-profiles doctor                    verify shared chats and separate accounts
+#   agy-profiles remove 2 [--purge]        unregister (and optionally delete its data)
+#   agy-profiles install                   link this script into ~/.local/bin
+
+set -euo pipefail
+
+APP_PATH="/Applications/Antigravity.app"
+REGISTRY="$HOME/.gemini/config/agy_profiles.json"
+SUPPORT_DIR="$HOME/Library/Application Support"
+PROFILE_HOMES="$HOME/.agy-profiles"
+PY="/usr/bin/python3"
+
+# Store entries shared by every client when a profile runs under an isolated HOME.
+# `conversation_summaries.db` is symlinked on its own: SQLite resolves the link, so the `-wal` and
+# `-shm` files are created next to the real database and every client shares one WAL.
+SHARED_STORE_ENTRIES=(
+    conversation_summaries.db agyhub_summaries_proto.pb
+    brain conversations annotations vault presence scratch backups knowledge
+    plugin_data sidecar_data worktrees global_workflows builtin lib bin mcp
+    mcp_config.json mcp_oauth_tokens.json browser_recordings
+)
+
+die() { printf 'agy-profiles: %s\n' "$1" >&2; exit 1; }
+
+require_app() {
+    [ -d "$APP_PATH" ] || die "$APP_PATH not found"
+}
+
+ensure_registry() {
+    mkdir -p "$(dirname "$REGISTRY")"
+    if [ ! -f "$REGISTRY" ]; then
+        cat > "$REGISTRY" <<'JSON'
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "main",
+      "label": "Main",
+      "color": "blue",
+      "userDataDir": "~/Library/Application Support/Antigravity",
+      "primary": true
+    }
+  ]
+}
+JSON
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Registry helpers (python3 keeps the JSON valid, bash keeps the UX simple)
+# ---------------------------------------------------------------------------
+
+registry_py() {
+    REGISTRY="$REGISTRY" HOME_DIR="$HOME" "$PY" "$@"
+}
+
+profile_ids() {
+    ensure_registry
+    registry_py - <<'PYEOF'
+import json, os
+reg = json.load(open(os.environ["REGISTRY"]))
+for p in reg.get("profiles", []):
+    print(p.get("id", ""))
+PYEOF
+}
+
+profile_field() {
+    local id="$1" field="$2"
+    ensure_registry
+    PROFILE_ID="$id" FIELD="$field" registry_py - <<'PYEOF'
+import json, os
+reg = json.load(open(os.environ["REGISTRY"]))
+home = os.environ["HOME_DIR"]
+pid = os.environ["PROFILE_ID"]
+field = os.environ["FIELD"]
+for p in reg.get("profiles", []):
+    if p.get("id") != pid:
+        continue
+    value = p.get(field, "")
+    if field == "userDataDir" and not value:
+        value = f"{home}/Library/Application Support/Antigravity-{pid}"
+    if field == "homeDir" and not value:
+        value = home
+    if isinstance(value, str) and value.startswith("~"):
+        value = home + value[1:]
+    print(value if not isinstance(value, bool) else ("true" if value else "false"))
+    break
+PYEOF
+}
+
+# Account each client last signed in with, straight from its own Electron storage.
+profile_account() {
+    local user_data="$1"
+    STORAGE="$user_data/app_storage.json" "$PY" - <<'PYEOF'
+import json, os
+path = os.environ["STORAGE"]
+try:
+    with open(path) as fh:
+        data = json.load(fh)
+    print(data.get("jetski.onboarding.lastLoginUsername", "") or "")
+except Exception:
+    print("")
+PYEOF
+}
+
+profile_pid() {
+    local user_data="$1"
+    local lock="$user_data/SingletonLock"
+    [ -L "$lock" ] || return 0
+    local dest pid
+    dest="$(readlink "$lock")"
+    pid="${dest##*-}"
+    case "$pid" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    kill -0 "$pid" 2>/dev/null && printf '%s' "$pid"
+}
+
+profile_port() {
+    local user_data="$1"
+    local file="$user_data/DevToolsActivePort"
+    [ -f "$file" ] || return 0
+    head -n 1 "$file" | tr -d '[:space:]'
+}
+
+# ---------------------------------------------------------------------------
+# Isolated HOME layout (optional fallback when one Google session is not enough)
+# ---------------------------------------------------------------------------
+
+build_isolated_home() {
+    local id="$1"
+    local fake_home="$PROFILE_HOMES/$id"
+    local store="$HOME/.gemini/antigravity"
+
+    mkdir -p "$fake_home/.gemini/antigravity"
+
+    # Mirror the real home so terminals, git, ssh and caches keep resolving to the real files
+    local entry name
+    for entry in "$HOME"/* "$HOME"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        name="$(basename "$entry")"
+        [ "$name" = ".gemini" ] && continue
+        [ "$name" = ".agy-profiles" ] && continue
+        [ -e "$fake_home/$name" ] && continue
+        ln -s "$entry" "$fake_home/$name"
+    done
+
+    # Rules, MCP servers and project definitions stay byte-identical across clients
+    [ -e "$fake_home/.gemini/config" ] || ln -s "$HOME/.gemini/config" "$fake_home/.gemini/config"
+
+    # Conversations, projects and brain artifacts are shared; identity and logs stay per client
+    for name in "${SHARED_STORE_ENTRIES[@]}"; do
+        [ -e "$store/$name" ] || continue
+        [ -e "$fake_home/.gemini/antigravity/$name" ] && continue
+        ln -s "$store/$name" "$fake_home/.gemini/antigravity/$name"
+    done
+
+    printf '%s' "$fake_home"
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+cmd_list() {
+    ensure_registry
+    printf '%-8s %-18s %-30s %-14s %-7s %s\n' "ID" "LABEL" "ACCOUNT" "STATE" "PORT" "CHATS"
+    local id label user_data account pid port shared home_dir
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        label="$(profile_field "$id" label)"
+        [ -n "$label" ] || label="$id"
+        user_data="$(profile_field "$id" userDataDir)"
+        home_dir="$(profile_field "$id" homeDir)"
+        account="$(profile_account "$user_data")"
+        [ -n "$account" ] || account="(not signed in)"
+        pid="$(profile_pid "$user_data" || true)"
+        port="$(profile_port "$user_data" || true)"
+        if [ -n "$pid" ]; then
+            printf -v pid "running:%s" "$pid"
+        else
+            pid="stopped"
+            port=""
+        fi
+        if [ "$home_dir" = "$HOME" ]; then
+            shared="shared"
+        else
+            shared="shared (isolated home)"
+        fi
+        printf '%-8s %-18s %-30s %-14s %-7s %s\n' "$id" "$label" "$account" "$pid" "${port:--}" "$shared"
+    done < <(profile_ids)
+}
+
+cmd_add() {
+    local id="${1:-}"
+    shift || true
+    [ -n "$id" ] || die "usage: agy-profiles add <id> [--label <text>] [--color <name>] [--isolate-home]"
+    case "$id" in
+        *[!a-zA-Z0-9_-]*) die "client id may only contain letters, digits, '-' and '_'" ;;
+    esac
+
+    local label="" color="" isolate=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --label) label="${2:-}"; shift 2 ;;
+            --color) color="${2:-}"; shift 2 ;;
+            --isolate-home) isolate=1; shift ;;
+            *) die "unknown option: $1" ;;
+        esac
+    done
+    [ -n "$label" ] || label="Account $id"
+
+    require_app
+    ensure_registry
+
+    local user_data="$SUPPORT_DIR/Antigravity-$id"
+    mkdir -p "$user_data"
+    # Skip the IDE install wizard on a fresh user-data dir
+    [ -f "$user_data/app_storage.json" ] || printf '{"ide-install-wizard-shown":"true"}' > "$user_data/app_storage.json"
+
+    local home_dir="$HOME"
+    if [ "$isolate" -eq 1 ]; then
+        home_dir="$(build_isolated_home "$id")"
+    fi
+
+    PROFILE_ID="$id" LABEL="$label" COLOR="$color" USER_DATA="$user_data" HOME_OVERRIDE="$home_dir" \
+    registry_py - <<'PYEOF'
+import json, os
+path = os.environ["REGISTRY"]
+home = os.environ["HOME_DIR"]
+reg = json.load(open(path))
+profiles = reg.setdefault("profiles", [])
+
+def shorten(value):
+    return "~" + value[len(home):] if value.startswith(home) else value
+
+entry = {
+    "id": os.environ["PROFILE_ID"],
+    "label": os.environ["LABEL"],
+    "userDataDir": shorten(os.environ["USER_DATA"]),
+}
+if os.environ.get("COLOR"):
+    entry["color"] = os.environ["COLOR"]
+if os.environ["HOME_OVERRIDE"] != home:
+    entry["homeDir"] = shorten(os.environ["HOME_OVERRIDE"])
+
+for i, existing in enumerate(profiles):
+    if existing.get("id") == entry["id"]:
+        existing.update(entry)
+        break
+else:
+    profiles.append(entry)
+
+reg["version"] = 1
+with open(path, "w") as fh:
+    json.dump(reg, fh, indent=2)
+    fh.write("\n")
+PYEOF
+
+    printf 'Registered client "%s" (%s)\n' "$id" "$label"
+    printf '  user data: %s\n' "$user_data"
+    [ "$home_dir" != "$HOME" ] && printf '  isolated home: %s\n' "$home_dir"
+    printf '  chats, projects and rules: shared with every other client\n'
+    printf '\nNext: agy-profiles launch %s, then sign in with the second Google account.\n' "$id"
+}
+
+cmd_remove() {
+    local id="${1:-}"
+    [ -n "$id" ] || die "usage: agy-profiles remove <id> [--purge]"
+    [ "$id" != "main" ] || die "the primary client cannot be removed"
+    local purge=0
+    [ "${2:-}" = "--purge" ] && purge=1
+
+    local user_data home_dir
+    user_data="$(profile_field "$id" userDataDir)"
+    home_dir="$(profile_field "$id" homeDir)"
+
+    PROFILE_ID="$id" registry_py - <<'PYEOF'
+import json, os
+path = os.environ["REGISTRY"]
+reg = json.load(open(path))
+reg["profiles"] = [p for p in reg.get("profiles", []) if p.get("id") != os.environ["PROFILE_ID"]]
+with open(path, "w") as fh:
+    json.dump(reg, fh, indent=2)
+    fh.write("\n")
+PYEOF
+
+    if [ "$purge" -eq 1 ]; then
+        [ -n "$user_data" ] && [ -d "$user_data" ] && rm -rf "$user_data"
+        if [ -n "$home_dir" ] && [ "$home_dir" != "$HOME" ] && [ -d "$home_dir" ]; then
+            # Only the symlink farm and per-client state live here; shared data is linked, not copied
+            rm -rf "$home_dir"
+        fi
+        printf 'Removed client "%s" and deleted its data.\n' "$id"
+    else
+        printf 'Removed client "%s" from the registry (data kept).\n' "$id"
+    fi
+}
+
+launch_one() {
+    local id="$1"
+    local user_data home_dir pid
+    user_data="$(profile_field "$id" userDataDir)"
+    [ -n "$user_data" ] || die "unknown client: $id"
+    home_dir="$(profile_field "$id" homeDir)"
+    [ -n "$home_dir" ] || home_dir="$HOME"
+
+    pid="$(profile_pid "$user_data" || true)"
+    if [ -n "$pid" ]; then
+        osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" >/dev/null 2>&1 || true
+        printf 'Focused client "%s" (pid %s)\n' "$id" "$pid"
+        return 0
+    fi
+
+    mkdir -p "$user_data"
+    [ -f "$user_data/app_storage.json" ] || printf '{"ide-install-wizard-shown":"true"}' > "$user_data/app_storage.json"
+
+    if [ "$home_dir" = "$HOME" ]; then
+        open -n -a "$APP_PATH" --args --user-data-dir="$user_data"
+    else
+        # `open --env` is not available everywhere; exec the binary so HOME is inherited cleanly
+        HOME="$home_dir" nohup "$APP_PATH/Contents/MacOS/Antigravity" \
+            --user-data-dir="$user_data" >/dev/null 2>&1 &
+        disown || true
+    fi
+    printf 'Started client "%s"\n' "$id"
+}
+
+cmd_launch() {
+    require_app
+    ensure_registry
+    local target="${1:-main}"
+    if [ "$target" = "all" ]; then
+        local id
+        while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            launch_one "$id"
+        done < <(profile_ids)
+        return 0
+    fi
+    launch_one "$target"
+}
+
+cmd_app() {
+    local id="${1:-}"
+    [ -n "$id" ] || die "usage: agy-profiles app <id>"
+    require_app
+
+    local label bundle script_path
+    label="$(profile_field "$id" label)"
+    [ -n "$label" ] || label="Account $id"
+    bundle="/Applications/Antigravity $label.app"
+    script_path="$(mktemp -t agyprofile).applescript"
+
+    cat > "$script_path" <<APPLESCRIPT
+on run
+	do shell script quoted form of (POSIX path of (path to home folder as text) & ".local/bin/agy-profiles") & " launch $id > /dev/null 2>&1 &"
+end run
+
+on open droppedItems
+	run
+end open
+APPLESCRIPT
+
+    rm -rf "$bundle"
+    osacompile -o "$bundle" "$script_path"
+    rm -f "$script_path"
+
+    if [ -f "$APP_PATH/Contents/Resources/icon.icns" ]; then
+        cp "$APP_PATH/Contents/Resources/icon.icns" "$bundle/Contents/Resources/applet.icns"
+        touch "$bundle"
+    fi
+    printf 'Created %s\n' "$bundle"
+}
+
+cmd_doctor() {
+    require_app
+    ensure_registry
+
+    local status=0
+    local main_db resolved_main
+    main_db="$HOME/.gemini/antigravity/conversation_summaries.db"
+    if [ -f "$main_db" ]; then
+        resolved_main="$(cd "$(dirname "$main_db")" && pwd -P)/$(basename "$main_db")"
+        printf 'ok    shared conversation store: %s\n' "$resolved_main"
+    else
+        printf 'WARN  no conversation store at %s (has Antigravity ever run?)\n' "$main_db"
+        status=1
+    fi
+
+    local accounts_file
+    accounts_file="$(mktemp)"
+
+    local id label user_data home_dir account pid port resolved
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        label="$(profile_field "$id" label)"
+        user_data="$(profile_field "$id" userDataDir)"
+        home_dir="$(profile_field "$id" homeDir)"
+        account="$(profile_account "$user_data")"
+        pid="$(profile_pid "$user_data" || true)"
+        port="$(profile_port "$user_data" || true)"
+
+        if [ ! -d "$user_data" ]; then
+            printf 'WARN  %s: user-data dir missing (%s)\n' "$id" "$user_data"
+            status=1
+            continue
+        fi
+
+        if [ -n "$pid" ] && [ -n "$port" ]; then
+            if curl -fsS --max-time 1 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then
+                printf 'ok    %s (%s): running, DevTools %s reachable\n' "$id" "$label" "$port"
+            else
+                printf 'WARN  %s (%s): running but DevTools port %s is not answering\n' "$id" "$label" "$port"
+                status=1
+            fi
+        else
+            printf 'info  %s (%s): stopped\n' "$id" "$label"
+        fi
+
+        if [ -n "$account" ]; then
+            printf '%s\t%s\n' "$account" "$id" >> "$accounts_file"
+        else
+            printf 'info  %s (%s): no account signed in yet\n' "$id" "$label"
+        fi
+
+        # Confirm this client really reads the shared conversation store
+        local profile_db="$home_dir/.gemini/antigravity/conversation_summaries.db"
+        if [ -f "$profile_db" ]; then
+            resolved="$(cd "$(dirname "$profile_db")" && pwd -P)/$(basename "$profile_db")"
+            if [ -n "${resolved_main:-}" ] && [ "$resolved" = "$resolved_main" ]; then
+                printf 'ok    %s: chats and projects shared with every client\n' "$id"
+            else
+                printf 'WARN  %s: reads a separate store (%s) so its chats will not match\n' "$id" "$resolved"
+                status=1
+            fi
+        fi
+
+        # Writes into an isolated home that are not symlinked land outside the real home
+        if [ "$home_dir" != "$HOME" ] && [ -d "$home_dir" ]; then
+            local stray
+            stray="$(find "$home_dir" -maxdepth 1 ! -path "$home_dir" ! -type l ! -name ".gemini" 2>/dev/null | head -n 5)"
+            if [ -n "$stray" ]; then
+                printf 'WARN  %s: files created only inside the isolated home:\n' "$id"
+                printf '        %s\n' $stray
+                status=1
+            fi
+        fi
+    done < <(profile_ids)
+
+    local dupes
+    dupes="$(sort "$accounts_file" | awk -F'\t' '{c[$1]=c[$1]" "$2} END {for (a in c) {n=split(c[a],x," "); if (n>1) print a ":" c[a]}}')"
+    rm -f "$accounts_file"
+    if [ -n "$dupes" ]; then
+        printf 'WARN  the same account is signed into several clients: %s\n' "$dupes"
+        printf '        sign one of them out and log in with the second Google account\n'
+        status=1
+    fi
+
+    return $status
+}
+
+cmd_install() {
+    mkdir -p "$HOME/.local/bin"
+    local self
+    self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+    ln -sf "$self" "$HOME/.local/bin/agy-profiles"
+    printf 'Linked %s -> ~/.local/bin/agy-profiles\n' "$self"
+}
+
+usage() {
+    sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-list}" in
+    list)    shift || true; cmd_list "$@" ;;
+    add)     shift; cmd_add "$@" ;;
+    remove)  shift; cmd_remove "$@" ;;
+    launch)  shift; cmd_launch "$@" ;;
+    app)     shift; cmd_app "$@" ;;
+    doctor)  shift || true; cmd_doctor "$@" ;;
+    install) shift || true; cmd_install "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command: $1 (try: agy-profiles help)" ;;
+esac

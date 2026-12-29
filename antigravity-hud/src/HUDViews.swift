@@ -537,13 +537,13 @@ struct HUDRootView: View {
             if combinedCompletedCount > 0 {
                 return "Antigravity · \(combinedActiveCount) · ✓\(combinedCompletedCount)"
             }
-            return "Antigravity · \(combinedActiveCount)"
+            return "Agents · \(combinedActiveCount)"
         }
         let doneCount = unifiedActiveItems.count
         if doneCount > 0 {
             return "Done ✓ · \(doneCount)"
         }
-        return "Antigravity"
+        return "Agents"
     }
 
     private var pillBorderColor: Color {
@@ -1181,7 +1181,7 @@ struct HUDRootView: View {
         }
         let groups = monitor.fetchProjectsWithChats(maxPerProject: 1, totalLimit: 40)
         let mapped = groups
-            .filter { !$0.projectId.isEmpty && $0.projectId != "outside-of-project" }
+            .filter { !$0.projectId.isEmpty && $0.projectId != "outside-of-project" && !$0.projectId.hasPrefix("agents:") }
             .map { (id: $0.projectId, name: $0.name) }
         availableProjects = mapped
         if selectedProjectId.isEmpty || !mapped.contains(where: { $0.id == selectedProjectId }) {
@@ -1413,7 +1413,7 @@ struct HUDRootView: View {
                         .frame(width: 6.5, height: 6.5)
                         .shadow(color: headerDotColor.opacity(0.8), radius: 3)
 
-                    Text("Antigravity")
+                    Text("Agents")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)

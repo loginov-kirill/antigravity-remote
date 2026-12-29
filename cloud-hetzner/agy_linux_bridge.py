@@ -3460,19 +3460,72 @@ class ClaudeCodeCloudManager:
             return cached[2]
 
         custom_title = ""
+        ai_title = ""
         first_user_title = ""
+        fallback_att_title = ""
         cwd = ""
-        is_auto = "claude-sidecars" in path.parent.name
+        is_auto = ("claude-sidecars" in path.parent.name) or ("scheduled-tasks" in path.parent.name)
+        classified_opening = False
         started_ts = 0.0
         step_count = 0
         last_assistant_txt = ""
         has_user_turn = False
 
+        def _is_placeholder_att_title(txt: str) -> bool:
+            low = txt.strip().lower()
+            return (
+                low in ("inspect the attached file.", "inspect the attached file", "inspect attached file")
+                or (low.startswith("[") and "image" in low and low.endswith("attached]"))
+            )
+
+        def _looks_agent_launched(obj: Dict[str, Any], clean_txt: str) -> bool:
+            origin = obj.get("origin")
+            if isinstance(origin, dict):
+                kind = str(origin.get("kind") or "")
+                if kind == "human":
+                    return False
+                if (
+                    kind == "task-notification"
+                    or str(origin.get("subkind") or "") == "scheduled-trigger"
+                    or str(origin.get("fireReason") or "") == "scheduled"
+                ):
+                    return True
+            psrc = str(obj.get("promptSource") or "")
+            if psrc == "system":
+                return True
+            ep = str(obj.get("entrypoint") or "")
+            if psrc != "sdk" and not ep.startswith("sdk-"):
+                return False
+            trimmed = clean_txt.strip()
+            head = trimmed[:450]
+            if (
+                head.startswith("[Automated")
+                or head.startswith("<automation")
+                or head.startswith("<scheduled-task")
+                or "waiting_external deferred follow-up" in head
+                or "sidecar_precheck_gate" in head
+                or re.search(r"(^|\n)\s*Task ID:\s*[0-9a-fA-F-]{8,}", head)
+            ):
+                return True
+            if len(trimmed) < 120:
+                return False
+            return bool(
+                re.match(
+                    r"^You (run|are|write|report|execute|handle|operate|monitor|act|serve|manage|review|check|audit|triage|prepare|produce|draft|maintain|own|work)\b",
+                    head,
+                )
+            )
+
         try:
             with path.open("rb") as fh:
                 head_bytes = fh.read(min(size, 65536))
+                # Photo-first messages embed a 200KB..1.5MB base64 JPEG on the opening `user` JSONL line.
+                if size > 65536 and b'"type":"user"' in head_bytes and head_bytes.count(b"\n") < 4:
+                    extra = fh.read(min(size, 2_097_152) - len(head_bytes))
+                    last_nl = extra.rfind(b"\n")
+                    head_bytes += extra[: last_nl + 1] if (last_nl >= 0 and len(head_bytes) + len(extra) < size) else extra
                 tail_bytes = b""
-                if size > 65536:
+                if size > len(head_bytes):
                     fh.seek(max(0, size - 49152))
                     tail_bytes = fh.read(49152)
                     nl = tail_bytes.find(b"\n")
@@ -3492,23 +3545,49 @@ class ClaudeCodeCloudManager:
                 continue
             if not cwd and isinstance(obj.get("cwd"), str) and obj["cwd"]:
                 cwd = obj["cwd"]
-                if "claude-sidecars" in cwd:
+                if "claude-sidecars" in cwd or "/sidecars/" in cwd or "scheduled-tasks" in cwd:
                     is_auto = True
             if started_ts <= 0 and isinstance(obj.get("timestamp"), str):
                 started_ts = parse_iso_timestamp(obj["timestamp"])
             t = str(obj.get("type") or "")
             if t == "custom-title" and isinstance(obj.get("customTitle"), str) and obj["customTitle"].strip():
                 custom_title = obj["customTitle"].strip()
+            elif t == "ai-title" and isinstance(obj.get("aiTitle"), str) and obj["aiTitle"].strip():
+                ai_title = obj["aiTitle"].strip()
             elif t == "user":
                 msg = obj.get("message")
-                if isinstance(msg, dict) and isinstance(msg.get("content"), str) and "<scheduled-task " in msg["content"]:
+                if str(obj.get("promptSource") or "") == "system":
                     is_auto = True
+                origin = obj.get("origin")
+                if isinstance(origin, dict) and (
+                    origin.get("kind") == "task-notification"
+                    or origin.get("subkind") == "scheduled-trigger"
+                    or origin.get("fireReason") == "scheduled"
+                ):
+                    is_auto = True
+                if isinstance(msg, dict):
+                    mc = msg.get("content")
+                    if isinstance(mc, str) and "<scheduled-task " in mc:
+                        is_auto = True
+                    elif isinstance(mc, list) and any(
+                        isinstance(b, dict) and "<scheduled-task " in str(b.get("text") or "") for b in mc
+                    ):
+                        is_auto = True
                 u_txt = self._extract_user_text(msg)
-                if u_txt:
+                if u_txt and not u_txt.lstrip().startswith("[Image: original "):
                     has_user_turn = True
                     step_count += 1
+                    cand_title = summarize_title_from_prompt(u_txt)
                     if not first_user_title:
-                        first_user_title = summarize_title_from_prompt(u_txt)
+                        if _is_placeholder_att_title(cand_title):
+                            if not fallback_att_title:
+                                fallback_att_title = cand_title
+                        else:
+                            first_user_title = cand_title
+                    if not classified_opening and not obj.get("isMeta"):
+                        classified_opening = True
+                        if raw_sid not in self.sessions and _looks_agent_launched(obj, u_txt):
+                            is_auto = True
             elif t == "assistant":
                 step_count += 1
                 a_txt = self._extract_assistant_text(obj.get("message"))
@@ -3541,15 +3620,17 @@ class ClaudeCodeCloudManager:
             self._disk_transcript_cache[key] = (mtime_ns, size, None)
             return None
 
+        clean_ai_title = ai_title if (ai_title and not _is_placeholder_att_title(ai_title)) else ""
         mod_ts = mtime_ns / 1_000_000_000.0
         sum_txt, act_txt = self._extract_callouts(last_assistant_txt)
         parsed: Dict[str, Any] = {
             "chat_id": self.make_chat_id(raw_sid),
             "raw_session_id": raw_sid,
             "transcript_path": str(path),
-            "title": custom_title or first_user_title or "Claude Code session",
+            "title": custom_title or first_user_title or clean_ai_title or fallback_att_title or ai_title or "Claude Code session",
             "cwd": cwd,
             "is_automation": is_auto,
+            "produced_visible_output": bool(last_assistant_txt.strip()),
             "step_count": max(step_count, 1),
             "started_at_ts": started_ts or mod_ts,
             "last_modified_ts": mod_ts,
@@ -4773,6 +4854,9 @@ class AntigravityLinuxBridge:
         self._phone_open_seq: int = 0
         self._latest_phone_open_req: Optional[Dict[str, Any]] = None
         self._latest_phone_open_at_ms: int = 0
+        # Frozen row slot per active chat so same-phase rows never trade places on the phone.
+        self._active_row_slots: Dict[str, Tuple[int, float]] = {}
+        self._next_active_row_slot: int = 0
 
     def schedule_sse_broadcast(self) -> None:
         if not self._sse_clients:
@@ -5098,6 +5182,64 @@ class AntigravityLinuxBridge:
     def _strip_internal_fields(chat: Dict[str, Any]) -> Dict[str, Any]:
         return {k: v for k, v in chat.items() if not k.startswith("_")}
 
+    def _assign_active_row_slots(self, active_chats: List[Dict[str, Any]]) -> Dict[str, int]:
+        """Give every active chat a row slot it keeps for as long as it stays active.
+
+        A running chat bumps `_mod_ts` on every tool step, so ordering same-phase rows by it
+        made the phone list reshuffle several times a second and taps landed on the wrong chat.
+        Slots survive a 30 minute absence, so a chat that blinks out of Active and back keeps
+        its row instead of jumping to the bottom.
+        """
+        now = time.time()
+        # Newcomers enter newest-first, so a fresh bridge start still reads chronologically.
+        for ch in sorted(active_chats, key=lambda c: (-c["_mod_ts"], c["id"])):
+            cid = str(ch["id"])
+            known = self._active_row_slots.get(cid)
+            if known is None:
+                self._active_row_slots[cid] = (self._next_active_row_slot, now)
+                self._next_active_row_slot += 1
+            else:
+                self._active_row_slots[cid] = (known[0], now)
+        self._active_row_slots = {
+            cid: entry for cid, entry in self._active_row_slots.items() if now - entry[1] < 1800.0
+        }
+        return {cid: entry[0] for cid, entry in self._active_row_slots.items()}
+
+    @staticmethod
+    def _is_recent_visible_idle(chat: Dict[str, Any]) -> bool:
+        if chat.get("phase") != "idle":
+            return False
+        if chat.get("engine") != "claude_code":
+            return True
+        if chat.get("_is_automation"):
+            return False
+        if chat.get("isPinned") or chat.get("colorTag"):
+            return True
+        sum_txt = str(chat.get("summaryText") or "").strip()
+        if int(chat.get("stepCount") or 0) <= 1 and sum_txt.startswith("There's an issue with the selected model"):
+            return False
+        return True
+
+    @staticmethod
+    def _adaptive_recent_prefix(idle_chats: List[Dict[str, Any]], base_limit: int = 24, min_per_engine: int = 12, max_limit: int = 60) -> List[Dict[str, Any]]:
+        total = len(idle_chats)
+        take = min(base_limit, total)
+        if min_per_engine <= 0 or take >= total:
+            return idle_chats[:take]
+        cap = min(max_limit, total)
+        window = idle_chats[:cap]
+        target_agy = min(min_per_engine, sum(1 for c in window if c.get("engine") != "claude_code"))
+        target_cc = min(min_per_engine, sum(1 for c in window if c.get("engine") == "claude_code"))
+        agy_seen = sum(1 for c in idle_chats[:take] if c.get("engine") != "claude_code")
+        cc_seen = sum(1 for c in idle_chats[:take] if c.get("engine") == "claude_code")
+        while take < cap and (agy_seen < target_agy or cc_seen < target_cc):
+            if idle_chats[take].get("engine") == "claude_code":
+                cc_seen += 1
+            else:
+                agy_seen += 1
+            take += 1
+        return idle_chats[:take]
+
     def build_status_payload(self, lite: bool = False) -> Dict[str, Any]:
         non_archived, archived_list, by_id = self._collect_all_chats()
         colors, _ = self.store.get_colors()
@@ -5106,10 +5248,18 @@ class AntigravityLinuxBridge:
         # Priority ordering per Lesson #11: waitingForUser -> completed -> running -> backgroundTask
         phase_rank = {"waitingForUser": 0, "completed": 1, "running": 2, "backgroundTask": 3}
         active_chats_raw = [c for c in non_archived if c["phase"] != "idle"]
-        active_chats_raw.sort(key=lambda c: (phase_rank.get(c["phase"], 9), -c["_mod_ts"], c["id"]))
+        row_slots = self._assign_active_row_slots(active_chats_raw)
+        active_chats_raw.sort(
+            key=lambda c: (phase_rank.get(c["phase"], 9), row_slots.get(c["id"], 1 << 30), c["id"])
+        )
 
-        idle_chats_raw = [c for c in non_archived if c["phase"] == "idle"]
-        recent_cap = 4 if lite else 20
+        idle_chats_raw = [c for c in non_archived if self._is_recent_visible_idle(c)]
+        recent_slice = (
+            idle_chats_raw[:4]
+            if lite
+            else self._adaptive_recent_prefix(idle_chats_raw, base_limit=24, min_per_engine=12, max_limit=60)
+        )
+        recent_cap = len(recent_slice)
 
         # Enrich visible active/completed + top recent chats with O(1) cached TL;DR & Action outcome summaries
         for ch in active_chats_raw:
@@ -5277,11 +5427,13 @@ class AntigravityLinuxBridge:
             "claudeCurrentModel": self.claude.format_current_model_label(),
             "claudePermissionMode": self.claude.permission_mode,
             "chats": [self._strip_internal_fields(c) for c in active_chats_raw],
-            "recentChats": [self._strip_internal_fields(c) for c in idle_chats_raw[:20]],
+            "recentChats": [self._strip_internal_fields(c) for c in recent_slice],
             "todayChats": today_idle[:40],
             "pinnedChats": pinned_chats,
             "labeledChats": labeled_chats,
             "recentChatsTotal": len(idle_chats_raw),
+            "antigravityRecentChatsTotal": sum(1 for c in idle_chats_raw if c.get("engine") != "claude_code"),
+            "claudeRecentChatsTotal": sum(1 for c in idle_chats_raw if c.get("engine") == "claude_code"),
             "archivedChatsTotal": len(archived_list),
             "projects": projects_payload,
             "chatColors": colors,
@@ -5580,13 +5732,25 @@ class AntigravityLinuxBridge:
             done_map, ts_map = self.store.get_done_states()
             return _json({"ok": True, "done": done_map, "updatedAtMs": ts_map})
 
-        # GET /api/recent-chats?offset=0&limit=40&q=...
+        # GET /api/recent-chats?offset=0&limit=40&q=...&engine=antigravity|claude_code
         if method == "GET" and path == "/api/recent-chats":
             offset = max(0, int(query.get("offset", "0") or 0))
             limit = max(1, min(int(query.get("limit", "40") or 40), 200))
             q = (query.get("q") or "").strip().lower()
+            raw_eng = (query.get("engine") or "").strip().lower()
+            eng_filter = "antigravity" if raw_eng in ("antigravity", "agy") else ("claude_code" if raw_eng in ("claude_code", "claude") else "")
             non_archived, _, _ = self._collect_all_chats()
-            idle = [c for c in non_archived if c["phase"] == "idle"]
+            idle = [
+                c
+                for c in non_archived
+                if (c["phase"] == "idle" if q else self._is_recent_visible_idle(c))
+            ]
+            if eng_filter:
+                idle = [
+                    c
+                    for c in idle
+                    if ((c.get("engine") == "claude_code") if eng_filter == "claude_code" else (c.get("engine") != "claude_code"))
+                ]
             if q:
                 idle = [c for c in idle if q in c["title"].lower() or q in c["projectName"].lower()]
             page = [self._strip_internal_fields(c) for c in idle[offset : offset + limit]]
@@ -5601,12 +5765,20 @@ class AntigravityLinuxBridge:
                 }
             )
 
-        # GET /api/archived-chats?offset=0&limit=40&q=...
+        # GET /api/archived-chats?offset=0&limit=40&q=...&engine=antigravity|claude_code
         if method == "GET" and path == "/api/archived-chats":
             offset = max(0, int(query.get("offset", "0") or 0))
             limit = max(1, min(int(query.get("limit", "40") or 40), 200))
             q = (query.get("q") or "").strip().lower()
+            raw_eng = (query.get("engine") or "").strip().lower()
+            eng_filter = "antigravity" if raw_eng in ("antigravity", "agy") else ("claude_code" if raw_eng in ("claude_code", "claude") else "")
             _, archived_list, _ = self._collect_all_chats()
+            if eng_filter:
+                archived_list = [
+                    c
+                    for c in archived_list
+                    if ((c.get("engine") == "claude_code") if eng_filter == "claude_code" else (c.get("engine") != "claude_code"))
+                ]
             if q:
                 archived_list = [c for c in archived_list if q in c["title"].lower() or q in c["projectName"].lower()]
             page = [self._strip_internal_fields(c) for c in archived_list[offset : offset + limit]]

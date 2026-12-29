@@ -48,6 +48,10 @@ final class WatchBridgeServer {
     @MainActor private var stagedClaudeChatUploads: [String: [String]] = [:]
     @MainActor private var sseBroadcastWorkItem: DispatchWorkItem?
     @MainActor private var lastSSEBroadcastUptime: TimeInterval = 0
+    /// Frozen row slot per active chat, so two chats in the same phase never trade places on the
+    /// phone while a finger is already on its way down. Only a phase change may move a row.
+    @MainActor private var activeRowSlots: [String: (slot: Int, seenAt: Date)] = [:]
+    @MainActor private var nextActiveRowSlot: Int = 0
     private var sseHeartbeatTimer: DispatchSourceTimer?
     private(set) var isRunning = false
     private(set) var port: UInt16 = defaultPort
@@ -307,6 +311,37 @@ final class WatchBridgeServer {
         }
     }
 
+    /// Orders the Active list by phase, then by the slot each chat was given when it first went
+    /// active. A running chat bumps its `lastModifiedAt` on every tool step, so sorting on that
+    /// made same-phase rows swap places several times a second and the list became untappable.
+    /// Slots survive a short absence, so a chat that blinks out of Active and back keeps its row.
+    @MainActor
+    private func stableActiveOrder(_ items: [ChatActivity]) -> [ChatActivity] {
+        let now = Date()
+        // Newcomers enter newest-first, so a fresh HUD launch still reads chronologically.
+        let newestFirst = items.sorted { lhs, rhs in
+            if lhs.lastModifiedAt != rhs.lastModifiedAt { return lhs.lastModifiedAt > rhs.lastModifiedAt }
+            return lhs.id < rhs.id
+        }
+        for item in newestFirst where activeRowSlots[item.id] == nil {
+            activeRowSlots[item.id] = (slot: nextActiveRowSlot, seenAt: now)
+            nextActiveRowSlot += 1
+        }
+        let liveIds = Set(items.map(\.id))
+        for id in liveIds { activeRowSlots[id]?.seenAt = now }
+        activeRowSlots = activeRowSlots.filter { now.timeIntervalSince($0.value.seenAt) < 1800 }
+
+        return items.sorted { lhs, rhs in
+            let lRank = Self.activePhaseRank(lhs.phase)
+            let rRank = Self.activePhaseRank(rhs.phase)
+            if lRank != rRank { return lRank < rRank }
+            let lSlot = activeRowSlots[lhs.id]?.slot ?? Int.max
+            let rSlot = activeRowSlots[rhs.id]?.slot ?? Int.max
+            if lSlot != rSlot { return lSlot < rSlot }
+            return lhs.id < rhs.id
+        }
+    }
+
     private static func extractCloudRawChatId(_ chatId: String) -> String? {
         guard chatId.hasPrefix("cloud:") else { return nil }
         let raw = String(chatId.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -344,13 +379,7 @@ final class WatchBridgeServer {
             }
         }
 
-        let mergedActiveItems = combinedItems.sorted { lhs, rhs in
-            let lRank = Self.activePhaseRank(lhs.phase)
-            let rRank = Self.activePhaseRank(rhs.phase)
-            if lRank != rRank { return lRank < rRank }
-            if lhs.lastModifiedAt != rhs.lastModifiedAt { return lhs.lastModifiedAt > rhs.lastModifiedAt }
-            return lhs.id < rhs.id
-        }
+        let mergedActiveItems = stableActiveOrder(combinedItems)
 
         let runningCount = mergedActiveItems.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
         let waitingCount = mergedActiveItems.filter { $0.phase == .waitingForUser }.count
@@ -358,7 +387,10 @@ final class WatchBridgeServer {
         let activeCount = runningCount + waitingCount
 
         let activeChats = mergedActiveItems.map { serializeChat($0, isRecentIdle: false, iso: iso, pinnedIds: pinnedIds) }
-        let recentIdle = monitor.fetchRecentIdleChats(limit: lite ? 4 : 20).map {
+        let recentIdleItems = lite
+            ? monitor.fetchRecentIdleChats(limit: 4)
+            : monitor.fetchRecentIdleChats(limit: 24, minPerEngine: 12, maxAdaptiveLimit: 60)
+        let recentIdle = recentIdleItems.map {
             serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds)
         }
 
@@ -412,11 +444,12 @@ final class WatchBridgeServer {
         let todayIdle = monitor.fetchTodayIdleChats().map { serializeChat($0, isRecentIdle: true, iso: iso, pinnedIds: pinnedIds) }
         let pinnedChats = monitor.fetchPinnedChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
         let labeledChats = monitor.fetchLabeledChats().map { serializeChat($0.chat, isRecentIdle: $0.isIdle, iso: iso, pinnedIds: pinnedIds) }
-        let recentChatsTotal = monitor.countRecentIdleChats()
+        let recentCounts = monitor.countRecentIdleChatsCounts()
+        let recentChatsTotal = recentCounts.total
         let archivedChatsTotal = monitor.countArchivedChats()
         let projectsPayload = monitor.fetchProjectsWithChats(maxPerProject: 12).map { group -> [String: Any] in
             [
-                "id": group.projectId.isEmpty ? group.name : group.projectId,
+                "id": group.id,
                 "name": group.name,
                 "projectId": group.projectId,
                 "isAutomation": group.isAutomation,
@@ -448,12 +481,17 @@ final class WatchBridgeServer {
             "defaultEngine": settings.agentProvider.rawValue,
             "claudeCurrentModel": claudeModelLabel,
             "claudePermissionMode": settings.claudePermissionMode,
+            "clients": AntigravityProfiles.shared.snapshotPayload(
+                frontmostProfileId: AntigravityProfiles.frontmostProfileId()
+            ),
             "chats": activeChats,
             "recentChats": recentIdle,
             "todayChats": todayIdle,
             "pinnedChats": pinnedChats,
             "labeledChats": labeledChats,
             "recentChatsTotal": recentChatsTotal,
+            "antigravityRecentChatsTotal": recentCounts.antigravity,
+            "claudeRecentChatsTotal": recentCounts.claudeCode,
             "archivedChatsTotal": archivedChatsTotal,
             "projects": projectsPayload,
             "chatColors": monitor.chatColorTags,
@@ -1325,12 +1363,18 @@ final class WatchBridgeServer {
             ])
         }
 
-        // GET /api/recent-chats?offset=0&limit=40&q=...
+        // GET /api/recent-chats?offset=0&limit=40&q=...&engine=antigravity|claude_code
         if req.method == "GET" && req.path == "/api/recent-chats" {
             let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
             let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 200))
             let query = req.query["q"]?.removingPercentEncoding
-            let page = monitor.fetchRecentIdleChatsPage(offset: offset, limit: limit, query: query)
+            let rawEngine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let engineFilter: HUDAgentProvider? = {
+                if rawEngine == "antigravity" || rawEngine == "agy" { return .antigravity }
+                if rawEngine == "claude_code" || rawEngine == "claude" { return .claudeCode }
+                return nil
+            }()
+            let page = monitor.fetchRecentIdleChatsPage(offset: offset, limit: limit, query: query, engine: engineFilter)
             let pinnedIds = monitor.effectivePinnedIds()
             return .json([
                 "ok": true,
@@ -1342,12 +1386,18 @@ final class WatchBridgeServer {
             ])
         }
 
-        // GET /api/archived-chats?offset=0&limit=40&q=...
+        // GET /api/archived-chats?offset=0&limit=40&q=...&engine=antigravity|claude_code
         if req.method == "GET" && req.path == "/api/archived-chats" {
             let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
             let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 200))
             let query = req.query["q"]?.removingPercentEncoding
-            let page = monitor.fetchArchivedChatsPage(offset: offset, limit: limit, query: query)
+            let rawEngine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let engineFilter: HUDAgentProvider? = {
+                if rawEngine == "antigravity" || rawEngine == "agy" { return .antigravity }
+                if rawEngine == "claude_code" || rawEngine == "claude" { return .claudeCode }
+                return nil
+            }()
+            let page = monitor.fetchArchivedChatsPage(offset: offset, limit: limit, query: query, engine: engineFilter)
             let pinnedIds = monitor.effectivePinnedIds()
             return .json([
                 "ok": true,
@@ -1429,6 +1479,33 @@ final class WatchBridgeServer {
             } else {
                 return .json(payload, statusCode: 503, statusText: "Service Unavailable")
             }
+        }
+
+        // GET /api/clients — Antigravity Desktop client profiles (one per signed-in account)
+        if req.method == "GET" && req.path == "/api/clients" {
+            let clients = AntigravityProfiles.shared.snapshotPayload(
+                frontmostProfileId: AntigravityProfiles.frontmostProfileId()
+            )
+            return .json([
+                "ok": true,
+                "clients": clients,
+                "runningCount": clients.filter { ($0["isRunning"] as? Bool) == true }.count
+            ])
+        }
+
+        // POST /api/clients/launch {"id":"2"} — Wake a client that is not running (or focus it)
+        if req.method == "POST" && req.path == "/api/clients/launch" {
+            let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
+            let rawId = (obj["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawId.isEmpty else {
+                return .json(["ok": false, "error": "Missing client id"], statusCode: 400, statusText: "Bad Request")
+            }
+            let activate = (obj["activate"] as? Bool) ?? true
+            let ok = AntigravityProfiles.launch(profileId: rawId, activate: activate)
+            guard ok else {
+                return .json(["ok": false, "error": "Unknown client \(rawId)"], statusCode: 404, statusText: "Not Found")
+            }
+            return .json(["ok": true, "id": rawId])
         }
 
         // GET /api/analytics?days=7&refresh=0 — Usage analytics across chats, projects, messages, tokens & streaks
@@ -2004,7 +2081,7 @@ final class WatchBridgeServer {
                 let resolvedEntry = monitor.fetchChatById(chatId)
                 let appDataDir = monitor.items.first(where: { $0.id == chatId })?.appDataDir ?? resolvedEntry?.chat.appDataDir
                 let limit = Int(req.query["limit"] ?? "10") ?? 10
-                let stream = monitor.readChatStreamState(conversationId: chatId, appDataDir: appDataDir, limit: max(1, min(limit, 24)))
+                let stream = monitor.readChatStreamState(conversationId: chatId, appDataDir: appDataDir, limit: max(1, min(limit, 60)))
                 var payload: [String: Any] = [
                     "ok": true,
                     "chatId": chatId,
@@ -2590,7 +2667,8 @@ final class WatchBridgeServer {
             "actionNeededText": chat.actionNeededText ?? "",
             "isPinned": chat.isPinned || pinnedIds.contains(chat.id),
             "colorTag": resolvedColor,
-            "isDone": resolvedDone
+            "isDone": resolvedDone,
+            "isAutomation": chat.isAutomation || (isClaude && ClaudeCodeMonitor.shared.isAutomationChat(chat.id))
         ]
     }
 
@@ -2816,8 +2894,8 @@ final class WatchBridgeServer {
     <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="Antigravity">
-    <title>Antigravity Remote</title>
+    <meta name="apple-mobile-web-app-title" content="Agents">
+    <title>Agents Remote</title>
     <style>
       :root{--bg:#0b0c10;--card:#151821;--card2:#1c202c;--text:#f3f5f9;--muted:#8e96a8;--cyan:#38bdf8;--orange:#fb923c;--green:#4ade80;--purple:#c084fc;--border:rgba(255,255,255,.08)}
       *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -2908,7 +2986,7 @@ final class WatchBridgeServer {
     </head>
     <body>
     <header>
-      <h1>Antigravity</h1>
+      <h1>Agents</h1>
       <div style="display:flex;align-items:center;gap:8px">
         <button type="button" class="new-btn" onclick="openNewChatModal()">+ New</button>
         <div class="pill"><span id="dot" class="dot"></span><span id="host">Connecting...</span></div>
@@ -2986,6 +3064,10 @@ final class WatchBridgeServer {
     let recentNextOffset = 0;
     let recentReachedEnd = false;
     let loadingMoreRecent = false;
+    let engineRecentState = {
+      antigravity: {items: [], offset: 0, reachedEnd: false, total: null},
+      claude_code: {items: [], offset: 0, reachedEnd: false, total: null}
+    };
     let pinnedExpanded = localStorage.getItem('agy_pinned_expanded') !== '0';
     let savedDrafts = {};
     try{ savedDrafts = JSON.parse(localStorage.getItem('agy_chat_drafts_v1') || '{}') || {}; }catch(e){ savedDrafts = {}; }
@@ -3021,6 +3103,12 @@ final class WatchBridgeServer {
     function setEngineFilter(eng){
       activeEngineFilter = (activeEngineFilter === eng) ? 'all' : (eng || 'all');
       if(lastData) renderList(lastData);
+      if(activeEngineFilter !== 'all'){
+        const st = engineRecentState[activeEngineFilter];
+        if(st && st.offset === 0 && !st.reachedEnd){
+          loadMoreRecent();
+        }
+      }
     }
 
     function setNewChatEngine(eng){
@@ -3134,15 +3222,52 @@ final class WatchBridgeServer {
     function mergedRecentChats(d){
       const fresh = (d && d.recentChats) || [];
       const activeIds = new Set(((d && d.chats) || []).map(c => c.id));
-      const seen = new Set(fresh.map(c => c.id));
       const colors = (d && d.chatColors) || {};
       const doneMap = (d && d.chatDone) || {};
-      const tail = extraRecentChats.filter(c => c && !seen.has(c.id) && !activeIds.has(c.id)).map(c => {
+      const hydrate = c => {
         if(colors[c.id] !== undefined) c.colorTag = colors[c.id];
         c.isDone = !!doneMap[c.id];
         return c;
-      });
+      };
+      if(activeEngineFilter === 'antigravity' || activeEngineFilter === 'claude_code'){
+        const st = engineRecentState[activeEngineFilter];
+        const freshMatch = fresh.filter(matchesEngineFilter);
+        if(st && st.items.length){
+          const serverIds = new Set(st.items.map(c => c.id));
+          const newerLocal = freshMatch.filter(c => c && !serverIds.has(c.id) && !activeIds.has(c.id)).map(hydrate);
+          const serverItems = st.items.filter(c => c && !activeIds.has(c.id)).map(hydrate);
+          return newerLocal.concat(serverItems);
+        }
+        const seen = new Set(freshMatch.map(c => c.id));
+        const tailMatch = extraRecentChats.filter(c => c && matchesEngineFilter(c) && !seen.has(c.id) && !activeIds.has(c.id)).map(hydrate);
+        return freshMatch.concat(tailMatch);
+      }
+      const seen = new Set(fresh.map(c => c.id));
+      const tail = extraRecentChats.filter(c => c && !seen.has(c.id) && !activeIds.has(c.id)).map(hydrate);
       return fresh.concat(tail);
+    }
+
+    function recentTotalForEngine(d, recentAllLen){
+      if(!d) return recentAllLen || 0;
+      if(activeEngineFilter === 'antigravity'){
+        const st = engineRecentState.antigravity;
+        const base = (st && typeof st.total === 'number') ? st.total : Number(d.antigravityRecentChatsTotal ?? d.recentChatsTotal ?? 0);
+        return Math.max(base, recentAllLen || 0);
+      }
+      if(activeEngineFilter === 'claude_code'){
+        const st = engineRecentState.claude_code;
+        const base = (st && typeof st.total === 'number') ? st.total : Number(d.claudeRecentChatsTotal ?? d.recentChatsTotal ?? 0);
+        return Math.max(base, recentAllLen || 0);
+      }
+      return Math.max(Number(d.recentChatsTotal || 0), recentAllLen || 0);
+    }
+
+    function isRecentReachedEnd(){
+      if(activeEngineFilter === 'antigravity' || activeEngineFilter === 'claude_code'){
+        const st = engineRecentState[activeEngineFilter];
+        return !!(st && st.reachedEnd);
+      }
+      return recentReachedEnd;
     }
 
     function allLabeledChats(d){
@@ -3515,12 +3640,12 @@ final class WatchBridgeServer {
         html += `<div class="sec">Active</div><div class="card"><div class="act">No active agents right now</div></div>`;
       }
       const recentAll = mergedRecentChats(d).filter(matchesEngineFilter);
-      const recentTotal = Math.max(Number(d.recentChatsTotal || 0), recentAll.length);
-      const hasMoreRecent = !recentReachedEnd && (recentAll.length < recentTotal);
-      if(recentNextOffset === 0 && d.recentChats && d.recentChats.length){
+      const recentTotal = recentTotalForEngine(d, recentAll.length);
+      const hasMoreRecent = !isRecentReachedEnd() && (recentAll.length < recentTotal);
+      if(activeEngineFilter === 'all' && recentNextOffset === 0 && d.recentChats && d.recentChats.length){
         recentNextOffset = d.recentChats.length;
       }
-      if(recentAll.length){
+      if(recentAll.length || hasMoreRecent || loadingMoreRecent){
         html += `<div class="sec">Recent (${recentTotal})</div>` + recentAll.map(c => cardHTML(c, false)).join('');
         if(hasMoreRecent){
           html += `<div id="recentMoreSentinel" style="text-align:center;padding:14px 0;font-size:12px;color:var(--muted);cursor:pointer" onclick="loadMoreRecent()">${loadingMoreRecent ? 'Loading chats...' : 'Scroll or tap to load more chats'}</div>`;
@@ -3533,30 +3658,53 @@ final class WatchBridgeServer {
     }
 
     async function loadMoreRecent(){
-      if(loadingMoreRecent || recentReachedEnd || !lastData) return;
-      const baseCount = (lastData.recentChats || []).length;
-      const startOff = Math.max(0, (recentNextOffset || baseCount) - 4);
+      if(loadingMoreRecent || isRecentReachedEnd() || !lastData) return;
+      const eng = activeEngineFilter;
+      const isScoped = (eng === 'antigravity' || eng === 'claude_code');
+      const st = isScoped ? engineRecentState[eng] : null;
+      const baseCount = isScoped ? st.offset : (lastData.recentChats || []).length;
+      const startOff = isScoped
+        ? (st.offset > 0 ? Math.max(0, st.offset - 2) : 0)
+        : Math.max(0, (recentNextOffset || baseCount) - 4);
       loadingMoreRecent = true;
       const sEl = document.getElementById('recentMoreSentinel');
       if(sEl) sEl.textContent = 'Loading chats...';
       try{
-        const r = await fetch(`/api/recent-chats?offset=${startOff}&limit=54`, {headers: authHeaders()});
+        const engParam = isScoped ? `&engine=${encodeURIComponent(eng)}` : '';
+        const r = await fetch(`/api/recent-chats?offset=${startOff}&limit=54${engParam}`, {headers: authHeaders()});
         if(!r.ok){ loadingMoreRecent = false; return; }
         const p = await r.json();
         const items = Array.isArray(p.chats) ? p.chats : [];
-        const existing = new Set(mergedRecentChats(lastData).map(c => c.id));
-        for(const item of items){
-          if(item && item.id && !existing.has(item.id)){
-            extraRecentChats.push(item);
-            existing.add(item.id);
+        if(isScoped && st){
+          const existing = new Set(st.items.map(c => c.id));
+          for(const item of items){
+            if(item && item.id && !existing.has(item.id)){
+              st.items.push(item);
+              existing.add(item.id);
+            }
           }
-        }
-        recentNextOffset = startOff + items.length;
-        if(!p.hasMore || items.length === 0){
-          recentReachedEnd = true;
-        }
-        if(typeof p.total === 'number' && lastData){
-          lastData.recentChatsTotal = Math.max(p.total, mergedRecentChats(lastData).length);
+          st.offset = startOff + items.length;
+          if(!p.hasMore || items.length === 0){
+            st.reachedEnd = true;
+          }
+          if(typeof p.total === 'number'){
+            st.total = Math.max(p.total, st.items.length);
+          }
+        } else {
+          const existing = new Set(mergedRecentChats(lastData).map(c => c.id));
+          for(const item of items){
+            if(item && item.id && !existing.has(item.id)){
+              extraRecentChats.push(item);
+              existing.add(item.id);
+            }
+          }
+          recentNextOffset = startOff + items.length;
+          if(!p.hasMore || items.length === 0){
+            recentReachedEnd = true;
+          }
+          if(typeof p.total === 'number' && lastData){
+            lastData.recentChatsTotal = Math.max(p.total, mergedRecentChats(lastData).length);
+          }
         }
       }catch(e){}
       loadingMoreRecent = false;
@@ -3564,9 +3712,9 @@ final class WatchBridgeServer {
     }
 
     function checkRecentScrollTrigger(){
-      if(loadingMoreRecent || recentReachedEnd || !lastData || currentChat) return;
-      const recentAll = mergedRecentChats(lastData);
-      const recentTotal = Math.max(Number(lastData.recentChatsTotal || 0), recentAll.length);
+      if(loadingMoreRecent || isRecentReachedEnd() || !lastData || currentChat) return;
+      const recentAll = mergedRecentChats(lastData).filter(matchesEngineFilter);
+      const recentTotal = recentTotalForEngine(lastData, recentAll.length);
       if(recentAll.length >= recentTotal) return;
       const dist = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
       if(dist < 520){

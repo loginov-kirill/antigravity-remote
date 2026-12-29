@@ -1252,7 +1252,29 @@ let loadingMore = false;
 let currentTab = 'active';
 let selectedProjFilter = '';
 let labelFilter = 'all';
+let engineFilter = 'all';
+let engineRecent = {
+  antigravity: {items:[], offset:0, hasMore:true, total:null},
+  claude_code: {items:[], offset:0, hasMore:true, total:null}
+};
 let openChatId = null;
+
+function isClaudeItem(c) {
+  return Boolean(c && (c.engine === 'claude_code' || String(c.id || '').startsWith('cc:')));
+}
+function matchesEngine(c) {
+  if (engineFilter === 'claude_code') return isClaudeItem(c);
+  if (engineFilter === 'antigravity') return !isClaudeItem(c);
+  return true;
+}
+function setEngine(eng) {
+  engineFilter = (engineFilter === eng) ? 'all' : (eng || 'all');
+  render();
+  if (engineFilter !== 'all') {
+    const st = engineRecent[engineFilter];
+    if (st && st.offset === 0 && st.hasMore) loadMoreRecent();
+  }
+}
 let openChatProj = '';
 let didInitialScroll = false;
 
@@ -1331,9 +1353,11 @@ function renderLabels() {
   const bar = document.getElementById('labelBar');
   if (currentTab !== 'active') { bar.style.display = 'none'; return; }
   bar.style.display = 'flex';
-  const labeled = state.labeledChats || [];
+  const labeled = (state.labeledChats || []).filter(matchesEngine);
   const colors = ['red','orange','yellow','green','blue','purple','pink'];
-  let html = `<button type="button" class="chip filter-pill ${labelFilter==='all'?'active':''}" onclick="setLabel('all')">All</button>`;
+  let html = `<button type="button" class="chip filter-pill ${(labelFilter==='all'&&engineFilter==='all')?'active':''}" onclick="engineFilter='all';setLabel('all')">All</button>`;
+  html += `<button type="button" class="chip filter-pill ${engineFilter==='antigravity'?'active':''}" onclick="setEngine('antigravity')">AGY</button>`;
+  html += `<button type="button" class="chip filter-pill ${engineFilter==='claude_code'?'active':''}" onclick="setEngine('claude_code')">Claude</button>`;
   if (labeled.length) {
     html += `<button type="button" class="chip filter-pill ${labelFilter==='any'?'active':''}" onclick="setLabel('any')">Labeled (${labeled.length})</button>`;
   }
@@ -1385,32 +1409,56 @@ function render() {
     return;
   }
   let html = '';
-  const activeChats = (state.chats || []).filter(c => matchesQuery(c, q));
+  const activeChats = (state.chats || []).filter(c => matchesEngine(c) && matchesQuery(c, q));
   if (activeChats.length) {
     html += `<div class="sec">Active (${activeChats.length})</div>` + activeChats.map(cardHTML).join('');
   }
   const seen = new Set((state.chats || []).map(c => c.id));
-  const mergedRecent = [...(state.recentChats || []), ...extraRecent].filter(c => {
-    if (seen.has(c.id)) return false;
+  const isScoped = (engineFilter === 'antigravity' || engineFilter === 'claude_code');
+  const st = isScoped ? engineRecent[engineFilter] : null;
+  const sourceRecent = (isScoped && st && st.items.length)
+    ? [...(state.recentChats || []).filter(matchesEngine), ...st.items]
+    : [...(state.recentChats || []), ...extraRecent];
+  const mergedRecent = sourceRecent.filter(c => {
+    if (!c || seen.has(c.id)) return false;
+    if (!matchesEngine(c)) return false;
     seen.add(c.id);
     return matchesQuery(c, q);
   });
-  html += `<div class="sec">Recent (${q ? mergedRecent.length : (state.recentChatsTotal || mergedRecent.length)})</div>` + mergedRecent.map(cardHTML).join('');
-  if (hasMoreRecent && !q) {
+  const totalCount = q
+    ? mergedRecent.length
+    : (isScoped
+        ? Math.max((st && st.total != null) ? st.total : ((engineFilter === 'antigravity' ? state.antigravityRecentChatsTotal : state.claudeRecentChatsTotal) || state.recentChatsTotal || 0), mergedRecent.length)
+        : Math.max(state.recentChatsTotal || 0, mergedRecent.length));
+  const showMore = isScoped ? Boolean(st && st.hasMore && mergedRecent.length < totalCount) : hasMoreRecent;
+  html += `<div class="sec">Recent (${totalCount})</div>` + mergedRecent.map(cardHTML).join('');
+  if (showMore && !q) {
     html += `<button type="button" class="btn sec-btn" style="width:100%;margin-top:8px;height:36px" onclick="loadMoreRecent()">Load more chats</button>`;
   }
   root.innerHTML = html;
 }
 async function loadMoreRecent() {
-  if (loadingMore || !hasMoreRecent) return;
+  const isScoped = (engineFilter === 'antigravity' || engineFilter === 'claude_code');
+  const st = isScoped ? engineRecent[engineFilter] : null;
+  const canLoad = isScoped ? Boolean(st && st.hasMore) : hasMoreRecent;
+  if (loadingMore || !canLoad) return;
   loadingMore = true;
   try {
-    const res = await api(`/api/recent-chats?offset=${Math.max(0, recentOffset - 4)}&limit=40`);
+    const startOff = isScoped ? (st.offset > 0 ? Math.max(0, st.offset - 2) : 0) : Math.max(0, recentOffset - 4);
+    const engParam = isScoped ? `&engine=${encodeURIComponent(engineFilter)}` : '';
+    const res = await api(`/api/recent-chats?offset=${startOff}&limit=40${engParam}`);
     const data = await res.json();
     if (data.ok) {
-      extraRecent.push(...(data.chats || []));
-      recentOffset = (data.offset || 0) + (data.chats || []).length;
-      hasMoreRecent = Boolean(data.hasMore);
+      if (isScoped && st) {
+        st.items.push(...(data.chats || []));
+        st.offset = (data.offset || 0) + (data.chats || []).length;
+        st.hasMore = Boolean(data.hasMore);
+        if (typeof data.total === 'number') st.total = data.total;
+      } else {
+        extraRecent.push(...(data.chats || []));
+        recentOffset = (data.offset || 0) + (data.chats || []).length;
+        hasMoreRecent = Boolean(data.hasMore);
+      }
       render();
     }
   } finally { loadingMore = false; }
@@ -1419,6 +1467,9 @@ function applyStatus(data) {
   if (!data || !data.ok) return;
   state = data;
   if (data.hostName) document.getElementById('hostTitle').textContent = data.hostName;
+  if (extraRecent.length === 0 && Array.isArray(data.recentChats) && data.recentChats.length) {
+    recentOffset = data.recentChats.length;
+  }
   hasMoreRecent = (data.recentChatsTotal || 0) > ((data.recentChats || []).length + extraRecent.length);
   setConn(true);
   render();

@@ -505,13 +505,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let openAgy = NSMenuItem(
-            title: "Open Antigravity",
-            action: #selector(openAntigravityApp),
-            keyEquivalent: ""
-        )
-        openAgy.target = self
-        menu.addItem(openAgy)
+        let clientProfiles = AntigravityProfiles.shared.profiles()
+        if clientProfiles.count > 1 {
+            // One entry per signed-in account; chats and projects are shared, so this only
+            // chooses which window comes forward
+            let frontProfileId = AntigravityProfiles.frontmostProfileId()
+            let clientsItem = NSMenuItem(title: "Antigravity Clients", action: nil, keyEquivalent: "")
+            let clientsMenu = NSMenu()
+            for profile in clientProfiles {
+                let account = AntigravityProfiles.shared.accountUsername(for: profile)
+                let isRunning = profile.runningPID != nil
+                let badge = isRunning ? (frontProfileId == profile.id ? "🟢" : "🔵") : "⚪"
+                let suffix = account.isEmpty ? "not signed in" : account
+                let item = NSMenuItem(
+                    title: "\(badge) \(profile.label) (\(suffix))",
+                    action: #selector(launchAntigravityClient(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = profile.id
+                clientsMenu.addItem(item)
+            }
+            clientsMenu.addItem(.separator())
+            let openAllItem = NSMenuItem(
+                title: "Open All Clients",
+                action: #selector(launchAllAntigravityClients),
+                keyEquivalent: ""
+            )
+            openAllItem.target = self
+            clientsMenu.addItem(openAllItem)
+            clientsItem.submenu = clientsMenu
+            menu.addItem(clientsItem)
+        } else {
+            let openAgy = NSMenuItem(
+                title: "Open Antigravity",
+                action: #selector(openAntigravityApp),
+                keyEquivalent: ""
+            )
+            openAgy.target = self
+            menu.addItem(openAgy)
+        }
 
         let quitItem = NSMenuItem(
             title: "Quit Antigravity HUD",
@@ -658,6 +691,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             appDataDir: ""
         )
         AntigravityMonitor.shared.activateConversation(dummy)
+    }
+
+    @objc private func launchAntigravityClient(_ sender: NSMenuItem) {
+        guard let profileId = sender.representedObject as? String else { return }
+        AntigravityProfiles.launch(profileId: profileId)
+    }
+
+    @objc private func launchAllAntigravityClients() {
+        // Bring the primary client forward last so focus ends up where the user expects
+        for profile in AntigravityProfiles.shared.profiles() where !profile.isPrimary {
+            AntigravityProfiles.launch(profileId: profile.id, activate: false)
+        }
+        for profile in AntigravityProfiles.shared.profiles() where profile.isPrimary {
+            AntigravityProfiles.launch(profileId: profile.id)
+        }
     }
 
     func resetHUDPositionFromSettings() {

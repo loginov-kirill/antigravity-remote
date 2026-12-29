@@ -183,7 +183,32 @@ private func preparePickedPhotoAttachment(
 
 // MARK: - Compact Custom Model + Thinking Depth Selector (Neon, Helium, Carbon)
 
-private let claudeBrandAccent = Color(red: 0.94, green: 0.58, blue: 0.38)
+private let claudeBrandAccent = AgentEngine.claudeCode.accentColor
+
+extension AgentEngine {
+    var accentColor: Color {
+        let c = badgeRGB
+        return Color(red: c.r, green: c.g, blue: c.b)
+    }
+}
+
+/// Compact engine capsule ("AGY" / "Claude") so every chat row says which runtime it runs on.
+private struct EngineBadge: View {
+    let engine: AgentEngine
+    var fontSize: CGFloat = 9.5
+    var hPadding: CGFloat = 5
+    var vPadding: CGFloat = 1
+
+    var body: some View {
+        Text(engine.shortLabel)
+            .font(.system(size: fontSize, weight: .bold))
+            .foregroundStyle(engine.accentColor)
+            .padding(.horizontal, hPadding)
+            .padding(.vertical, vPadding)
+            .background(engine.accentColor.opacity(0.16))
+            .clipShape(Capsule())
+    }
+}
 
 private struct AGYModelChoice: Identifiable {
     let id: String          // Base name in Antigravity or model slug in Claude Code
@@ -1106,11 +1131,18 @@ struct iOSContentView: View {
 
     private var allLabeledChats: [WatchChatItem] {
         var byId: [String: WatchChatItem] = [:]
+        // Order of first sighting across the source lists. The server already hands Active over
+        // in a frozen row order, so reusing it keeps same-status rows from trading places while
+        // a running chat keeps bumping its lastModifiedAt.
+        var firstSeenOrder: [String: Int] = [:]
 
         func consider(_ raw: WatchChatItem) {
             guard !raw.id.isEmpty else { return }
             let resolved = client.chat(byId: raw.id) ?? raw
             guard resolved.resolvedColorTag != nil else { return }
+            if firstSeenOrder[resolved.id] == nil {
+                firstSeenOrder[resolved.id] = firstSeenOrder.count
+            }
             if let existing = byId[resolved.id] {
                 if ( existing.isLiveActive || existing.isCompleted ) && !( resolved.isLiveActive || resolved.isCompleted ) {
                     return
@@ -1158,9 +1190,9 @@ struct iOSContentView: View {
                 let lRank = labeledPriorityRank(lhs)
                 let rRank = labeledPriorityRank(rhs)
                 if lRank != rRank { return lRank < rRank }
-                if lhs.lastModifiedAt != rhs.lastModifiedAt {
-                    return lhs.lastModifiedAt > rhs.lastModifiedAt
-                }
+                let lOrder = firstSeenOrder[lhs.id] ?? Int.max
+                let rOrder = firstSeenOrder[rhs.id] ?? Int.max
+                if lOrder != rOrder { return lOrder < rOrder }
                 return lhs.id < rhs.id
             }
     }
@@ -1217,8 +1249,22 @@ struct iOSContentView: View {
     private var filteredRecentChats: [WatchChatItem] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseRecent = client.recentChats.filter(matchesEngineFilter)
-        guard !trimmed.isEmpty else { return baseRecent }
-        let localMatches = baseRecent.filter { chatMatchesQuery($0, trimmed) }
+        guard !trimmed.isEmpty else {
+            guard activeEngineFilter != nil else { return baseRecent }
+            let engineFiltered = client.engineRecentChats.filter(matchesEngineFilter)
+            guard !engineFiltered.isEmpty else { return baseRecent }
+            let serverIds = Set(engineFiltered.map(\.id))
+            let newerLocal = baseRecent.filter { !serverIds.contains($0.id) }
+            return newerLocal + engineFiltered
+        }
+        let localSource: [WatchChatItem] = {
+            guard activeEngineFilter != nil else { return baseRecent }
+            let engineFiltered = client.engineRecentChats.filter(matchesEngineFilter)
+            guard !engineFiltered.isEmpty else { return baseRecent }
+            let serverIds = Set(engineFiltered.map(\.id))
+            return baseRecent.filter { !serverIds.contains($0.id) } + engineFiltered
+        }()
+        let localMatches = localSource.filter { chatMatchesQuery($0, trimmed) }
         let searchedFiltered = client.searchedRecentChats.filter(matchesEngineFilter)
         guard !searchedFiltered.isEmpty else {
             return localMatches
@@ -1536,14 +1582,24 @@ struct iOSContentView: View {
                                 // Recent chats (infinite scroll down to the very first chat)
                                 let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let isSearchingRecent = !trimmedSearch.isEmpty
+                                let scopedEngine = activeEngineFilter
                                 let recentList = filteredRecentChats
-                                if !recentList.isEmpty || (isSearchingRecent && client.isLoadingSearchedRecentChats) {
+                                let scopedTotal = max(client.recentChatsTotal(for: scopedEngine), recentList.count)
+                                let hasMoreScopedEngineRecent = (scopedEngine != nil)
+                                    ? (client.hasMoreEngineRecentChats || (client.engineRecentChats.isEmpty && scopedTotal > recentList.count))
+                                    : client.hasMoreRecentChats
+                                let isLoadingScopedRecent = (scopedEngine != nil)
+                                    ? client.isLoadingEngineRecentChats
+                                    : client.isLoadingMoreRecentChats
+                                if !recentList.isEmpty
+                                    || (isSearchingRecent && client.isLoadingSearchedRecentChats)
+                                    || (!isSearchingRecent && (isLoadingScopedRecent || hasMoreScopedEngineRecent)) {
                                     let recentHeaderText: String = {
                                         if isSearchingRecent {
                                             let total = max(client.searchedRecentTotal, recentList.count)
                                             return total > 0 ? "Recent (\(total))" : "Recent"
                                         }
-                                        return client.recentChatsTotal > 0 ? "Recent (\(client.recentChatsTotal))" : "Recent"
+                                        return scopedTotal > 0 ? "Recent (\(scopedTotal))" : "Recent"
                                     }()
                                     Text(recentHeaderText)
                                         .font(.system(size: 12, weight: .semibold))
@@ -1578,7 +1634,13 @@ struct iOSContentView: View {
                                             if isSearchingRecent {
                                                 if client.hasMoreSearchedRecentChats && !client.isLoadingSearchedRecentChats {
                                                     let q = trimmedSearch
-                                                    Task { await client.searchRecentChats(query: q, reset: false) }
+                                                    let eng = scopedEngine
+                                                    Task { await client.searchRecentChats(query: q, engine: eng, reset: false) }
+                                                }
+                                            } else if let eng = scopedEngine {
+                                                if hasMoreScopedEngineRecent && !client.isLoadingEngineRecentChats {
+                                                    let reset = client.engineRecentChats.isEmpty
+                                                    Task { await client.loadEngineRecentChats(engine: eng, reset: reset) }
                                                 }
                                             } else if client.hasMoreRecentChats {
                                                 Task { _ = await client.loadMoreRecentChats() }
@@ -1605,11 +1667,38 @@ struct iOSContentView: View {
                                             }
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 14)
-                                            .task(id: "\(trimmedSearch)-\(recentList.count)") {
+                                            .task(id: "\(trimmedSearch)-\(scopedEngine?.rawValue ?? "all")-\(recentList.count)") {
                                                 if client.hasMoreSearchedRecentChats && !client.isLoadingSearchedRecentChats {
-                                                    await client.searchRecentChats(query: trimmedSearch, reset: false)
+                                                    await client.searchRecentChats(query: trimmedSearch, engine: scopedEngine, reset: false)
                                                 }
                                             }
+                                        }
+                                    } else if let eng = scopedEngine {
+                                        if hasMoreScopedEngineRecent || client.isLoadingEngineRecentChats {
+                                            HStack(spacing: 8) {
+                                                Spacer()
+                                                ProgressView()
+                                                    .tint(AGYTheme.textSecondary)
+                                                    .scaleEffect(0.85)
+                                                Text("Loading \(eng.shortLabel) chats...")
+                                                    .font(.caption)
+                                                    .foregroundStyle(AGYTheme.textMuted)
+                                                Spacer()
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 14)
+                                            .task(id: "\(client.isConnected)-\(eng.rawValue)-\(recentList.count)") {
+                                                if !client.isLoadingEngineRecentChats {
+                                                    let reset = client.engineRecentChats.isEmpty
+                                                    await client.loadEngineRecentChats(engine: eng, reset: reset)
+                                                }
+                                            }
+                                        } else if recentList.count > 20 {
+                                            Text("All chats loaded (\(recentList.count))")
+                                                .font(.caption2)
+                                                .foregroundStyle(AGYTheme.textMuted)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 12)
                                         }
                                     } else if client.hasMoreRecentChats {
                                         HStack(spacing: 8) {
@@ -1803,13 +1892,24 @@ struct iOSContentView: View {
             .onChange(of: searchText) { _, newValue in
                 recentSearchDebounceTask?.cancel()
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let eng = activeEngineFilter
                 if trimmed.isEmpty {
-                    Task { await client.searchRecentChats(query: "", reset: true) }
+                    Task { await client.searchRecentChats(query: "", engine: eng, reset: true) }
                 } else {
                     recentSearchDebounceTask = Task {
                         try? await Task.sleep(nanoseconds: 180_000_000)
                         guard !Task.isCancelled else { return }
-                        await client.searchRecentChats(query: trimmed, reset: true)
+                        await client.searchRecentChats(query: trimmed, engine: eng, reset: true)
+                    }
+                }
+            }
+            .onChange(of: activeEngineFilter) { _, newEngine in
+                Task { await client.loadEngineRecentChats(engine: newEngine, reset: true) }
+                let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    recentSearchDebounceTask?.cancel()
+                    recentSearchDebounceTask = Task {
+                        await client.searchRecentChats(query: trimmed, engine: newEngine, reset: true)
                     }
                 }
             }
@@ -2951,14 +3051,8 @@ struct iOSContentView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(Color.green.opacity(0.85))
                     }
-                    if chat.isClaudeCode && !showProject {
-                        Text("Claude")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(claudeBrandAccent)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(claudeBrandAccent.opacity(0.16))
-                            .clipShape(Capsule())
+                    if !showProject {
+                        EngineBadge(engine: chat.resolvedEngine)
                     }
                     Text(chat.title)
                         .font(.system(size: 14, weight: chat.isCompleted ? .semibold : .regular))
@@ -3000,7 +3094,11 @@ struct iOSContentView: View {
                         }
                         .buttonStyle(.plain)
                     } else if chat.isWaiting {
-                        Text("Waiting for reply")
+                        // Carry the age: a bare "Waiting for reply" that never changes reads as a hung row.
+                        Text({
+                            let age = formatRelativeTime(chat.lastModifiedAt)
+                            return age.isEmpty || age == "now" ? "Waiting for reply" : "Waiting \(age)"
+                        }())
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 7)
@@ -3021,15 +3119,7 @@ struct iOSContentView: View {
                             Text(chat.projectName)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(phaseColor(chat.phase))
-                            if chat.isClaudeCode {
-                                Text("Claude")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(claudeBrandAccent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(claudeBrandAccent.opacity(0.16))
-                                    .clipShape(Capsule())
-                            }
+                            EngineBadge(engine: chat.resolvedEngine)
                         }
                         if let badge = draftBadge, unsentCount == 0 {
                             Text(badge)
@@ -4100,15 +4190,7 @@ struct iOSProjectChatsView: View {
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.16))
                                         }
-                                        if chat.isClaudeCode {
-                                            Text("Claude")
-                                                .font(.system(size: 9.5, weight: .bold))
-                                                .foregroundStyle(claudeBrandAccent)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(claudeBrandAccent.opacity(0.16))
-                                                .clipShape(Capsule())
-                                        }
+                                        EngineBadge(engine: chat.resolvedEngine)
                                         Text(chat.title)
                                             .font(.system(size: 14))
                                             .foregroundStyle(AGYTheme.textPrimary)
@@ -4258,9 +4340,17 @@ struct iOSProjectChatsView: View {
 struct iOSChatDetailView: View {
     let chat: WatchChatItem
 
+    /// Live polls stay cheap at 14 turns; "Load earlier" walks back to the bridge ceiling.
+    static let baseHistoryDepth = 14
+    static let maxHistoryDepth = 60
+    static let historyDepthStep = 20
+
     @ObservedObject var client = iOSBridgeClient.shared
     @FocusState private var isComposerFocused: Bool
     @State private var messages: [WatchMessage] = []
+    @State private var historyDepth: Int = iOSChatDetailView.baseHistoryDepth
+    @State private var isLoadingEarlier = false
+    @State private var reachedHistoryStart = false
     @State private var liveThinking: String = ""
     @State private var liveTools: [String] = []
     @State private var isThinkingExpanded = true
@@ -4496,15 +4586,7 @@ struct iOSChatDetailView: View {
                         .background(AGYTheme.accent.opacity(0.16))
                         .clipShape(Capsule())
                     }
-                    if liveChat.isClaudeCode {
-                        Text("Claude")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(claudeBrandAccent)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(claudeBrandAccent.opacity(0.16))
-                            .clipShape(Capsule())
-                    }
+                    EngineBadge(engine: liveChat.resolvedEngine, hPadding: 5.5, vPadding: 1.5)
                     Text(client.isConnected ? "\(liveChat.projectName) · \(effectivePhaseLabel)" : "Offline · auto-saved")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(client.isConnected ? AGYTheme.textSecondary : .orange)
@@ -4737,6 +4819,9 @@ struct iOSChatDetailView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, 24)
                             } else {
+                                if canLoadEarlierMessages {
+                                    loadEarlierMessagesButton(proxy: proxy)
+                                }
                                 let lastAssistantMsgId = messages.last(where: {
                                     !$0.isUser && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 })?.id
@@ -5075,6 +5160,11 @@ struct iOSChatDetailView: View {
                                 liveThinkingCard
                                     .id("live-thinking")
                             }
+
+                            // Zero-height tail target for the jump-to-bottom button
+                            Color.clear
+                                .frame(height: 1)
+                                .id(AGYChatBottomAnchorID)
                         }
                         .padding(.leading, 12)
                         .padding(.trailing, 14)
@@ -5091,6 +5181,9 @@ struct iOSChatDetailView: View {
                     )
                     .overlay(alignment: .trailing) {
                         AGYChatScrollbarOverlay(controller: scrollController)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        jumpToBottomButton(proxy: proxy)
                     }
                     .onAppear {
                         performInitialScrollPositionIfNeeded(proxy: proxy)
@@ -6876,8 +6969,76 @@ struct iOSChatDetailView: View {
         return merged
     }
 
+    private var canLoadEarlierMessages: Bool {
+        // A short thread came back whole, so only offer history once a full window is on screen
+        !reachedHistoryStart && messages.count >= Self.baseHistoryDepth
+    }
+
+    @ViewBuilder
+    private func loadEarlierMessagesButton(proxy: ScrollViewProxy) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task { await loadEarlierMessages(proxy: proxy) }
+        } label: {
+            HStack(spacing: 7) {
+                if isLoadingEarlier {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                Text(isLoadingEarlier ? "Loading history" : "Load earlier messages")
+                    .font(.system(size: 12.5, weight: .semibold))
+            }
+            .foregroundStyle(AGYTheme.textSecondary)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
+            .background(AGYTheme.surfaceElevated)
+            .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isLoadingEarlier)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 2)
+        .id("load-earlier-history")
+    }
+
+    /// Pulls an older slice of the same thread and splices it above what is already on screen,
+    /// keeping the reader's position on the message that used to be at the top.
+    private func loadEarlierMessages(proxy: ScrollViewProxy) async {
+        guard !isLoadingEarlier, !reachedHistoryStart else { return }
+        let nextDepth = min(historyDepth + Self.historyDepthStep, Self.maxHistoryDepth)
+        guard nextDepth > historyDepth else {
+            reachedHistoryStart = true
+            return
+        }
+        isLoadingEarlier = true
+        defer { isLoadingEarlier = false }
+
+        guard let stream = await client.fetchChatStream(chatId: chat.id, limit: nextDepth) else { return }
+        let deeper = stream.messages
+        historyDepth = nextDepth
+        if deeper.count < nextDepth || nextDepth >= Self.maxHistoryDepth {
+            reachedHistoryStart = true
+        }
+        let anchorId = messages.first?.id
+        let merged = Self.mergeSessionMessages(existing: deeper, incoming: messages)
+        guard merged != messages else { return }
+        didPositionInitialMessages = true
+        messages = merged
+        guard let anchorId else { return }
+        DispatchQueue.main.async {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                proxy.scrollTo(anchorId, anchor: .top)
+            }
+        }
+    }
+
     private func loadMessages(forceFresh: Bool = false) async {
-        let result = await client.fetchChatStreamDelta(chatId: chat.id, limit: 14, useETag: !forceFresh)
+        let result = await client.fetchChatStreamDelta(chatId: chat.id, limit: Self.baseHistoryDepth, useETag: !forceFresh)
         switch result {
         case .notModified:
             if let since = self.awaitingAgentResponseSince {
@@ -7174,6 +7335,46 @@ struct iOSChatDetailView: View {
             || effectiveAgentError != nil
             || !queuedMessages.isEmpty
             || !chatOutbox.isEmpty
+    }
+
+    /// Floating round button that drops the chat straight to the newest message.
+    @ViewBuilder
+    private func jumpToBottomButton(proxy: ScrollViewProxy) -> some View {
+        let shouldShow = scrollController.isScrollable && scrollController.distanceFromBottom > 160
+
+        Button {
+            scrollChatToBottom(proxy: proxy)
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(AGYTheme.textPrimary)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(AGYTheme.surfaceElevated.opacity(0.97)))
+                .overlay(Circle().strokeBorder(AGYTheme.border, lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 16)
+        .padding(.bottom, 12)
+        .opacity(shouldShow ? 1 : 0)
+        .scaleEffect(shouldShow ? 1 : 0.72)
+        .allowsHitTesting(shouldShow)
+        .animation(.spring(response: 0.3, dampingFraction: 0.78), value: shouldShow)
+        .accessibilityLabel("Scroll to newest message")
+    }
+
+    private func scrollChatToBottom(proxy: ScrollViewProxy) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        scrollController.noteUserInteraction()
+        withAnimation(.easeOut(duration: 0.26)) {
+            proxy.scrollTo(AGYChatBottomAnchorID, anchor: .bottom)
+        }
+        // Lazy rows below the viewport may still be measuring, so settle on the real end after the animation.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard scrollController.distanceFromBottom > 2 else { return }
+            proxy.scrollTo(AGYChatBottomAnchorID, anchor: .bottom)
+            scrollController.scrollTo(fraction: 1)
+        }
     }
 
     private func scrollToInitialTarget(proxy: ScrollViewProxy) {
@@ -10358,6 +10559,40 @@ struct iOSSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                if !client.desktopClients.isEmpty {
+                    Section {
+                        ForEach(client.desktopClients) { desktopClient in
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(desktopClient.isRunning == true ? Color.green : Color.secondary.opacity(0.4))
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(desktopClient.label)
+                                    Text(desktopClient.accountLabel)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if desktopClient.isRunning == true {
+                                    Text(desktopClient.isFrontmost == true ? "Active" : "Online")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Button("Wake") {
+                                        Task { await client.launchDesktopClient(id: desktopClient.id) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Antigravity Clients")
+                    } footer: {
+                        Text("All clients share the same projects and chat logs. Replies, approvals and new chats go to whichever client already has the chat open, so nothing needs to be switched here.")
+                    }
+                }
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -12963,6 +13198,9 @@ private struct AGYArtifactsAndDiffSheet: View {
 
 // MARK: - Interactive Right-Edge Chat Scrollbar
 
+/// Tail element of the chat list, used as the jump-to-bottom scroll target.
+private let AGYChatBottomAnchorID = "chat-bottom-anchor"
+
 private final class AGYChatScrollController: ObservableObject {
     weak var scrollView: UIScrollView?
     @Published var progress: CGFloat = 1.0
@@ -12970,8 +13208,14 @@ private final class AGYChatScrollController: ObservableObject {
     @Published var isScrollable: Bool = false
     @Published var isActivelyScrolling: Bool = false
     @Published var isDraggingThumb: Bool = false
+    /// Points still left below the viewport. Drives the jump-to-bottom button.
+    @Published var distanceFromBottom: CGFloat = 0
 
     private(set) var hasUserInteracted: Bool = false
+
+    func noteUserInteraction() {
+        hasUserInteracted = true
+    }
 
     private struct ViewportLockState {
         let oldViewportTop: CGFloat
@@ -13156,11 +13400,15 @@ private final class AGYChatScrollController: ObservableObject {
         let newProgress = scrollableHeight > 0 ? min(max(rawOffset / scrollableHeight, 0), 1) : 1
         let totalHeight = max(contentHeight + insetTop + insetBottom, viewportHeight, 1)
         let newThumbFraction = min(max(viewportHeight / totalHeight, 0.08), 0.72)
+        let newDistanceFromBottom = max(0, scrollableHeight - rawOffset)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if self.isScrollable != newScrollable {
                 self.isScrollable = newScrollable
+            }
+            if abs(self.distanceFromBottom - newDistanceFromBottom) > 2 {
+                self.distanceFromBottom = newDistanceFromBottom
             }
             if abs(self.thumbFraction - newThumbFraction) > 0.004 {
                 self.thumbFraction = newThumbFraction
@@ -13199,6 +13447,7 @@ private final class AGYChatScrollController: ObservableObject {
         if abs(progress - clamped) > 0.0005 {
             progress = clamped
         }
+        distanceFromBottom = max(0, scrollableHeight - lastRawOffset)
     }
 }
 

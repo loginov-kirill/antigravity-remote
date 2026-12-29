@@ -175,6 +175,8 @@ struct ChatActivity: Identifiable, Equatable {
     var isPinned: Bool = false
     var colorTag: String? = nil
     var isDone: Bool = false
+    /// Scheduled run or a session a program opened on the person's behalf (see `ClaudeCodeMonitor.looksAgentLaunched`).
+    var isAutomation: Bool = false
     var runtimeSource: ChatRuntimeSource = .mac
     var remoteConversationId: String? = nil
 

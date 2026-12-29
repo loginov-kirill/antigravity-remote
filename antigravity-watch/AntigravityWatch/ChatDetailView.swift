@@ -75,15 +75,7 @@ struct ChatDetailView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(statusColor)
                                 .lineLimit(1)
-                            if liveChat.isClaudeCode {
-                                Text("Claude")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .padding(.horizontal, 3.5)
-                                    .padding(.vertical, 0.5)
-                                    .background(Color(red: 0.94, green: 0.58, blue: 0.38).opacity(0.24))
-                                    .foregroundStyle(Color(red: 0.96, green: 0.64, blue: 0.44))
-                                    .clipShape(Capsule())
-                            }
+                            WatchEngineBadge(engine: liveChat.resolvedEngine)
                             Spacer(minLength: 2)
                             Text(liveChat.phaseLabel)
                                 .font(.system(size: 9))

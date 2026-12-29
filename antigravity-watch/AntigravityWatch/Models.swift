@@ -24,6 +24,14 @@ enum AgentEngine: String, CaseIterable, Codable, Identifiable, Hashable {
         self == .claudeCode ? .antigravity : .claudeCode
     }
 
+    /// Accent used by the engine badge on iPhone, Watch and the chat headers.
+    var badgeRGB: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .antigravity: return (0.28, 0.68, 1.0)
+        case .claudeCode:  return (0.94, 0.58, 0.38)
+        }
+    }
+
     static func from(_ raw: String?, chatId: String? = nil) -> AgentEngine {
         if let cid = chatId, cid.hasPrefix("cc:") {
             return .claudeCode
@@ -90,6 +98,28 @@ struct PhoneOpenChatRequest: Codable, Equatable {
     let tsMs: Int64?
 }
 
+/// One Antigravity Desktop client on the Mac (one signed-in account).
+///
+/// Clients share projects and chat logs, and the Mac routes every action to whichever client
+/// already has the chat open, so the phone never has to pick one. This is status only: it shows
+/// which accounts are live and lets a stopped client be woken remotely.
+struct DesktopClientInfo: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let label: String
+    let color: String?
+    let account: String?
+    let isPrimary: Bool?
+    let isRunning: Bool?
+    let isFrontmost: Bool?
+    let devToolsPort: Int?
+    let sharesChats: Bool?
+
+    var accountLabel: String {
+        let trimmed = (account ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Not signed in" : trimmed
+    }
+}
+
 struct WatchStatusResponse: Codable {
     let ok: Bool
     let seq: Int64?
@@ -118,8 +148,11 @@ struct WatchStatusResponse: Codable {
     let pinnedChats: [WatchChatItem]?
     let labeledChats: [WatchChatItem]?
     let recentChatsTotal: Int?
+    let antigravityRecentChatsTotal: Int?
+    let claudeRecentChatsTotal: Int?
     let archivedChatsTotal: Int?
     let projects: [WatchProjectGroup]?
+    let clients: [DesktopClientInfo]?
     let chatColors: [String: String]?
     let chatDone: [String: Bool]?
     let walkTalkActive: Bool?

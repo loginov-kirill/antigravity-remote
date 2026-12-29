@@ -372,10 +372,18 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     @Published var pinnedChats: [WatchChatItem] = []
     @Published var labeledChats: [WatchChatItem] = []
     @Published var recentChatsTotal = 0
+    @Published var antigravityRecentChatsTotal: Int? = nil
+    @Published var claudeRecentChatsTotal: Int? = nil
+    /// Antigravity Desktop clients on the Mac, one per signed-in account (status only).
+    @Published var desktopClients: [DesktopClientInfo] = []
     @Published var hasMoreRecentChats = false
     @Published var isLoadingMoreRecentChats = false
     @Published var lastRecentLoadFailed = false
     @Published var recentPaginationRetryTick = 0
+    @Published var engineRecentChats: [WatchChatItem] = []
+    @Published var engineRecentTotal = 0
+    @Published var hasMoreEngineRecentChats = false
+    @Published var isLoadingEngineRecentChats = false
     @Published var searchedRecentChats: [WatchChatItem] = []
     @Published var searchedRecentTotal = 0
     @Published var hasMoreSearchedRecentChats = false
@@ -514,8 +522,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var hasRestoredUnverifiedBootRecentTail: Bool = false
     private var inFlightLoadMoreRecentTask: Task<Bool, Never>?
     private var searchedRecentQuery: String = ""
+    private var searchedRecentEngine: AgentEngine? = nil
     private var searchedRecentNextOffset: Int = 0
     private var searchedRecentGeneration: Int = 0
+    private var engineRecentFilter: AgentEngine? = nil
+    private var engineRecentNextOffset: Int = 0
+    private var engineRecentGeneration: Int = 0
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var bgGracePollTask: Task<Void, Never>?
     private var deferredBecomeActiveWorkItem: DispatchWorkItem?
@@ -610,11 +622,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     private func rebuildChatLookupCache() {
         var map: [String: WatchChatItem] = [:]
-        map.reserveCapacity(deepLinkedChatsById.count + activeChats.count + recentChats.count + searchedRecentChats.count + pinnedChats.count + archivedChats.count + 32)
+        map.reserveCapacity(deepLinkedChatsById.count + activeChats.count + recentChats.count + engineRecentChats.count + searchedRecentChats.count + pinnedChats.count + archivedChats.count + 32)
         for (cid, item) in deepLinkedChatsById {
             map[cid] = item
         }
         for item in archivedChats {
+            map[item.id] = item
+        }
+        for item in engineRecentChats {
             map[item.id] = item
         }
         for item in searchedRecentChats {
@@ -1983,6 +1998,29 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         } catch {
             return false
         }
+    }
+
+    // MARK: - Desktop Clients
+
+    /// Wakes (or focuses) one Antigravity Desktop client on the Mac.
+    ///
+    /// Chats and projects are shared across clients and the Mac routes actions by itself, so this
+    /// is only needed when a client is closed and its account should come back online.
+    @discardableResult
+    func launchDesktopClient(id: String) async -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let body = try? JSONSerialization.data(withJSONObject: ["id": trimmed, "activate": true])
+        guard let result = await performActionWithCloudFailover(
+            pathAndQuery: "/api/clients/launch",
+            body: body,
+            timeout: 10.0
+        ) else {
+            return false
+        }
+        guard (200..<300).contains(result.http.statusCode) else { return false }
+        await refreshStatus()
+        return true
     }
 
     // MARK: - Shared Store Sync (Widgets & Share Extension)
@@ -3491,6 +3529,18 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             changed = true
         }
         if self.recentChatsTotal != nextTotal { self.recentChatsTotal = nextTotal; changed = true }
+        if let agyTotal = decoded.antigravityRecentChatsTotal, self.antigravityRecentChatsTotal != agyTotal {
+            self.antigravityRecentChatsTotal = agyTotal
+            changed = true
+        }
+        if let ccTotal = decoded.claudeRecentChatsTotal, self.claudeRecentChatsTotal != ccTotal {
+            self.claudeRecentChatsTotal = ccTotal
+            changed = true
+        }
+        if let clients = decoded.clients, self.desktopClients != clients {
+            self.desktopClients = clients
+            changed = true
+        }
         if let archivedTotal = decoded.archivedChatsTotal, self.archivedChatsTotal != archivedTotal {
             self.archivedChatsTotal = archivedTotal
         }
@@ -4156,6 +4206,18 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             snapshotChanged = true
         }
         if self.recentChatsTotal != nextTotal { self.recentChatsTotal = nextTotal; snapshotChanged = true }
+        if let agyTotal = decoded.antigravityRecentChatsTotal, self.antigravityRecentChatsTotal != agyTotal {
+            self.antigravityRecentChatsTotal = agyTotal
+            snapshotChanged = true
+        }
+        if let ccTotal = decoded.claudeRecentChatsTotal, self.claudeRecentChatsTotal != ccTotal {
+            self.claudeRecentChatsTotal = ccTotal
+            snapshotChanged = true
+        }
+        if let clients = decoded.clients, self.desktopClients != clients {
+            self.desktopClients = clients
+            snapshotChanged = true
+        }
         if let archivedTotal = decoded.archivedChatsTotal, self.archivedChatsTotal != archivedTotal {
             self.archivedChatsTotal = archivedTotal
         }
@@ -4257,7 +4319,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private func fetchRecentChatsPageWithFailover(
         offset: Int,
         limit: Int,
-        query: String? = nil
+        query: String? = nil,
+        engine: AgentEngine? = nil
     ) async -> RecentChatsPageResponse? {
         var candidates = readSyncCandidateBaseURLs()
         if candidates.isEmpty && remoteBaseURLString.isEmpty {
@@ -4275,6 +4338,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             ]
             if !trimmedQuery.isEmpty {
                 items.append(URLQueryItem(name: "q", value: trimmedQuery))
+            }
+            if let engine {
+                items.append(URLQueryItem(name: "engine", value: engine.rawValue))
             }
             comps?.queryItems = items
             guard let url = comps?.url else { continue }
@@ -4377,11 +4443,98 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         Task { _ = await loadMoreRecentChats() }
     }
 
-    func searchRecentChats(query: String, reset: Bool = true, pageSize: Int = 50) async {
+    func recentChatsTotal(for engine: AgentEngine?) -> Int {
+        guard let engine else { return recentChatsTotal }
+        if engineRecentFilter == engine, engineRecentTotal > 0 {
+            return engineRecentTotal
+        }
+        switch engine {
+        case .antigravity:
+            return antigravityRecentChatsTotal ?? recentChats.filter { $0.resolvedEngine == .antigravity }.count
+        case .claudeCode:
+            return claudeRecentChatsTotal ?? recentChats.filter { $0.resolvedEngine == .claudeCode }.count
+        }
+    }
+
+    func loadEngineRecentChats(engine: AgentEngine?, reset: Bool = true, pageSize: Int = 50) async {
+        guard let engine else {
+            engineRecentGeneration &+= 1
+            engineRecentFilter = nil
+            engineRecentNextOffset = 0
+            if !engineRecentChats.isEmpty { engineRecentChats = [] }
+            if engineRecentTotal != 0 { engineRecentTotal = 0 }
+            if hasMoreEngineRecentChats { hasMoreEngineRecentChats = false }
+            if isLoadingEngineRecentChats { isLoadingEngineRecentChats = false }
+            return
+        }
+
+        if !reset {
+            guard hasMoreEngineRecentChats, !isLoadingEngineRecentChats, engineRecentFilter == engine else {
+                return
+            }
+        }
+
+        let gen: Int
+        let offset: Int
+        if reset || engineRecentFilter != engine {
+            engineRecentGeneration &+= 1
+            gen = engineRecentGeneration
+            engineRecentFilter = engine
+            engineRecentNextOffset = 0
+            offset = 0
+        } else {
+            gen = engineRecentGeneration
+            offset = engineRecentNextOffset
+        }
+
+        isLoadingEngineRecentChats = true
+        defer {
+            if self.engineRecentGeneration == gen {
+                self.isLoadingEngineRecentChats = false
+            }
+        }
+
+        guard let decoded = await fetchRecentChatsPageWithFailover(offset: offset, limit: pageSize, engine: engine) else {
+            return
+        }
+        guard self.engineRecentGeneration == gen else { return }
+
+        let activeIds = Set(activeChats.map(\.id))
+        let archivedIds = Set(locallyArchivedAt.keys)
+        let effectiveMap: [String: String]? = hasReceivedServerChatColors ? serverChatColors : nil
+        let sanitizedItems = decoded.chats
+            .filter { $0.resolvedEngine == engine && !activeIds.contains($0.id) && !archivedIds.contains($0.id) }
+            .map { sanitizeRecentPageItem($0, effectiveColorMap: effectiveMap) }
+
+        engineRecentNextOffset = offset + decoded.chats.count
+        if offset == 0 {
+            engineRecentChats = sanitizedItems
+        } else {
+            let existing = Set(engineRecentChats.map(\.id))
+            let newItems = sanitizedItems.filter { !existing.contains($0.id) }
+            if !newItems.isEmpty {
+                engineRecentChats.append(contentsOf: newItems)
+            }
+        }
+        hasMoreEngineRecentChats = decoded.hasMore && !decoded.chats.isEmpty
+        engineRecentTotal = hasMoreEngineRecentChats
+            ? max(decoded.total, engineRecentChats.count)
+            : engineRecentChats.count
+        switch engine {
+        case .antigravity:
+            antigravityRecentChatsTotal = engineRecentTotal
+        case .claudeCode:
+            claudeRecentChatsTotal = engineRecentTotal
+        }
+        rebuildChatLookupCache()
+    }
+
+    func searchRecentChats(query: String, engine: AgentEngine? = nil, reset: Bool = true, pageSize: Int = 50) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             searchedRecentGeneration &+= 1
             searchedRecentQuery = ""
+            searchedRecentEngine = nil
             searchedRecentNextOffset = 0
             if !searchedRecentChats.isEmpty { searchedRecentChats = [] }
             if searchedRecentTotal != 0 { searchedRecentTotal = 0 }
@@ -4391,17 +4544,21 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         if !reset {
-            guard hasMoreSearchedRecentChats, !isLoadingSearchedRecentChats, searchedRecentQuery == trimmed else {
+            guard hasMoreSearchedRecentChats,
+                  !isLoadingSearchedRecentChats,
+                  searchedRecentQuery == trimmed,
+                  searchedRecentEngine == engine else {
                 return
             }
         }
 
         let gen: Int
         let offset: Int
-        if reset || searchedRecentQuery != trimmed {
+        if reset || searchedRecentQuery != trimmed || searchedRecentEngine != engine {
             searchedRecentGeneration &+= 1
             gen = searchedRecentGeneration
             searchedRecentQuery = trimmed
+            searchedRecentEngine = engine
             searchedRecentNextOffset = 0
             offset = 0
         } else {
@@ -4416,7 +4573,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         }
 
-        guard let decoded = await fetchRecentChatsPageWithFailover(offset: offset, limit: pageSize, query: trimmed) else {
+        guard let decoded = await fetchRecentChatsPageWithFailover(offset: offset, limit: pageSize, query: trimmed, engine: engine) else {
             return
         }
         guard self.searchedRecentGeneration == gen else { return }
@@ -7333,6 +7490,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
         self.todayChats = self.todayChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
         self.labeledChats = self.labeledChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+        if !self.engineRecentChats.isEmpty {
+            self.engineRecentChats = self.engineRecentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
+        }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withPinned(targetPinned) : $0 }
         }
@@ -7416,6 +7576,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
         self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
         self.todayChats = self.todayChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        if !self.engineRecentChats.isEmpty {
+            self.engineRecentChats = self.engineRecentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
+        }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withColorTag(normalizedTarget) : $0 }
         }
@@ -7501,6 +7664,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         self.activeChats = self.activeChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
         self.recentChats = self.recentChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
         self.todayChats = self.todayChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        if !self.engineRecentChats.isEmpty {
+            self.engineRecentChats = self.engineRecentChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
+        }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats = self.searchedRecentChats.map { $0.id == chatId ? $0.withDone(done) : $0 }
         }
@@ -7579,6 +7745,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         self.activeChats.removeAll { $0.id == chatId }
         self.recentChats.removeAll { $0.id == chatId }
         self.todayChats.removeAll { $0.id == chatId }
+        if !self.engineRecentChats.isEmpty {
+            self.engineRecentChats.removeAll { $0.id == chatId }
+        }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats.removeAll { $0.id == chatId }
         }
@@ -7797,6 +7966,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         self.activeChats.removeAll { $0.id == chatId }
         self.recentChats.removeAll { $0.id == chatId }
         self.todayChats.removeAll { $0.id == chatId }
+        if !self.engineRecentChats.isEmpty {
+            self.engineRecentChats.removeAll { $0.id == chatId }
+        }
         if !self.searchedRecentChats.isEmpty {
             self.searchedRecentChats.removeAll { $0.id == chatId }
         }

@@ -73,7 +73,7 @@ struct AntigravityLockScreenWidgetView: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 18, weight: .bold))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Antigravity")
+                    Text("Agents")
                         .font(.caption.weight(.bold))
                         .lineLimit(1)
                     Text("New Chat")

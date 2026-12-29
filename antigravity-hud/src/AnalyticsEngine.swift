@@ -119,14 +119,15 @@ actor AnalyticsEngine {
         return appSupport.appendingPathComponent("analytics.db").path
     }()
 
-    private let candidateDataDirs: [String] = {
+    /// Every client profile's conversation store plus the headless CLI store, which analytics
+    /// counts too but the live HUD ignores.
+    private var candidateDataDirs: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return [
-            "\(home)/.gemini/antigravity",
-            "\(home)/.gemini/antigravity-ide",
-            "\(home)/.gemini/antigravity-cli"
-        ]
-    }()
+        var dirs = AntigravityProfiles.shared.dataRoots()
+        let cliDir = "\(home)/.gemini/antigravity-cli"
+        if !dirs.contains(cliDir) { dirs.append(cliDir) }
+        return dirs
+    }
 
     private init() {}
 
