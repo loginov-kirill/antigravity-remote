@@ -83,10 +83,74 @@ describe('groupTranscript', () => {
     expect(group.items.map((i) => i.id)).toEqual(['t1', 'a', 'b']);
   });
 
-  it('starts a new group after every answer', () => {
-    const blocks = groupTranscript([tool('a'), answer('m1'), tool('b'), thinking('t'), answer('m2')]);
+  it('keeps only the closing answer of a turn in the open', () => {
+    const blocks = groupTranscript([
+      user('u1'),
+      { ...notice('start'), text: 'Started Claude Code 2.1' },
+      answer('note1'),
+      tool('a'),
+      answer('note2'),
+      tool('b'),
+      thinking('t'),
+      answer('final'),
+      result('r'),
+    ]);
+    expect(blocks.map((b) => b.kind)).toEqual(['user', 'activity', 'assistant', 'result']);
+    expect(activity(blocks[1]).steps.map((s) => s.item.id)).toEqual(['start', 'note1', 'a', 'note2', 'b', 't']);
+    expect(blocks[2]!.key).toBe('final');
+  });
+
+  it('starts over after each user message and each result', () => {
+    const blocks = groupTranscript([tool('a'), answer('m1'), result('r1'), tool('b'), answer('m2'), user('u'), answer('m3')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant', 'result', 'activity', 'assistant', 'user', 'assistant']);
+  });
+
+  it('folds the latest note while the agent works on, and shows it when nothing followed', () => {
+    const items = [user('u'), tool('a'), answer('m'), tool('b')];
+    expect(groupTranscript(items, true).map((b) => b.kind)).toEqual(['user', 'activity']);
+    expect(groupTranscript(items, false).map((b) => b.kind)).toEqual(['user', 'activity', 'assistant']);
+    // A text that may still turn out to be the answer stays in view.
+    expect(groupTranscript(items.slice(0, 3), true).map((b) => b.kind)).toEqual(['user', 'activity', 'assistant']);
+  });
+
+  it('adds the work after the closing answer to the list above it', () => {
+    const blocks = groupTranscript([user('u'), tool('a'), answer('m'), tool('b'), tool('c'), result('r')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['user', 'activity', 'assistant', 'result']);
+    expect(activity(blocks[1]).steps.map((s) => s.item.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('starts a new turn when a restarted process goes on to work, and only then', () => {
+    const items = [tool('a'), answer('m'), notice('init')];
+    expect(groupTranscript(items).map((b) => b.kind)).toEqual(['activity', 'assistant']);
+    expect(groupTranscript([...items, tool('b'), answer('m2')]).map((b) => b.kind)).toEqual([
+      'activity',
+      'assistant',
+      'activity',
+      'assistant',
+    ]);
+  });
+
+  it('folds an error the agent got past and counts it', () => {
+    const past = groupTranscript([tool('a'), notice('e', 'error'), tool('b'), answer('m')]);
+    expect(past.map((b) => b.kind)).toEqual(['activity', 'assistant']);
+    expect(summarizeActivity(activity(past[0])).failed).toBe(1);
+    expect(groupTranscript([tool('a'), notice('e', 'error')]).map((b) => b.kind)).toEqual(['activity', 'notice']);
+  });
+
+  it('keeps an answer that arrives in several texts together', () => {
+    const blocks = groupTranscript([tool('a'), answer('m1'), answer('m2')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant', 'assistant']);
+  });
+
+  it('leaves the words before a question to the user in view', () => {
+    const blocks = groupTranscript([tool('a'), answer('why'), tool('q', 0, { name: 'AskUserQuestion' }), answer('m')], true);
     expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant', 'activity', 'assistant']);
-    expect(activity(blocks[2]).steps.map((s) => s.item.id)).toEqual(['b', 't']);
+  });
+
+  it('shows a passing notice only until the turn moves on', () => {
+    const mode: NoticeItem = { ...notice('n'), code: 'permission_mode', text: 'Permission mode: Plan' };
+    expect(groupTranscript([tool('a'), mode], true).map((b) => b.kind)).toEqual(['activity', 'notice']);
+    expect(groupTranscript([tool('a'), mode, tool('b')], true).map((b) => b.kind)).toEqual(['activity']);
   });
 
   it('leaves out a notice the mirror emptied, without splitting the group', () => {
@@ -113,10 +177,12 @@ describe('groupTranscript', () => {
   it('names a group of nothing but task reports for what it is', () => {
     const group = activity(groupTranscript([answer('m'), { ...notice('n'), code: 'task', text: 'Task task-9 canceled.' }])[1]);
     expect(activityLine(summarizeActivity(group))).toBe('1 background task update');
+    const start = activity(groupTranscript([{ ...notice('i'), text: 'Started Claude Code 2.1 · 30 tools' }, answer('m')])[0]);
+    expect(activityLine(summarizeActivity(start))).toBe('Session started');
   });
 
-  it('splits groups on notices and user messages', () => {
-    const blocks = groupTranscript([tool('a'), notice('n'), tool('b'), user('u'), tool('c')]);
+  it('splits groups on an interruption and on user messages', () => {
+    const blocks = groupTranscript([tool('a'), { ...notice('n'), code: 'interrupted' }, tool('b'), user('u'), tool('c')]);
     expect(blocks.map((b) => b.kind)).toEqual(['activity', 'notice', 'activity', 'user', 'activity']);
   });
 
@@ -162,9 +228,9 @@ describe('groupTranscript', () => {
       tool('late', 0, { parentToolUseId: 'T1' }),
       tool('own', 0),
     ]);
-    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant', 'activity']);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant']);
     expect(activity(blocks[0]).steps[0]!.children.map((s) => s.item.id)).toEqual(['late']);
-    expect(activity(blocks[2]).steps.map((s) => s.item.id)).toEqual(['own']);
+    expect(activity(blocks[0]).steps.map((s) => s.item.id)).toEqual(['task', 'own']);
   });
 
   it('shows subagent work at the top level when its parent step is not loaded', () => {
@@ -252,6 +318,11 @@ describe('summarizeActivity and activityLine', () => {
     expect(activityLine(summary)).toBe('Worked for 42s · 6 tools · 2 edits · 1 subagent · 1 failed · 1 denied');
   });
 
+  it('leaves notices out of the clock', () => {
+    const group = activity(groupTranscript([notice('init', 'info', 0), tool('a', 90_000_000, { elapsedMs: 2000 }), notice('n', 'info', 180_000_000)])[0]);
+    expect(summarizeActivity(group).durationMs).toBe(2000);
+  });
+
   it('uses the last step when no answer followed', () => {
     const group = activity(groupTranscript([tool('a', 1000), tool('b', 3000, { elapsedMs: 2500 })])[0]);
     expect(summarizeActivity(group).durationMs).toBe(4500);
@@ -300,7 +371,9 @@ describe('live card helpers', () => {
     expect(needsTrailingThinkingCard([], 'running')).toBe(true);
     expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'running')).toBe(true);
     expect(needsTrailingThinkingCard(groupTranscript([user('u1'), answer('a1')]), 'running')).toBe(true);
-    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), notice('n1')]), 'running')).toBe(true);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), notice('n1', 'error')]), 'running')).toBe(true);
+    // A quiet notice opens the group, and the group is the live card.
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), notice('n1')], true), 'running')).toBe(false);
     expect(needsTrailingThinkingCard(groupTranscript([user('u1'), answer('a1'), result('r1')]), 'running')).toBe(true);
 
     // Already handled by the trailing live ActivityGroup or actively streaming prose.

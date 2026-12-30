@@ -38,13 +38,13 @@ const RELEASE_DISTANCE = 24;
 const LOAD_OLDER_DISTANCE = 260;
 
 /** Group the transcript and keep the identity of every block that did not change. */
-function useBlocks(items: TranscriptItem[]): Block[] {
+function useBlocks(items: TranscriptItem[], live: boolean): Block[] {
   const previous = useRef<Block[]>([]);
   return useMemo(() => {
-    const next = reconcileBlocks(previous.current, groupTranscript(items));
+    const next = reconcileBlocks(previous.current, groupTranscript(items, live));
     previous.current = next;
     return next;
-  }, [items]);
+  }, [items, live]);
 }
 
 interface BlockViewProps {
@@ -62,6 +62,8 @@ interface BlockViewProps {
   files: readonly TurnFileChange[] | undefined;
   /** Where the review panel can show those files, or null when it cannot. */
   reviewWorkspaceId: Id | null;
+  /** An item inside this activity block that a search hit points at. */
+  revealId: Id | null;
 }
 
 const BlockView = memo(function BlockView({
@@ -75,6 +77,7 @@ const BlockView = memo(function BlockView({
   canRetry,
   files,
   reviewWorkspaceId,
+  revealId,
 }: BlockViewProps) {
   switch (block.kind) {
     case 'user':
@@ -82,7 +85,7 @@ const BlockView = memo(function BlockView({
     case 'assistant':
       return <AssistantMessage item={block.item} sessionId={sessionId} live={isLive(phase)} selectable={selectable} />;
     case 'activity':
-      return <ActivityGroup block={block} phase={phase} isLast={isLast} activity={activity} todos={todos} />;
+      return <ActivityGroup block={block} phase={phase} isLast={isLast} activity={activity} todos={todos} revealId={revealId} />;
     case 'notice':
       return <NoticeLine item={block.item} sessionId={sessionId} canRetry={canRetry} />;
     case 'result':
@@ -90,9 +93,13 @@ const BlockView = memo(function BlockView({
   }
 });
 
-/** The transcript item a block stands for, so a search hit or the minimap can find it on screen. */
-function anchorItemId(block: Block): Id {
-  return block.kind === 'activity' ? (block.items[0]?.id ?? block.key) : block.item.id;
+/** The transcript item a block stands for, so a search hit can find it on screen. Steps of a group carry their own. */
+function anchorItemId(block: Block): Id | undefined {
+  return block.kind === 'activity' ? undefined : block.item.id;
+}
+
+function holds(block: Block, itemId: Id | null): boolean {
+  return itemId !== null && block.kind === 'activity' && block.items.some((item) => item.id === itemId);
 }
 
 function ChatBody({ session }: { session: Session }) {
@@ -121,7 +128,7 @@ function ChatBody({ session }: { session: Session }) {
   const [fetchingOlder, setFetchingOlder] = useState(false);
   const [dragging, setDragging] = useState(false);
 
-  const blocks = useBlocks(transcript.items);
+  const blocks = useBlocks(transcript.items, isLive(session.phase));
   const retryId = useMemo(() => retryTargetId(transcript.items), [transcript.items]);
   const filesByResult = useMemo(() => turnFileChanges(transcript.items), [transcript.items]);
   const narrow = useNarrow(rootRef, MINIMAP_FROM);
@@ -244,12 +251,21 @@ function ChatBody({ session }: { session: Session }) {
 
   const jumpTo = useUi((s) => s.jumpTo);
   const jumpPages = useRef(0);
+  // An item folded into a group: the group opens first, then the effect below finds its row.
+  const [revealId, setRevealId] = useState<Id | null>(null);
   useEffect(() => {
     if (!jumpTo || jumpTo.sessionId !== sessionId || !transcript.loaded) return;
     const node = scrollRef.current;
     const column = columnRef.current;
     if (!node || !column) return;
-    const target = column.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(jumpTo.itemId)}"]`);
+    const holder = blocks.find((block) => holds(block, jumpTo.itemId));
+    if (holder && revealId !== jumpTo.itemId) {
+      setRevealId(jumpTo.itemId);
+      return;
+    }
+    const target =
+      column.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(jumpTo.itemId)}"]`) ??
+      (holder ? column.querySelector<HTMLElement>(`[data-block-key="${CSS.escape(holder.key)}"]`) : null);
     if (target) {
       jumpPages.current = 0;
       stuck.current = false;
@@ -259,6 +275,7 @@ function ChatBody({ session }: { session: Session }) {
       target.classList.add('chat-block-flash');
       const timer = window.setTimeout(() => target.classList.remove('chat-block-flash'), 1800);
       ui().clearJump();
+      setRevealId(null);
       return () => window.clearTimeout(timer);
     }
     // The message is in an older page. Fetch pages until it is on screen, within reason.
@@ -274,7 +291,7 @@ function ChatBody({ session }: { session: Session }) {
     jumpPages.current = 0;
     ui().clearJump();
     data().toast('info', 'That message is no longer in this conversation');
-  }, [jumpTo, sessionId, transcript.loaded, transcript.items, transcript.hasMoreBefore]);
+  }, [jumpTo, sessionId, transcript.loaded, transcript.items, transcript.hasMoreBefore, blocks, revealId]);
 
   // ---- Read state -------------------------------------------------------
 
@@ -363,6 +380,7 @@ function ChatBody({ session }: { session: Session }) {
                   canRetry={failed && block.key === retryId}
                   files={block.kind === 'result' ? filesByResult.get(block.item.id) : undefined}
                   reviewWorkspaceId={reviewWorkspaceId}
+                  revealId={holds(block, revealId) ? revealId : null}
                 />
               </div>
             );

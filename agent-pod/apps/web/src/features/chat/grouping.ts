@@ -10,11 +10,13 @@ import type {
   UserItem,
 } from '@pod/protocol';
 import { countDiffLines, editedPathOf } from '../../lib/edits.ts';
+import { firstLine, plainInline } from './format.ts';
 import { taskReportOf } from './taskReport.ts';
 
 /**
- * Items that count as work between answers. Assistant text only when a subagent
- * wrote it, a notice only when it is the report of a background task.
+ * Items that count as work between answers. Assistant text when a subagent
+ * wrote it or when it is a note on the way to the answer, a notice when it is
+ * background noise of the turn. `foldItems` decides about both.
  */
 export type StepItem = ToolItem | ThinkingItem | AssistantItem | NoticeItem;
 
@@ -42,10 +44,91 @@ export type Block =
   | { kind: 'notice'; key: string; item: NoticeItem }
   | { kind: 'result'; key: string; item: ResultItem };
 
-function asStep(item: TranscriptItem): StepItem | null {
+/** Tools that put a question to the user. The words right before one belong to the question. */
+const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode', 'ask_question', 'ask_permission']);
+
+/** Notices that never need a line of their own. */
+const QUIET_NOTICES = new Set(['init', 'system', 'task', 'tool_output', 'goal_nudge']);
+/** Notices worth a line while they are the latest news, and part of the work once the turn moved on. */
+const PASSING_NOTICES = new Set(['permission_mode', 'model', 'retry', 'hook', 'compact', 'error', 'rate_limit']);
+
+interface Folding {
+  /** Texts and notices that belong to the work and not to the conversation. */
+  folded: Set<Id>;
+  /** What came after the closing answer of a finished turn, such as cleaning up. It joins the work above the answer. */
+  tail: Set<Id>;
+}
+
+const isWork = (item: TranscriptItem): boolean => item.kind === 'tool' || item.kind === 'thinking';
+
+/** Decide for one turn, given its top-level items, what folds into the work. */
+function foldTurn(turn: readonly TranscriptItem[], live: boolean, { folded, tail }: Folding): void {
+  let answerEnd = turn.length - 1;
+  while (answerEnd >= 0 && turn[answerEnd]!.kind !== 'assistant') answerEnd -= 1;
+  // One answer can arrive as several texts in a row.
+  let answerStart = answerEnd;
+  while (answerStart > 0 && turn[answerStart - 1]!.kind === 'assistant') answerStart -= 1;
+  // While the agent works on, its last words were a note. Once the turn is over they are all the answer there is.
+  const after = turn.slice(answerEnd + 1);
+  if (live && after.some(isWork)) answerStart = turn.length;
+  else if (!live && answerEnd >= 0) for (const item of after) tail.add(item.id);
+
+  let movedOn = false;
+  for (let i = turn.length - 1; i >= 0; i--) {
+    const item = turn[i]!;
+    if (item.kind === 'assistant') {
+      const next = turn[i + 1];
+      const asks = next?.kind === 'tool' && ASK_TOOLS.has(next.name);
+      const answers = i >= answerStart && i <= answerEnd;
+      if (!answers && !asks) folded.add(item.id);
+      movedOn = true;
+    } else if (item.kind === 'notice') {
+      if (QUIET_NOTICES.has(item.code) || (movedOn && PASSING_NOTICES.has(item.code))) folded.add(item.id);
+    } else {
+      movedOn = true;
+    }
+  }
+}
+
+/**
+ * Sort out what belongs to the work and what to the conversation. Of everything the
+ * agent writes in a turn only the closing answer stays in the open, together
+ * with the words that lead into a question to the user.
+ */
+function foldItems(items: readonly TranscriptItem[], live: boolean): Folding {
+  const folding: Folding = { folded: new Set(), tail: new Set() };
+  let turn: TranscriptItem[] = [];
+  /** Where a process started after an answer. If it goes on to work, that is a new turn, as after an import. */
+  let restart = -1;
+  const close = (isLive: boolean) => {
+    foldTurn(turn, isLive, folding);
+    turn = [];
+    restart = -1;
+  };
+  for (const item of items) {
+    if (item.parentToolUseId || (item.kind === 'notice' && !item.text)) continue;
+    if (item.kind === 'user' || item.kind === 'result') {
+      close(false);
+      continue;
+    }
+    if (restart >= 0 && (isWork(item) || item.kind === 'assistant')) {
+      const next = turn.splice(restart);
+      close(false);
+      turn = next;
+    }
+    if (restart < 0 && item.kind === 'notice' && item.code === 'init' && turn.some((other) => other.kind === 'assistant')) {
+      restart = turn.length;
+    }
+    turn.push(item);
+  }
+  close(live);
+  return folding;
+}
+
+function asStep(item: TranscriptItem, folded: ReadonlySet<Id>): StepItem | null {
   if (item.kind === 'thinking' || item.kind === 'tool') return item;
-  if (item.kind === 'assistant' && item.parentToolUseId) return item;
-  if (item.kind === 'notice' && taskReportOf(item)) return item;
+  if (item.kind === 'assistant' && (item.parentToolUseId || folded.has(item.id))) return item;
+  if (item.kind === 'notice' && folded.has(item.id)) return item;
   return null;
 }
 
@@ -64,26 +147,31 @@ function plainBlock(item: UserItem | AssistantItem | NoticeItem | ResultItem): B
 
 /**
  * Turn the flat transcript into what the conversation shows: user bubbles,
- * answers, notices, results, and one activity group for each run of thinking,
- * tool items and background task reports. An item produced inside a subagent nests under the tool
+ * answers, notices, results, and one activity group for the work before each
+ * answer: thinking, tools, notes along the way and quiet notices. `live` says
+ * that the last turn is still going. An item produced inside a subagent nests under the tool
  * step that started it, even when that step sits in an earlier group, so a
  * background agent keeps reporting in one place.
  */
-export function groupTranscript(items: readonly TranscriptItem[]): Block[] {
+export function groupTranscript(items: readonly TranscriptItem[], live = false): Block[] {
+  const { folded, tail } = foldItems(items, live);
   const blocks: Block[] = [];
   let open: ActivityBlock | null = null;
+  /** The newest group of the turn, open or not. */
+  let recent: ActivityBlock | null = null;
   const owners = new Map<string, { step: ActivityStep; block: ActivityBlock }>();
 
   for (const raw of items) {
     // A notice the mirror emptied (one of a folded run) is not shown at all.
     if (raw.kind === 'notice' && !raw.text) continue;
-    const item = asStep(raw);
+    const item = asStep(raw, folded);
     if (!item) {
       if (open) {
         // A user message can arrive long after the work stopped, so it says nothing about the end.
         open.endTs = raw.kind === 'user' ? null : raw.ts;
         open = null;
       }
+      if (raw.kind === 'user' || raw.kind === 'result') recent = null;
       if (raw.kind !== 'thinking' && raw.kind !== 'tool') blocks.push(plainBlock(raw));
       continue;
     }
@@ -94,10 +182,14 @@ export function groupTranscript(items: readonly TranscriptItem[]): Block[] {
     if (owner) {
       owner.step.children.push(step);
       home = owner.block;
+    } else if (!open && recent && tail.has(item.id)) {
+      recent.steps.push(step);
+      home = recent;
     } else {
       if (!open) {
         open = { kind: 'activity', key: item.id, items: [], steps: [], endTs: null };
         blocks.push(open);
+        recent = open;
       }
       open.steps.push(step);
       home = open;
@@ -159,8 +251,12 @@ export interface ActivitySummary {
   durationMs: number;
   tools: number;
   thoughts: number;
+  /** Texts the agent or a subagent wrote along the way. */
+  notes: number;
   /** Reports of background tasks. */
   reports: number;
+  /** The text of every other notice in the group, in order. */
+  notices: string[];
   edits: number;
   subagents: number;
   failed: number;
@@ -174,21 +270,28 @@ export function summarizeActivity(block: ActivityBlock): ActivitySummary {
     durationMs: 0,
     tools: 0,
     thoughts: 0,
+    notes: 0,
     reports: 0,
+    notices: [],
     edits: 0,
     subagents: 0,
     failed: 0,
     denied: 0,
     running: 0,
   };
+  // A notice can come in hours before or after the work, so only the work itself sets the clock.
+  const timed = block.items.filter((item) => item.kind !== 'notice');
+  if (timed.length) summary.startTs = Math.min(...timed.map((item) => item.ts));
   let end = block.endTs ?? 0;
+  for (const item of timed) end = Math.max(end, item.ts + (item.kind === 'tool' ? (item.elapsedMs ?? 0) : 0));
   for (const item of block.items) {
-    summary.startTs = Math.min(summary.startTs, item.ts);
-    end = Math.max(end, item.ts + (item.kind === 'tool' ? (item.elapsedMs ?? 0) : 0));
     if (item.kind === 'thinking') summary.thoughts += 1;
+    if (item.kind === 'assistant') summary.notes += 1;
     if (item.kind === 'notice') {
-      summary.reports += 1;
-      if (taskReportOf(item)?.outcome === 'failed') summary.failed += 1;
+      const report = taskReportOf(item);
+      if (report) summary.reports += 1;
+      else summary.notices.push(noticeTitle(item));
+      if (report?.outcome === 'failed' || item.level === 'error') summary.failed += 1;
     }
     if (item.kind !== 'tool') continue;
     summary.tools += 1;
@@ -200,6 +303,12 @@ export function summarizeActivity(block: ActivityBlock): ActivitySummary {
   }
   summary.durationMs = Math.max(0, end - summary.startTs);
   return summary;
+}
+
+/** One line for a notice inside a group. The start line of a session is long, so it gets a name. */
+export function noticeTitle(item: NoticeItem): string {
+  if (item.code === 'init' && item.text.startsWith('Started ')) return 'Session started';
+  return firstLine(item.text, 90);
 }
 
 function plural(count: number, word: string): string {
@@ -216,11 +325,16 @@ function shortDuration(ms: number): string {
 
 /** The quiet line a finished group collapses to: "Worked for 42s · 6 tools · 2 edits". */
 export function activityLine(summary: ActivitySummary): string {
-  // Reports that came in with no work around them did not take the agent any time.
-  const idle = !summary.tools && !summary.thoughts && summary.reports > 0;
+  // Notices with no work around them did not take the agent any time.
+  const idle = !summary.tools && !summary.thoughts && !summary.notes;
+  const quiet = summary.reports
+    ? plural(summary.reports, 'background task update')
+    : summary.notices.length === 1
+      ? summary.notices[0]!
+      : plural(summary.notices.length, 'system note');
   const parts = [
     idle
-      ? plural(summary.reports, 'background task update')
+      ? quiet
       : `${summary.tools ? 'Worked' : 'Thought'} for ${shortDuration(summary.durationMs)}`,
   ];
   if (summary.tools) parts.push(plural(summary.tools, 'tool'));
@@ -265,11 +379,12 @@ export function needsTrailingThinkingCard(
   return true;
 }
 
-/** The newest thinking text of a group, for the live card. */
+/** The newest thinking text or note of a group, for the live card. */
 export function latestThinking(block: ActivityBlock): string {
   for (let i = block.items.length - 1; i >= 0; i--) {
     const item = block.items[i]!;
     if (item.kind === 'thinking' && item.text.trim()) return item.text;
+    if (item.kind === 'assistant' && !item.parentToolUseId && item.text.trim()) return plainInline(item.text);
   }
   return '';
 }

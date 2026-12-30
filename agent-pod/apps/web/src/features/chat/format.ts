@@ -52,3 +52,8 @@ export function textTail(text: string, max = 700): string {
   const lineStart = tail.indexOf('\n');
   return lineStart >= 0 && lineStart < tail.length - 1 ? tail.slice(lineStart + 1) : tail;
 }
+
+/** Text without the inline markers of markdown, for places that show it as plain text. */
+export function plainInline(text: string): string {
+  return text.replace(/\*\*|`/g, '').replace(/^#{1,6}\s+/gm, '');
+}

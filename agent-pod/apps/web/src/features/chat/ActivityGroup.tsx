@@ -1,15 +1,16 @@
 import { memo, useMemo, useState } from 'react';
-import { Brain, Check, ChevronRight, MessageSquareText, SquareTerminal, X, type LucideIcon } from 'lucide-react';
-import type { SessionPhase, SessionTodo, ToolItem } from '@pod/protocol';
+import { Brain, Check, ChevronRight, Info, MessageSquareText, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import type { Id, SessionPhase, SessionTodo, ToolItem } from '@pod/protocol';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { formatDuration } from '../../lib/format.ts';
 import { useNow } from '../../lib/hooks.ts';
-import { firstLine, formatElapsed, textTail } from './format.ts';
+import { firstLine, formatElapsed, plainInline, textTail } from './format.ts';
 import {
   activityLine,
   currentStepLabel,
   hasStreamingThinking,
   latestThinking,
+  noticeTitle,
   sameStep,
   summarizeActivity,
   type ActivityBlock,
@@ -32,10 +33,23 @@ export interface ActivityGroupProps {
   activity: string | null;
   /** The agent's checklist, shown on the live card while it works through it. */
   todos?: readonly SessionTodo[] | null;
+  /** An item of this group a search hit points at. The group opens to show it. */
+  revealId?: Id | null;
 }
 
 const CHIP_LIMIT = 6;
 const TODO_LIMIT = 5;
+
+/** Open state that also opens whenever a new item is to be revealed. */
+function useOpen(reveal: Id | null): [boolean, React.Dispatch<React.SetStateAction<boolean>>] {
+  const [open, setOpen] = useState(reveal !== null);
+  const [seen, setSeen] = useState(reveal);
+  if (reveal !== seen) {
+    setSeen(reveal);
+    if (reveal) setOpen(true);
+  }
+  return [open, setOpen];
+}
 
 /** A clock that ticks only inside the element that shows it. */
 function Elapsed({ since }: { since: number }) {
@@ -82,9 +96,16 @@ function StepDetail({ item }: { item: StepItem }) {
   }
   if (item.kind === 'notice') {
     const report = taskReportOf(item);
+    if (!report) {
+      return (
+        <div className="chat-step-detail">
+          <div className="chat-thinking-text">{item.text.trim()}</div>
+        </div>
+      );
+    }
     return (
       <div className="chat-step-detail">
-        {report?.detail ? (
+        {report.detail ? (
           <pre className="chat-pre chat-output" data-status={report.outcome === 'failed' ? 'error' : undefined} tabIndex={0}>
             {report.detail}
           </pre>
@@ -111,9 +132,9 @@ function StepDetail({ item }: { item: StepItem }) {
 }
 
 const StepRow = memo(
-  function StepRow({ step, live }: { step: ActivityStep; live: boolean }) {
+  function StepRow({ step, live, revealId }: { step: ActivityStep; live: boolean; revealId: Id | null }) {
     const { item, children } = step;
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = useOpen(revealId === item.id ? revealId : null);
     // Null follows the default: short lists and running agents start open.
     const [kidsOpen, setKidsOpen] = useState<boolean | null>(null);
     const running = live && ((item.kind === 'tool' && item.status === 'running') || (item.kind === 'thinking' && item.streaming));
@@ -132,13 +153,16 @@ const StepRow = memo(
       Icon = SquareTerminal;
       title = report.title;
       preview = firstLine(report.detail);
+    } else if (item.kind === 'notice') {
+      Icon = Info;
+      title = noticeTitle(item);
     } else {
       Icon = MessageSquareText;
-      title = firstLine(item.text) || 'Message';
+      title = plainInline(firstLine(item.text)) || 'Message';
     }
 
     return (
-      <div className="chat-step" role="listitem">
+      <div className="chat-step" role="listitem" data-item-id={item.id}>
         <div className="chat-step-line">
           <button type="button" className="chat-step-row" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
             {item.parentToolUseId ? <span className="chat-sub-mark" role="img" aria-label="Subagent" /> : null}
@@ -148,7 +172,7 @@ const StepRow = memo(
             <span className="chat-step-end">
               {item.kind === 'tool' ? <ToolStatus item={item} live={live} /> : null}
               {report?.outcome === 'done' ? <Check size={13} className="chat-step-ok" aria-label="Done" /> : null}
-              {report?.outcome === 'failed' ? <X size={13} className="chat-step-fail" aria-label="Failed" /> : null}
+              {report?.outcome === 'failed' || (item.kind === 'notice' && item.level === 'error') ? <X size={13} className="chat-step-fail" aria-label="Failed" /> : null}
               {item.kind === 'thinking' && running ? (
                 <span className="spinner chat-step-spinner" role="img" aria-label="Running" />
               ) : null}
@@ -175,20 +199,30 @@ const StepRow = memo(
         {open ? <StepDetail item={item} /> : null}
         {children.length && showKids ? (
           <div className="chat-step-children">
-            <StepList steps={children} live={live} />
+            <StepList steps={children} live={live} revealId={revealId} />
           </div>
         ) : null}
       </div>
     );
   },
-  (a, b) => a.live === b.live && sameStep(a.step, b.step),
+  (a, b) => a.live === b.live && a.revealId === b.revealId && sameStep(a.step, b.step),
 );
 
-function StepList({ steps, live, trailingLabel }: { steps: ActivityStep[]; live: boolean; trailingLabel?: string | null }) {
+function StepList({
+  steps,
+  live,
+  revealId,
+  trailingLabel,
+}: {
+  steps: ActivityStep[];
+  live: boolean;
+  revealId: Id | null;
+  trailingLabel?: string | null;
+}) {
   return (
     <div className="chat-steps" role="list">
       {steps.map((step) => (
-        <StepRow key={step.item.id} step={step} live={live} />
+        <StepRow key={step.item.id} step={step} live={live} revealId={revealId} />
       ))}
       {live && trailingLabel ? (
         <div className="chat-step" role="listitem">
@@ -241,8 +275,15 @@ export const LiveThinkingCard = memo(function LiveThinkingCard({ activity, since
  * the current step, the recent tools and the latest thinking. Afterwards it
  * folds into one quiet line that opens the full list of steps.
  */
-export const ActivityGroup = memo(function ActivityGroup({ block, phase, isLast, activity, todos }: ActivityGroupProps) {
-  const [open, setOpen] = useState(false);
+export const ActivityGroup = memo(function ActivityGroup({
+  block,
+  phase,
+  isLast,
+  activity,
+  todos,
+  revealId = null,
+}: ActivityGroupProps) {
+  const [open, setOpen] = useOpen(revealId);
   const summary = useMemo(() => summarizeActivity(block), [block]);
   const sessionLive = phase === 'running' || phase === 'waiting';
   const stillThinking = hasStreamingThinking(block);
@@ -255,7 +296,7 @@ export const ActivityGroup = memo(function ActivityGroup({ block, phase, isLast,
           <ChevronRight size={13} className="chat-chevron" data-open={open || undefined} />
           <span>{activityLine(summary)}</span>
         </button>
-        {open ? <StepList steps={block.steps} live={false} /> : null}
+        {open ? <StepList steps={block.steps} live={false} revealId={revealId} /> : null}
       </div>
     );
   }
@@ -313,7 +354,7 @@ export const ActivityGroup = memo(function ActivityGroup({ block, phase, isLast,
           <div>{thinking}</div>
         </div>
       ) : null}
-      {open ? <StepList steps={block.steps} live trailingLabel={trailingLabel} /> : null}
+      {open ? <StepList steps={block.steps} live revealId={revealId} trailingLabel={trailingLabel} /> : null}
     </div>
   );
 });
