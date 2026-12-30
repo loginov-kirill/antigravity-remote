@@ -32,6 +32,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -5002,6 +5003,320 @@ class LinuxDevTunnelManager:
 
 
 # ---------------------------------------------------------------------------
+# Fast Local Multilingual Voice Transcription (Parakeet TDT v3 INT8 + Whisper)
+# ---------------------------------------------------------------------------
+
+class CloudVoiceTranscriber:
+    """
+    Multilingual local speech-to-text engine for 24/7 headless Linux Cloud runtime:
+      1. Warm in-process `onnx-asr` `nemo-parakeet-tdt-0.6b-v3` (INT8 ONNX, ~0.4-1.2s on CPU,
+         automatic RU/EN/25-language detection matching macOS `Parakeet Ultra`).
+      2. Warm in-process `faster-whisper` (`CTranslate2` INT8, auto-language detection).
+      3. Dedicated `~/.local/share/agy-voice-venv/bin/python` subprocess fallback (when venv
+         Python minor version differs from system `/usr/bin/python3`).
+      4. Standalone `whisper` (`openai-whisper` / shim) or `whisper-cli` (`whisper.cpp`) CLI.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._parakeet_model: Any = None
+        self._parakeet_failed = False
+        self._faster_whisper_model: Any = None
+        self._faster_whisper_name = ""
+        self._faster_whisper_failed = False
+        self._last_used_mono = 0.0
+
+    @staticmethod
+    def _voice_venv_dir() -> Path:
+        override = os.environ.get("AGY_VOICE_VENV_DIR", "").strip()
+        if override:
+            return Path(override).expanduser()
+        return Path.home() / ".local" / "share" / "agy-voice-venv"
+
+    def _inject_venv_site_packages(self) -> None:
+        venv = self._voice_venv_dir()
+        py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        for rel in (
+            venv / "lib" / py_tag / "site-packages",
+            venv / "lib64" / py_tag / "site-packages",
+        ):
+            if rel.is_dir():
+                s = str(rel)
+                if s not in sys.path:
+                    sys.path.insert(0, s)
+
+    @staticmethod
+    def _decode_pcm16k_f32_bytes(audio_path: Path) -> Optional[bytes]:
+        ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+        if not Path(ffmpeg_bin).is_file():
+            return None
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(audio_path),
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-f",
+                    "f32le",
+                    "-",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _slice_pcm_at_valleys(pcm: Any, sample_rate: int = 16000, max_sec: int = 22, min_sec: int = 14) -> List[Any]:
+        import numpy as np  # type: ignore
+
+        max_samples = max_sec * sample_rate
+        min_samples = min_sec * sample_rate
+        win = max(1, sample_rate // 50)  # 20ms energy window
+        total = int(pcm.shape[0])
+        if total <= max_samples:
+            return [pcm]
+
+        chunks: List[Any] = []
+        offset = 0
+        while offset < total:
+            rem = total - offset
+            if rem <= max_samples:
+                chunks.append(pcm[offset:])
+                break
+            lo = offset + min_samples
+            hi = min(total, offset + max_samples)
+            best_split = hi
+            best_energy: Optional[float] = None
+            pos = lo
+            while pos + win <= hi:
+                seg = pcm[pos : pos + win]
+                energy = float(np.mean(seg * seg))
+                if best_energy is None or energy < best_energy:
+                    best_energy = energy
+                    best_split = pos + (win // 2)
+                pos += win
+            if best_split <= offset:
+                best_split = hi
+            chunks.append(pcm[offset:best_split])
+            offset = best_split
+        return chunks
+
+    def _transcribe_inprocess_sync(self, audio_path: Path, lang: str) -> Tuple[Optional[str], bool]:
+        """Returns `(transcript_or_none, engine_was_available)`."""
+        self._inject_venv_site_packages()
+        engine_pref = os.environ.get("AGY_VOICE_ENGINE", "auto").strip().lower()
+        cpu_threads = max(2, min(8, os.cpu_count() or 4))
+
+        with self._lock:
+            self._last_used_mono = time.monotonic()
+
+            # 1. Primary: Parakeet TDT 0.6B v3 INT8 ONNX (~10x faster than Whisper Turbo on CPU)
+            if engine_pref in ("auto", "parakeet", "parakeet_ultra") and not self._parakeet_failed:
+                try:
+                    import numpy as np  # type: ignore
+                    import onnx_asr  # type: ignore
+
+                    if self._parakeet_model is None:
+                        model_id = os.environ.get("AGY_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v3")
+                        self._parakeet_model = onnx_asr.load_model(model_id, quantization="int8")
+                    pcm_bytes = self._decode_pcm16k_f32_bytes(audio_path)
+                    if pcm_bytes:
+                        usable = (len(pcm_bytes) // 4) * 4
+                        pcm = np.frombuffer(pcm_bytes[:usable], dtype=np.float32)
+                        if pcm.size > 0:
+                            parts: List[str] = []
+                            for chunk in self._slice_pcm_at_valleys(pcm):
+                                piece = str(self._parakeet_model.recognize(chunk, sample_rate=16000) or "").strip()
+                                if piece:
+                                    parts.append(piece)
+                            joined = " ".join(parts).strip()
+                            return (joined if joined else None), True
+                except ImportError:
+                    self._parakeet_failed = True
+                except Exception:
+                    # Fall through to faster-whisper on unexpected ONNX decode errors
+                    pass
+
+            # 2. Fallback: faster-whisper CTranslate2 INT8 (multilingual auto-detect)
+            if engine_pref in ("auto", "whisper", "faster_whisper", "parakeet", "parakeet_ultra") and not self._faster_whisper_failed:
+                try:
+                    import faster_whisper  # type: ignore
+
+                    model_name = os.environ.get("AGY_WHISPER_MODEL", "small").strip() or "small"
+                    if self._faster_whisper_model is None or self._faster_whisper_name != model_name:
+                        self._faster_whisper_model = faster_whisper.WhisperModel(
+                            model_name,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=cpu_threads,
+                        )
+                        self._faster_whisper_name = model_name
+                    force_lang = os.environ.get("AGY_WHISPER_FORCE_LANG", "0").strip() == "1"
+                    lang_arg: Optional[str] = None
+                    if force_lang and lang:
+                        low = lang.lower()
+                        lang_arg = "ru" if low.startswith("ru") else ("es" if low.startswith("es") else "en")
+                    segments, _ = self._faster_whisper_model.transcribe(
+                        str(audio_path),
+                        language=lang_arg,
+                        beam_size=1,
+                        vad_filter=True,
+                        without_timestamps=True,
+                    )
+                    txt = " ".join(s.text.strip() for s in segments if getattr(s, "text", "").strip()).strip()
+                    return (txt if txt else None), True
+                except ImportError:
+                    self._faster_whisper_failed = True
+                except Exception:
+                    return None, True
+
+        return None, False
+
+    async def _transcribe_via_venv_subprocess(self, venv_py: Path, audio_path: Path) -> Tuple[Optional[str], bool]:
+        code = (
+            "import os, subprocess, sys\n"
+            "p = sys.argv[1]\n"
+            "try:\n"
+            "    import numpy as np, onnx_asr\n"
+            "    r = subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-i',p,'-ar','16000','-ac','1','-f','f32le','-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)\n"
+            "    if r.returncode == 0 and r.stdout:\n"
+            "        m = onnx_asr.load_model(os.environ.get('AGY_PARAKEET_MODEL','nemo-parakeet-tdt-0.6b-v3'), quantization='int8')\n"
+            "        pcm = np.frombuffer(r.stdout[:(len(r.stdout)//4)*4], dtype=np.float32)\n"
+            "        print(str(m.recognize(pcm, sample_rate=16000) or '').strip())\n"
+            "        sys.exit(0)\n"
+            "except Exception:\n"
+            "    pass\n"
+            "import faster_whisper\n"
+            "m = faster_whisper.WhisperModel(os.environ.get('AGY_WHISPER_MODEL','small'), device='cpu', compute_type='int8')\n"
+            "segs, _ = m.transcribe(p, language=None, beam_size=1, vad_filter=True, without_timestamps=True)\n"
+            "print(' '.join(s.text.strip() for s in segs if s.text.strip()).strip())\n"
+        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(venv_py),
+                "-c",
+                code,
+                str(audio_path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=55.0)
+            if proc.returncode == 0:
+                txt = out_b.decode("utf-8", errors="replace").strip()
+                return (txt if txt else None), True
+        except Exception:
+            pass
+        return None, False
+
+    async def transcribe_audio_bytes(self, audio_bytes: bytes, ext: str, lang: str) -> Tuple[Optional[str], Optional[str]]:
+        if not audio_bytes:
+            return None, "Empty audio file"
+
+        clean_ext = re.sub(r"[^a-zA-Z0-9]", "", ext or "m4a") or "m4a"
+        with tempfile.TemporaryDirectory(prefix="agy_voice_") as tmpdir:
+            audio_path = Path(tmpdir) / f"input.{clean_ext}"
+            audio_path.write_bytes(audio_bytes)
+
+            # 1 & 2. Warm in-process Parakeet TDT v3 INT8 / faster-whisper INT8
+            txt, had_engine = await asyncio.to_thread(self._transcribe_inprocess_sync, audio_path, lang)
+            if txt:
+                return txt, None
+
+            # 3. Cross-Python `~/.local/share/agy-voice-venv/bin/python` subprocess fallback
+            if not had_engine:
+                venv_py = self._voice_venv_dir() / "bin" / "python"
+                if venv_py.is_file():
+                    txt_sub, had_sub = await self._transcribe_via_venv_subprocess(venv_py, audio_path)
+                    if txt_sub:
+                        return txt_sub, None
+                    had_engine = had_engine or had_sub
+
+            # 4. Classic CLI fallback (`whisper` or `whisper-cli`)
+            whisper_bin = (
+                shutil.which("whisper")
+                or shutil.which("whisper-cli")
+                or str(Path.home() / ".local" / "bin" / "whisper")
+            )
+            if Path(whisper_bin).is_file():
+                had_engine = True
+                if Path(whisper_bin).name == "whisper-cli":
+                    ggml_candidates = [
+                        os.environ.get("AGY_WHISPER_CPP_MODEL", ""),
+                        str(Path.home() / ".cache" / "whisper" / "ggml-small.bin"),
+                        str(Path.home() / ".cache" / "whisper" / "ggml-base.bin"),
+                        "/usr/local/share/whisper-cpp/ggml-base.bin",
+                    ]
+                    model_file = next((p for p in ggml_candidates if p and Path(p).is_file()), "")
+                    if model_file:
+                        proc = await asyncio.create_subprocess_exec(
+                            whisper_bin,
+                            "-m",
+                            model_file,
+                            "-l",
+                            "auto",
+                            "-nt",
+                            "-f",
+                            str(audio_path),
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=50.0)
+                        if proc.returncode == 0:
+                            cli_txt = out_b.decode("utf-8", errors="replace").strip()
+                            if cli_txt:
+                                return cli_txt, None
+                else:
+                    args = [
+                        whisper_bin,
+                        str(audio_path),
+                        "--model",
+                        os.environ.get("AGY_WHISPER_MODEL", "small"),
+                        "--output_format",
+                        "txt",
+                        "--output_dir",
+                        tmpdir,
+                        "--fp16",
+                        "False",
+                    ]
+                    if os.environ.get("AGY_WHISPER_FORCE_LANG", "0").strip() == "1" and lang:
+                        low = lang.lower()
+                        lang_code = "ru" if low.startswith("ru") else ("es" if low.startswith("es") else "en")
+                        args.extend(["--language", lang_code])
+                    proc = await asyncio.create_subprocess_exec(
+                        *args,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    await asyncio.wait_for(proc.communicate(), timeout=55.0)
+                    txt_file = Path(tmpdir) / "input.txt"
+                    if proc.returncode == 0 and txt_file.is_file():
+                        cli_txt = txt_file.read_text(encoding="utf-8", errors="replace").strip()
+                        if cli_txt:
+                            return cli_txt, None
+
+            if not had_engine:
+                return None, "Local speech engine is not installed on server (install onnx-asr / faster-whisper or whisper CLI)"
+            return None, "Speech not recognized"
+
+
+CLOUD_VOICE_TRANSCRIBER = CloudVoiceTranscriber()
+
+
+# ---------------------------------------------------------------------------
 # Unified Bridge Application & Asyncio HTTP/SSE Server
 # ---------------------------------------------------------------------------
 
@@ -5743,41 +6058,7 @@ class AntigravityLinuxBridge:
         }
 
     async def _transcribe_audio_bytes(self, audio_bytes: bytes, ext: str, lang: str) -> Tuple[Optional[str], Optional[str]]:
-        whisper_bin = (
-            shutil.which("whisper")
-            or shutil.which("whisper-cli")
-            or str(Path.home() / ".local" / "bin" / "whisper")
-        )
-        if not Path(whisper_bin).is_file():
-            return None, "Local whisper CLI is not installed on server (install openai-whisper or whisper.cpp)"
-
-        with tempfile.TemporaryDirectory(prefix="agy_voice_") as tmpdir:
-            audio_path = Path(tmpdir) / f"input.{ext}"
-            audio_path.write_bytes(audio_bytes)
-            lang_code = "ru" if lang.lower().startswith("ru") else ("es" if lang.lower().startswith("es") else "en")
-            proc = await asyncio.create_subprocess_exec(
-                whisper_bin,
-                str(audio_path),
-                "--model",
-                os.environ.get("AGY_WHISPER_MODEL", "base"),
-                "--language",
-                lang_code,
-                "--output_format",
-                "txt",
-                "--output_dir",
-                tmpdir,
-                "--fp16",
-                "False",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await asyncio.wait_for(proc.communicate(), timeout=45.0)
-            txt_file = Path(tmpdir) / "input.txt"
-            if proc.returncode == 0 and txt_file.is_file():
-                txt = txt_file.read_text(encoding="utf-8", errors="replace").strip()
-                if txt:
-                    return txt, None
-        return None, "Speech not recognized"
+        return await CLOUD_VOICE_TRANSCRIBER.transcribe_audio_bytes(audio_bytes, ext, lang)
 
     def _save_upload(self, raw_filename: str, body: bytes) -> Tuple[Path, str]:
         safe_name = Path(urllib.parse.unquote(raw_filename or "attachment.bin")).name

@@ -2274,6 +2274,34 @@ final class WatchBridgeServer {
                     return .json(["ok": true, "chatId": chatId, "text": text, "transcribedOnly": true])
                 }
 
+                if let rawCloudId = Self.extractCloudRawChatId(chatId) {
+                    let cloud = CloudFleetMonitor.shared
+                    let cloudChat = cloud.activeItems.first(where: { $0.backendConversationId == rawCloudId })
+                        ?? cloud.recentItems.first(where: { $0.backendConversationId == rawCloudId })
+                    let resolvedProjectId = projectId.isEmpty ? (cloudChat?.projectId ?? "") : projectId
+                    if cloudChat?.phase == .waitingForUser {
+                        let ansRes = await cloud.answerPendingQuestion(
+                            rawChatId: rawCloudId,
+                            projectId: resolvedProjectId,
+                            optionIndices: [],
+                            writeIn: text
+                        )
+                        if ansRes.ok {
+                            return .json(["ok": true, "chatId": chatId, "text": text])
+                        }
+                    }
+                    let finalCloudPrompt = commandPrefix.isEmpty ? text : "/\(commandPrefix) \(text)"
+                    let cloudRes = await cloud.sendMessage(
+                        rawChatId: rawCloudId,
+                        projectId: resolvedProjectId,
+                        text: finalCloudPrompt,
+                        forceSend: forceSend ? true : nil
+                    )
+                    return cloudRes.ok
+                        ? .json(["ok": true, "chatId": chatId, "text": finalCloudPrompt])
+                        : .json(["ok": false, "text": finalCloudPrompt, "error": cloudRes.error ?? "Failed to send message to Cloud"], statusCode: 500, statusText: "Internal Server Error")
+                }
+
                 let isWaiting = isClaudeChat
                     ? (ClaudeCodeMonitor.shared.items.first(where: { $0.id == chatId })?.phase == .waitingForUser)
                     : (monitor.items.first(where: { $0.id == chatId })?.phase == .waitingForUser)
