@@ -52,7 +52,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      # Runs before the full app build: it compiles only `src/DerivationCore.swift` plus the test
+      # Runs before the full app build: it compiles only the pure-logic sources plus the test
       # files, so a broken derivation fails in seconds instead of after the whole-module -O build.
       # Deliberately a step in this job, not a job of its own: hosted macOS arm64 runners are scarce.
       - name: Pure-logic test suite (Swift)

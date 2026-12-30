@@ -24,6 +24,9 @@ cloud. The phone also stops depending on the Mac being awake.
   `AskUserQuestion` choices and plan approvals, the Claude model and effort
   picker, permission mode, attachments, dictation, and the account's 5 hour and
   7 day rate limit windows.
+- **Working notes kept apart from the reply.** What Claude writes between tool
+  calls now sits in the working card while a turn runs and folds into a one-line
+  work log above the answer when it ends, so progress never reads as the result.
 - **One-tap handoff between engines.** "Continue in Claude Code" and "Continue
   in Antigravity" carry a conversation across runtimes, and the same button
   appears on an error card.

@@ -3739,6 +3739,61 @@ class ClaudeCodeCloudManager:
             return "\n\n".join(p for p in parts if p).strip()
         return ""
 
+    @staticmethod
+    def _is_working_note(msg_obj: Any) -> bool:
+        """True when an assistant record is commentary on the way to a tool call, not the reply.
+
+        Twin of `AGYAssistantTurn.isWorkingNote` in the macOS HUD.
+        """
+        if not isinstance(msg_obj, dict):
+            return False
+        if msg_obj.get("stop_reason") == "tool_use":
+            return True
+        content = msg_obj.get("content")
+        return isinstance(content, list) and any(
+            isinstance(b, dict) and str(b.get("type") or "").endswith("tool_use") for b in content
+        )
+
+    @staticmethod
+    def _streaming_looks_like_note(text: str) -> bool:
+        t = text.strip()
+        if len(t) > 320 or "\n\n" in t:
+            return False
+        return not t.startswith(("#", ">", "- ", "* ", "|", "```", "**"))
+
+    @staticmethod
+    def _append_assistant_segment(
+        messages: List[Dict[str, Any]], text: str, timestamp: str, is_note: bool
+    ) -> Dict[str, Any]:
+        """Adds one assistant text block, keeping working notes apart from the reply.
+
+        `text` stays the whole bubble for clients that predate the split; `notes` and `answer`
+        appear only on turns that have notes. Work resumed after a reply opens a new bubble.
+        """
+        last = messages[-1] if messages and messages[-1]["role"] == "assistant" else None
+        if last is not None:
+            notes = last.get("notes") or []
+            answer = last.get("answer", "") if notes else last["text"]
+            if is_note and answer:
+                last = None
+        if last is None:
+            last = {"role": "assistant", "text": "", "timestamp": timestamp}
+            messages.append(last)
+            notes, answer = [], ""
+        if is_note:
+            if not notes or notes[-1]["text"] != text:
+                notes = notes + [{"text": text, "timestamp": timestamp}]
+        elif not answer:
+            answer = text
+        elif answer != text:
+            answer = f"{answer}\n\n{text}"
+        last["text"] = "\n\n".join([n["text"] for n in notes] + ([answer] if answer else []))
+        last["timestamp"] = timestamp
+        if notes:
+            last["notes"] = notes
+            last["answer"] = answer
+        return last
+
     def _extract_callouts(self, text: str) -> Tuple[str, str]:
         if not text:
             return "", ""
@@ -4060,6 +4115,7 @@ class ClaudeCodeCloudManager:
         cid = self.make_chat_id(self.raw_session_id(chat_id))
         t_path = self.find_transcript_path(cid)
         messages: List[Dict[str, Any]] = []
+        disk_segments: Set[Tuple[str, str]] = set()
         if t_path and t_path.is_file():
             try:
                 raw_lines = t_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -4086,31 +4142,42 @@ class ClaudeCodeCloudManager:
                     elif t == "assistant":
                         a_txt = self._extract_assistant_text(obj.get("message"))
                         if a_txt:
-                            if messages and messages[-1]["role"] == "assistant":
-                                messages[-1]["text"] = (messages[-1]["text"] + "\n\n" + a_txt).strip()
-                                messages[-1]["timestamp"] = ts_str
-                            else:
-                                messages.append({"role": "assistant", "text": a_txt, "timestamp": ts_str})
+                            disk_segments.add(("assistant", a_txt))
+                            self._append_assistant_segment(
+                                messages, a_txt, ts_str, self._is_working_note(obj.get("message"))
+                            )
             except OSError:
                 pass
 
         sess = self.sessions.get(cid)
         if sess:
+            # Compare block by block: a bubble joins several blocks, so matching whole bubbles
+            # let every note already on disk come back as a second copy.
             existing_keys = {(m["role"], m["text"].strip()) for m in messages}
+            existing_keys |= disk_segments
             for mem_m in sess.in_memory_messages:
-                k = (mem_m["role"], mem_m["text"].strip())
-                if k not in existing_keys:
+                mem_txt = mem_m["text"].strip()
+                k = (mem_m["role"], mem_txt)
+                if k in existing_keys:
+                    continue
+                existing_keys.add(k)
+                if mem_m["role"] == "assistant":
+                    self._append_assistant_segment(
+                        messages,
+                        mem_txt,
+                        mem_m["timestamp"],
+                        sess.turn_active and self._streaming_looks_like_note(mem_txt),
+                    )
+                else:
                     messages.append(dict(mem_m))
-                    existing_keys.add(k)
             if sess.streaming_assistant_text.strip():
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "text": sess.streaming_assistant_text,
-                        "timestamp": utc_now_iso(sess.last_modified_ts),
-                        "isStreaming": True,
-                    }
+                live = self._append_assistant_segment(
+                    messages,
+                    sess.streaming_assistant_text,
+                    utc_now_iso(sess.last_modified_ts),
+                    self._streaming_looks_like_note(sess.streaming_assistant_text),
                 )
+                live["isStreaming"] = True
 
         messages = messages[-limit:]
         return {

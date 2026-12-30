@@ -4976,6 +4976,8 @@ struct iOSChatDetailView: View {
     @State private var liveThinking: String = ""
     @State private var liveTools: [String] = []
     @State private var isThinkingExpanded = true
+    /// Work logs the reader opened or closed by hand, keyed by `WatchMessage.workLogId`.
+    @State private var workLogOverrides: [String: Bool] = [:]
     @State private var queuedMessages: [QueuedMessage] = []
     @State private var cancellingQueuedId: String? = nil
     @State private var sendingQueuedId: String? = nil
@@ -5075,6 +5077,17 @@ struct iOSChatDetailView: View {
         return liveChat.isWorking || isOptimisticallyThinking
     }
 
+    /// The turn in progress when it has said nothing but working notes. Its notes live inside the
+    /// working card, so nothing on screen looks like a reply until there is one.
+    private var liveNotesMessage: WatchMessage? {
+        guard shouldShowThinkingCard, !shouldShowThinkingAfterOutbox,
+              let last = messages.last,
+              !last.isUser, !last.hasText, !last.notes.isEmpty, last.attachments.isEmpty else {
+            return nil
+        }
+        return last
+    }
+
     private var shouldShowThinkingAfterOutbox: Bool {
         shouldShowThinkingCard && !liveChat.isWorking && liveThinking.isEmpty && liveTools.isEmpty
     }
@@ -5113,7 +5126,9 @@ struct iOSChatDetailView: View {
     }
 
     private func copyMessageText(_ msg: WatchMessage) {
-        UIPasteboard.general.string = msg.text
+        UIPasteboard.general.string = msg.hasText
+            ? msg.text
+            : msg.notes.map(\.text).joined(separator: "\n\n")
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         copiedMessageId = msg.id
         bannerIsError = false
@@ -5876,8 +5891,12 @@ struct iOSChatDetailView: View {
                     let lastAssistantMsgId = messages.last(where: {
                         !$0.isUser && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     })?.id
+                    let liveNotesId = liveNotesMessage?.id
                     ForEach(messages) { msg in
-                        if msg.isUser {
+                        if msg.id == liveNotesId {
+                            // Shown inside the working card below
+                            EmptyView()
+                        } else if msg.isUser {
                             // Understated matte-dark user bubble (+ attached photos/files)
                             userMessageRow(msg)
                         } else {
@@ -6059,6 +6078,10 @@ struct iOSChatDetailView: View {
         let selectedInMsgCount = msgSelectionMap.count
 
         VStack(alignment: .leading, spacing: 8) {
+            if !msg.notes.isEmpty {
+                workLogSection(msg)
+            }
+
             if isMsgSelecting && !msgListItems.isEmpty {
                 messageListSelectionHeader(
                     msgId: msg.id,
@@ -6741,9 +6764,65 @@ struct iOSChatDetailView: View {
         return "gearshape"
     }
 
+    /// Finished turns keep their commentary behind one quiet line above the reply. A turn that
+    /// stopped without a reply opens by itself, because the notes are all there is to read.
+    private func workLogSection(_ msg: WatchMessage) -> some View {
+        let key = msg.workLogId
+        let isOpen = workLogOverrides[key] ?? !msg.hasText
+        return VStack(alignment: .leading, spacing: 9) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    workLogOverrides[key] = !isOpen
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "list.bullet.indent")
+                        .font(.system(size: 11, weight: .medium))
+                    Text(workLogTitle(msg))
+                        .font(.system(size: 12.5, weight: .medium))
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(AGYTheme.textMuted)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(isOpen ? "Hides the working notes" : "Shows the working notes")
+
+            if isOpen {
+                AGYWorkNotesList(notes: msg.notes, isLive: false)
+            }
+            if msg.hasText {
+                Rectangle()
+                    .fill(AGYTheme.divider)
+                    .frame(height: 1)
+                    .padding(.bottom, 3)
+            }
+        }
+    }
+
+    private func workLogTitle(_ msg: WatchMessage) -> String {
+        let count = msg.notes.count
+        var title = "Work log · \(count) \(count == 1 ? "note" : "notes")"
+        if let first = msg.notes.first,
+           let start = RelativeTimeParserCache.shared.date(from: first.timestamp),
+           let end = RelativeTimeParserCache.shared.date(from: msg.timestamp) {
+            let minutes = Int(end.timeIntervalSince(start) / 60)
+            if minutes >= 60 {
+                title += " · \(minutes / 60)h \(minutes % 60)m"
+            } else if minutes >= 1 {
+                title += " · \(minutes)m"
+            }
+        }
+        return title
+    }
+
     @ViewBuilder
     private var liveThinkingCard: some View {
-        let hasThinkingDetails = !liveThinking.isEmpty || !liveTools.isEmpty
+        let liveNotes = liveNotesMessage?.notes ?? []
+        let hasThinkingDetails = !liveThinking.isEmpty || !liveTools.isEmpty || !liveNotes.isEmpty
         VStack(alignment: .leading, spacing: 9) {
             Button {
                 guard hasThinkingDetails else { return }
@@ -6760,7 +6839,7 @@ struct iOSChatDetailView: View {
                         if liveThinking.isEmpty && !liveChat.currentAction.isEmpty && liveChat.isWorking {
                             return liveChat.currentAction
                         }
-                        return "Thinking"
+                        return liveNotes.isEmpty ? "Thinking" : "Working"
                     }()
                     AGYShimmerLabel(text: cardLabel)
                         .lineLimit(1)
@@ -6784,6 +6863,10 @@ struct iOSChatDetailView: View {
             .buttonStyle(.plain)
 
             if isThinkingExpanded && hasThinkingDetails {
+                if !liveNotes.isEmpty {
+                    AGYWorkNotesList(notes: liveNotes, isLive: true)
+                }
+
                 if !liveTools.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -8250,6 +8333,66 @@ private struct AGYShimmerLabel: View {
                     phase = 1
                 }
             }
+    }
+}
+
+/// The agent's running commentary as a small dimmed timeline, so it never reads as the reply.
+/// While the turn runs only the newest lines show, with the latest one lit.
+private struct AGYWorkNotesList: View {
+    let notes: [WatchWorkNote]
+    let isLive: Bool
+
+    @State private var showAll = false
+
+    private static let liveTail = 3
+
+    private var hiddenCount: Int {
+        (isLive && !showAll) ? max(0, notes.count - Self.liveTail) : 0
+    }
+
+    private func styled(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+
+    private func row(_ note: WatchWorkNote, isCurrent: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Circle()
+                .fill(isCurrent ? AGYTheme.accent : AGYTheme.textMuted.opacity(0.6))
+                .frame(width: 5, height: 5)
+                .offset(y: -2.5)
+            Text(styled(note.text))
+                .font(.system(size: 12.5))
+                .foregroundStyle(isCurrent ? AGYTheme.textPrimary.opacity(0.84) : AGYTheme.textSecondary)
+                .lineSpacing(2.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    var body: some View {
+        let hidden = hiddenCount
+        VStack(alignment: .leading, spacing: 8) {
+            if isLive && notes.count > Self.liveTail {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { showAll.toggle() }
+                } label: {
+                    Text(hidden > 0 ? "Show \(hidden) earlier" : "Show less")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AGYTheme.textMuted)
+                        .padding(.leading, 14)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            ForEach(hidden..<notes.count, id: \.self) { idx in
+                row(notes[idx], isCurrent: isLive && idx == notes.count - 1)
+            }
+        }
+        .textSelection(.enabled)
     }
 }
 

@@ -12,5 +12,6 @@ OutcomeExtractionTests.run()
 TranscriptParsingTests.run()
 ClaudeCodeStatusTests.run()
 FeedAndSyncTests.run()
+AssistantTurnTests.run()
 
 TestRunner.summarize()

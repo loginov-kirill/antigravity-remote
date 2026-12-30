@@ -2100,12 +2100,14 @@ final class WatchBridgeServer {
                         cloud.dismissCloudChat(activeItem)
                     }
                     let thread = await cloud.fetchConversationThread(rawChatId: rawCloudId, limit: limit, markRead: shouldMarkRead)
-                    let msgList: [[String: Any]] = thread.messages.map {
-                        [
-                            "role": $0.role,
-                            "text": $0.text,
-                            "timestamp": $0.timestamp
+                    let msgList: [[String: Any]] = thread.messages.map { m in
+                        var row: [String: Any] = [
+                            "role": m.role,
+                            "text": m.text,
+                            "timestamp": m.timestamp
                         ]
+                        row.merge(m.turn.bridgeFields()) { _, new in new }
+                        return row
                     }
                     var pendingQs: [[String: Any]] = []
                     if let cItem = cloudChat, cItem.phase == .waitingForUser,

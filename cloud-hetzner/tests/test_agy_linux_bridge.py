@@ -1406,6 +1406,49 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(float(summary.get("turn_open_ts") or 0.0), 0.0)
         self.assertEqual(summary.get("current_action_hint"), "Running a command...")
 
+    def test_working_notes_stay_apart_from_the_reply(self) -> None:
+        """Lines written between tool calls must not read as the final answer on the phone."""
+        mgr = self.bridge.claude
+        sid = "22222222-3333-4444-5555-666666666666"
+        proj = self.claude_dir / "projects" / "demo"
+        proj.mkdir(parents=True, exist_ok=True)
+
+        def said(text: str, stop: str, minute: int) -> Dict[str, Any]:
+            return {
+                "type": "assistant",
+                "timestamp": f"2026-12-30T01:{minute:02d}:00.000Z",
+                "message": {"role": "assistant", "stop_reason": stop, "content": [{"type": "text", "text": text}]},
+            }
+
+        prompt = {
+            "type": "user",
+            "timestamp": "2026-12-30T01:00:00.000Z",
+            "cwd": str(self.projects_root / "demo"),
+            "message": {"role": "user", "content": "fix the feed"},
+        }
+        path = proj / f"{sid}.jsonl"
+
+        def bubbles(*records: Dict[str, Any]) -> List[Dict[str, Any]]:
+            path.write_text("\n".join(json.dumps(r) for r in (prompt,) + records) + "\n", encoding="utf-8")
+            return mgr.read_transcript_stream(mgr.make_chat_id(sid))["messages"][1:]
+
+        notes = (said("Reading the log.", "tool_use", 1), said("Found it.", "tool_use", 2))
+        running = bubbles(*notes)
+        self.assertEqual(len(running), 1)
+        self.assertEqual([n["text"] for n in running[0]["notes"]], ["Reading the log.", "Found it."])
+        self.assertEqual(running[0]["answer"], "")
+
+        done = bubbles(*notes, said("Fixed.", "end_turn", 3))
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["answer"], "Fixed.")
+        self.assertEqual(done[0]["text"], "Reading the log.\n\nFound it.\n\nFixed.")
+
+        resumed = bubbles(*notes, said("Fixed.", "end_turn", 3), said("One more check.", "tool_use", 4))
+        self.assertEqual([b["answer"] for b in resumed], ["Fixed.", ""])
+
+        plain = bubbles(said("Hi.", "end_turn", 1))
+        self.assertNotIn("notes", plain[0])
+
     def test_turn_in_flight_is_read_from_the_transcript(self) -> None:
         """A transcript recording work past its last reply is the only running signal a terminal chat has."""
         mgr = self.bridge.claude

@@ -1905,8 +1905,8 @@ final class AntigravityMonitor: ObservableObject {
     func fetchLastAssistantMessage(conversationId: String, appDataDir: String? = nil) -> String? {
         let state = readChatStreamState(conversationId: conversationId, appDataDir: appDataDir, limit: 8)
         for msg in state.messages.reversed() {
-            if (msg["role"] as? String) == "assistant",
-               let text = msg["text"] as? String {
+            if (msg["role"] as? String) == "assistant" {
+                let text = AGYAssistantTurn.replyText(ofBridgeMessage: msg)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     return trimmed

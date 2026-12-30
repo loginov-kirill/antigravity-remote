@@ -753,33 +753,62 @@ struct WatchMessageMedia: Codable, Identifiable, Equatable, Hashable {
     }
 }
 
+/// A line the agent wrote on the way to a tool call: progress, not the reply.
+struct WatchWorkNote: Codable, Equatable {
+    let text: String
+    let timestamp: String
+}
+
 struct WatchMessage: Codable, Identifiable, Equatable {
     var id: String { "\(timestamp)-\(role)-\(text.prefix(20))-\(media?.first?.url ?? "")" }
     let role: String // "user" | "assistant"
+    /// What was actually said. For a turn that is still working this is empty and `notes` is not.
     let text: String
     let timestamp: String
     let media: [WatchMessageMedia]?
+    let notes: [WatchWorkNote]
 
     var isUser: Bool { role == "user" }
     var attachments: [WatchMessageMedia] { media ?? [] }
+    var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Stays the same while the turn grows, unlike `id`, which follows the newest line.
+    var workLogId: String { notes.first?.timestamp ?? id }
 
     enum CodingKeys: String, CodingKey {
-        case role, text, timestamp, media
+        case role, text, timestamp, media, notes, answer
     }
 
-    init(role: String, text: String, timestamp: String, media: [WatchMessageMedia]? = nil) {
+    init(role: String, text: String, timestamp: String, media: [WatchMessageMedia]? = nil, notes: [WatchWorkNote] = []) {
         self.role = role
         self.text = text
         self.timestamp = timestamp
         self.media = media
+        self.notes = notes
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.role = try c.decodeIfPresent(String.self, forKey: .role) ?? "assistant"
-        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         self.timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp) ?? ""
         self.media = try c.decodeIfPresent([WatchMessageMedia].self, forKey: .media)
+        self.notes = try c.decodeIfPresent([WatchWorkNote].self, forKey: .notes) ?? []
+        // `text` carries notes and reply glued together for older builds; `answer` is the reply.
+        let whole = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        let answer = try c.decodeIfPresent(String.self, forKey: .answer)
+        self.text = notes.isEmpty ? whole : (answer ?? whole)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(role, forKey: .role)
+        try c.encode(text, forKey: .text)
+        try c.encode(timestamp, forKey: .timestamp)
+        try c.encodeIfPresent(media, forKey: .media)
+        if !notes.isEmpty {
+            try c.encode(notes, forKey: .notes)
+            try c.encode(text, forKey: .answer)
+        }
     }
 }
 

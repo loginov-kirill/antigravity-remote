@@ -7,6 +7,7 @@ struct CloudThreadMessage: Identifiable, Equatable {
     let role: String
     let text: String
     let timestamp: String
+    var turn = AGYAssistantTurn()
 }
 
 /// Connects to the user's 24/7 Cloud Antigravity Bridge (`RemoteTunnelManager.shared.normalizedCloudFallbackURL()`)
@@ -587,7 +588,13 @@ final class CloudFleetMonitor: ObservableObject {
                 let text = ((m["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let ts = ((m["timestamp"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
-                parsed.append(CloudThreadMessage(id: "\(idx)-\(role)-\(ts)", role: role, text: text, timestamp: ts))
+                parsed.append(CloudThreadMessage(
+                    id: "\(idx)-\(role)-\(ts)",
+                    role: role,
+                    text: text,
+                    timestamp: ts,
+                    turn: AGYAssistantTurn(bridgeMessage: m)
+                ))
             }
             let liveThinking = ((obj["liveThinking"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var errMsg: String? = nil

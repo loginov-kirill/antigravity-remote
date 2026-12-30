@@ -1861,7 +1861,8 @@ final class WalkAndTalkEngine: ObservableObject {
         switch kind {
         case .workerCompleted:
             let stream = monitor.readChatStreamState(conversationId: chat.id, appDataDir: chat.appDataDir, limit: 6)
-            let lastAssistant = stream.messages.last(where: { ($0["role"] as? String) == "assistant" })?["text"] as? String
+            let lastAssistant = stream.messages.last(where: { ($0["role"] as? String) == "assistant" })
+                .map { AGYAssistantTurn.replyText(ofBridgeMessage: $0) }
             detailText = (lastAssistant?.isEmpty == false) ? lastAssistant! : chat.title
             options = []
         case .workerWaiting:

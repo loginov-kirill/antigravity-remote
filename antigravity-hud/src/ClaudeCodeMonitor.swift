@@ -843,11 +843,28 @@ final class ClaudeCodeMonitor: ObservableObject {
             if !liveSnap.streamingAssistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let iso = ISO8601DateFormatter()
                 iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                parsedMessages.append([
-                    "role": "assistant",
-                    "text": liveSnap.streamingAssistantText,
-                    "timestamp": iso.string(from: liveSnap.lastActivityAt)
-                ])
+                let stamp = iso.string(from: liveSnap.lastActivityAt)
+                let streaming = liveSnap.streamingAssistantText
+                let segment = AGYAssistantTurn(
+                    segment: streaming,
+                    timestamp: stamp,
+                    isNote: AGYAssistantTurn.streamingLooksLikeNote(streaming)
+                )
+                // The block being written belongs to the bubble of the turn in progress
+                var live: [String: Any] = ["role": "assistant"]
+                var turn = segment
+                if let last = parsedMessages.last, (last["role"] as? String) == "assistant" {
+                    var current = AGYAssistantTurn(bridgeMessage: last)
+                    if current.absorb(segment) {
+                        live = last
+                        turn = current
+                        parsedMessages.removeLast()
+                    }
+                }
+                live["text"] = turn.fullText
+                live["timestamp"] = stamp
+                live.merge(turn.bridgeFields()) { _, new in new }
+                parsedMessages.append(live)
             }
         }
 
@@ -1989,7 +2006,8 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
 
     private struct TailMessage {
         var role: String
-        var text: String
+        /// The person's text sits in `turn.answer`; only assistant turns ever carry notes.
+        var turn: AGYAssistantTurn
         var timestamp: String
         var media: [[String: Any]]
         var offset: UInt64
@@ -2064,20 +2082,22 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                 guard let clean = extractCleanUserText(from: msg), !clean.isEmpty else { continue }
                 out.append(TailMessage(
                     role: "user",
-                    text: clean,
+                    turn: AGYAssistantTurn(answer: clean),
                     timestamp: ts,
                     media: extractMediaAttachments(fromText: clean, messageObj: msg, chatId: chatId, cwd: cwd),
                     offset: lineOffset
                 ))
             } else if type == "assistant", let msg = obj["message"] as? [String: Any] {
                 guard let visible = extractAssistantVisibleText(from: msg), !visible.isEmpty else { continue }
-                if var last = out.last, last.role == "assistant" {
-                    // Coalesce consecutive assistant text segments within the same multi-tool turn
-                    if last.text != visible {
-                        last.text += "\n\n" + visible
-                    }
+                let segment = AGYAssistantTurn(
+                    segment: visible,
+                    timestamp: ts,
+                    isNote: AGYAssistantTurn.isWorkingNote(message: msg)
+                )
+                // Coalesce the segments of one multi-tool turn into a single bubble
+                if var last = out.last, last.role == "assistant", last.turn.absorb(segment) {
                     last.timestamp = ts
-                    let media = extractMediaAttachments(fromText: last.text, messageObj: msg, chatId: chatId, cwd: cwd)
+                    let media = extractMediaAttachments(fromText: last.turn.fullText, messageObj: msg, chatId: chatId, cwd: cwd)
                     if !media.isEmpty {
                         last.media = media
                     }
@@ -2085,7 +2105,7 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                 } else {
                     out.append(TailMessage(
                         role: "assistant",
-                        text: visible,
+                        turn: segment,
                         timestamp: ts,
                         media: extractMediaAttachments(fromText: visible, messageObj: msg, chatId: chatId, cwd: cwd),
                         offset: lineOffset
@@ -2157,15 +2177,12 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                 isoNow: isoNow
             )
             // An assistant turn split across the chunk seam stays one bubble
-            if let tail = chunkMessages.last, let head = collected.first,
-               tail.role == "assistant", head.role == "assistant" {
-                var merged = head
-                if tail.text != head.text {
-                    merged.text = tail.text + "\n\n" + head.text
-                }
-                merged.offset = tail.offset
-                if merged.media.isEmpty {
-                    merged.media = tail.media
+            if var merged = chunkMessages.last, let head = collected.first,
+               merged.role == "assistant", head.role == "assistant",
+               merged.turn.absorb(head.turn) {
+                merged.timestamp = head.timestamp
+                if !head.media.isEmpty {
+                    merged.media = head.media
                 }
                 collected[0] = merged
                 chunkMessages.removeLast()
@@ -2187,9 +2204,10 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         return collected.map { msg in
             var dict: [String: Any] = [
                 "role": msg.role,
-                "text": msg.text,
+                "text": msg.turn.fullText,
                 "timestamp": msg.timestamp
             ]
+            dict.merge(msg.turn.bridgeFields()) { _, new in new }
             if !msg.media.isEmpty {
                 dict["media"] = msg.media
             }

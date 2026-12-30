@@ -152,7 +152,8 @@ struct ChatDetailView: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 8)
                     } else {
-                        ForEach(messages) { msg in
+                        // A turn that has only working notes so far is covered by the live card below
+                        ForEach(messages.filter { $0.hasText || !$0.attachments.isEmpty }) { msg in
                             VStack(alignment: .leading, spacing: 1.5) {
                                 Text(msg.isUser ? "You" : "Agent")
                                     .font(.system(size: 9, weight: .bold))
@@ -199,6 +200,9 @@ struct ChatDetailView: View {
                             }
                             if !liveThinking.isEmpty {
                                 Text(WatchMarkdownView.inlineAttributed(liveThinking, baseSize: 10, defaultColor: .secondary))
+                                    .lineLimit(6)
+                            } else if let last = messages.last, !last.hasText, let note = last.notes.last {
+                                Text(WatchMarkdownView.inlineAttributed(note.text, baseSize: 10, defaultColor: .secondary))
                                     .lineLimit(6)
                             }
                         }
