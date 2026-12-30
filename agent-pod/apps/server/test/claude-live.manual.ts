@@ -622,7 +622,7 @@ const run_: Record<Check, (r: Report, w: World) => Promise<void>> = {
     ] as const) {
       const session = mirror.session(id);
       const items = await transcript(id);
-      r.expect(session.phase === 'idle' && session.pendingRequestCount === 0 && session.activity === null, `${label} is idle after the restart (${session.phase})`);
+      r.expect(session.phase === 'error' && session.pendingRequestCount === 0 && session.activity === null, `${label} is failed after the restart (${session.phase})`);
       r.expect(
         items.some((item) => item.kind === 'notice' && item.code === 'interrupted' && item.text === 'Interrupted by a restart'),
         `${label} has the "Interrupted by a restart" notice`,

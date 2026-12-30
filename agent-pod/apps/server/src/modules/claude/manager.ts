@@ -74,6 +74,7 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp
 const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUE = 50;
+const RESTART_NOTE = 'Interrupted by a restart';
 
 type MessageContent = SDKUserMessage['message']['content'];
 type ContentBlock = Exclude<MessageContent, string>[number];
@@ -260,9 +261,13 @@ export class SessionManager implements SessionService {
       }
       const stale = session.activity !== null || session.subagentCount !== 0 || session.pendingRequestCount !== 0;
       if (isLive(session.phase)) {
-        this.notice(session.id, 'warn', 'interrupted', 'Interrupted by a restart');
+        // The work was cut off, so it must stand out like any other failed turn and offer a retry.
+        // An Antigravity conversation runs in its own app: the mirror finds out how it really ended.
+        const failed = session.engine !== 'antigravity';
+        this.notice(session.id, failed ? 'error' : 'warn', 'interrupted', RESTART_NOTE);
         this.ctx.db.sessions.update(session.id, {
-          phase: 'idle',
+          phase: failed ? 'error' : 'idle',
+          lastError: failed ? RESTART_NOTE : null,
           activity: null,
           subagentCount: 0,
           pendingRequestCount: 0,

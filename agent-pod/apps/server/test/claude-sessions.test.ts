@@ -1324,7 +1324,7 @@ describe('process lifetime', () => {
     expect(session(h, created.id).claudeSessionId).toBe('claude-session-2');
   });
 
-  it('marks sessions that were live before a restart as interrupted', async () => {
+  it('marks sessions that were live before a restart as failed', async () => {
     const h = await boot();
     const running = await createSession(h);
     const waiting = await createSession(h);
@@ -1337,11 +1337,39 @@ describe('process lifetime', () => {
     h.manager.recover();
 
     for (const id of [running.id, waiting.id]) {
-      expect(session(h, id)).toMatchObject({ phase: 'idle', activity: null, subagentCount: 0, pendingRequestCount: 0, transcriptLength: 1 });
-      expect(items(h, id)).toEqual([expect.objectContaining({ kind: 'notice', code: 'interrupted', text: 'Interrupted by a restart' })]);
+      expect(session(h, id)).toMatchObject({
+        phase: 'error',
+        lastError: 'Interrupted by a restart',
+        activity: null,
+        subagentCount: 0,
+        pendingRequestCount: 0,
+        transcriptLength: 1,
+      });
+      expect(items(h, id)).toEqual([
+        expect.objectContaining({ kind: 'notice', level: 'error', code: 'interrupted', text: 'Interrupted by a restart' }),
+      ]);
     }
     expect(session(h, done.id)).toMatchObject({ phase: 'completed', activity: null });
     expect(items(h, done.id)).toHaveLength(0);
+  });
+
+  it('offers a retry for a turn that a restart cut off', async () => {
+    const h = await boot();
+    const { id } = await createSession(h);
+    h.t.ctx.db.transcripts.append(id, { id: 'itm_cut', ts: 1, kind: 'user', text: 'Try this', attachments: [] });
+    h.t.ctx.db.sessions.update(id, { phase: 'running' });
+    h.manager.recover();
+
+    expect((await h.t.call('POST', `/api/sessions/${id}/retry`)).body).toEqual({ ok: true });
+    expect(session(h, id)).toMatchObject({ phase: 'running', lastError: null });
+  });
+
+  it('does not call an Antigravity conversation failed because Pod restarted', async () => {
+    const h = await boot();
+    const { id } = await createSession(h);
+    h.t.ctx.db.sessions.update(id, { engine: 'antigravity', phase: 'running' });
+    h.manager.recover();
+    expect(session(h, id)).toMatchObject({ phase: 'idle', lastError: null });
   });
 
   it('leaves a session with a process of this run alone when it recovers', async () => {
