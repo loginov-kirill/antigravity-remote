@@ -97,6 +97,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         QuotaBurnMonitor.shared.start()
         AntigravityMonitor.shared.updateSleepAssertion()
         LocalPortsMonitor.shared.start()
+        // Local crash visibility: kqueue watch on ~/Library/Logs/DiagnosticReports plus the
+        // dirty-exit marker. It clears the marker itself on NSApplication.willTerminate.
+        CrashReportMonitor.shared.start()
         VoiceWakeManager.shared.startIfEnabled()
         Task { await AnalyticsEngine.shared.startBackgroundSync() }
         updateStatusButtonAppearance()

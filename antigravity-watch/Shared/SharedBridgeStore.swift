@@ -1693,4 +1693,277 @@ public enum SharedBridgeAPI {
         let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
         return res.statusCode == 200 && (obj["ok"] as? Bool) == true
     }
+
+    // MARK: - Crash Breadcrumb Report (iPhone & Watch -> Mac HUD, local bridge only)
+
+    /// Sends the breadcrumb the previous run left behind, exactly once, then deletes it.
+    /// Goes only to the owner's own Mac or cloud bridge: no SDK, no analytics, no third party.
+    @discardableResult
+    public static func reportPendingCrashBreadcrumb() async -> Bool {
+        guard let crumb = SharedCrashBreadcrumbRecorder.pending else { return false }
+        let payload: [String: Any] = [
+            "device": crumb.device,
+            "version": crumb.shortVersion,
+            "build": crumb.buildVersion,
+            "reason": crumb.reason,
+            "detail": crumb.detail,
+            "appState": crumb.appState,
+            "occurredAtMs": crumb.occurredAtMs
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let res = await performWithFailover(
+                pathAndQuery: "/api/crashes/device",
+                method: "POST",
+                contentType: "application/json; charset=utf-8",
+                body: body,
+                timeout: 8.0
+              ) else {
+            return false
+        }
+        guard res.statusCode == 200 else { return false }
+        SharedCrashBreadcrumbRecorder.clearPending()
+        return true
+    }
+}
+
+// MARK: - Async Signal Safe Crash Breadcrumb (iPhone & Watch)
+
+/// One crash the previous run of this app left behind.
+public struct SharedCrashBreadcrumb: Equatable, Sendable {
+    /// `iphone` or `watch`.
+    public let device: String
+    public let shortVersion: String
+    public let buildVersion: String
+    /// `SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGBUS`, `SIGFPE`, `SIGTRAP` or `NSEXC`.
+    public let reason: String
+    /// Exception name when the uncaught exception handler managed to add it.
+    public let detail: String
+    /// `foreground`, `background` or an empty string when the app never reached a scene.
+    public let appState: String
+    public let occurredAtMs: Int64
+}
+
+// Globals, not enum statics, so the fatal signal handler reads plain memory and never touches
+// Swift metadata, ARC or Foundation. `install()` writes all of them before any handler is armed.
+private let agyCrashSlotCount = 7
+private var agyCrashFD: Int32 = -1
+private var agyCrashSlots: UnsafeMutablePointer<UInt8>?
+private var agyCrashSlotLength = 0
+private var agyCrashStateOffset = 0
+
+/// Fatal signal handler. Pre-rendered bytes, one `write(2)`, then the default disposition so the
+/// process still dies exactly the way it would have without us.
+private func agyCrashSignalHandler(_ sig: Int32) {
+    var slot = -1
+    switch sig {
+    case SIGSEGV: slot = 0
+    case SIGABRT: slot = 1
+    case SIGILL: slot = 2
+    case SIGBUS: slot = 3
+    case SIGFPE: slot = 4
+    case SIGTRAP: slot = 5
+    default: slot = -1
+    }
+    if slot >= 0, agyCrashFD >= 0, agyCrashSlotLength > 0, let base = agyCrashSlots {
+        _ = write(agyCrashFD, base.advanced(by: slot * agyCrashSlotLength), agyCrashSlotLength)
+    }
+    signal(sig, SIG_DFL)
+    raise(sig)
+}
+
+/// Uncaught Objective-C exception handler. The mandatory record is the same pre-rendered slot the
+/// signal handlers use. The exception name is appended afterwards, best effort, and can never stop
+/// the record itself from landing.
+private func agyCrashExceptionHandler(_ exception: NSException) {
+    if agyCrashFD >= 0, agyCrashSlotLength > 0, let base = agyCrashSlots {
+        _ = write(agyCrashFD, base.advanced(by: 6 * agyCrashSlotLength), agyCrashSlotLength)
+    }
+    guard agyCrashFD >= 0 else { return }
+    let detail = "#name=" + exception.name.rawValue.replacingOccurrences(of: "\n", with: " ") + "\n"
+    detail.withCString { ptr in
+        _ = write(agyCrashFD, ptr, strlen(ptr))
+    }
+}
+
+/// Installs the handlers, keeps one pre-opened descriptor, and hands the previous run's
+/// breadcrumb to the bridge client. Everything stays on this device until then.
+public enum SharedCrashBreadcrumbRecorder {
+    private static let fileName = "agy_crash_breadcrumb.txt"
+    private static let appGroupIdentifier = "group.com.solotounicorn.AntigravityRemote.shared"
+    private static let maxFileBytes = 2048
+    private static let reasonTokens = [
+        "SIGSEGV",
+        "SIGABRT",
+        "SIGILL ",
+        "SIGBUS ",
+        "SIGFPE ",
+        "SIGTRAP",
+        "NSEXC  "
+    ]
+
+    /// Breadcrumb found at launch, cleared once the bridge has it.
+    public private(set) static var pending: SharedCrashBreadcrumb?
+
+    private static var isInstalled = false
+
+    public static var deviceKind: String {
+        #if os(watchOS)
+        return "watch"
+        #else
+        return "iphone"
+        #endif
+    }
+
+    /// Call once, as early as possible in the app entry point.
+    public static func install() {
+        guard !isInstalled else { return }
+        isInstalled = true
+        for url in candidateFileURLs() {
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if pending == nil {
+                pending = readPending(at: url)
+            }
+            openDescriptor(at: url)
+            if agyCrashFD >= 0 { break }
+        }
+        guard agyCrashFD >= 0 else { return }
+        renderSlots()
+        armHandlers()
+    }
+
+    /// Records whether the app was on screen, so a background kill reads differently from a
+    /// foreground crash. Plain byte stores, safe to call from the scene phase handler.
+    public static func setAppState(foreground: Bool) {
+        guard let base = agyCrashSlots, agyCrashSlotLength > 0 else { return }
+        let byte = UInt8(ascii: foreground ? "F" : "B")
+        for slot in 0..<agyCrashSlotCount {
+            base[slot * agyCrashSlotLength + agyCrashStateOffset] = byte
+        }
+    }
+
+    /// Drops the breadcrumb after the bridge accepted it.
+    public static func clearPending() {
+        pending = nil
+        guard agyCrashFD >= 0 else { return }
+        _ = ftruncate(agyCrashFD, 0)
+    }
+
+    // MARK: File
+
+    /// Shared app group container first. It is only usable when the target really carries the
+    /// group entitlement: on a target that does not, `containerURL` still hands back a path whose
+    /// directory never gets created, so `open(2)` fails and the next candidate takes over.
+    private static func candidateFileURLs() -> [URL] {
+        let fm = FileManager.default
+        var urls: [URL] = []
+        if let container = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
+            urls.append(container.appendingPathComponent(fileName))
+        }
+        if let base = try? fm.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ) {
+            urls.append(
+                base
+                    .appendingPathComponent("AntigravityRemote", isDirectory: true)
+                    .appendingPathComponent(fileName)
+            )
+        }
+        urls.append(fm.temporaryDirectory.appendingPathComponent(fileName))
+        return urls
+    }
+
+    private static func openDescriptor(at url: URL) {
+        let path = url.path
+        let fd = path.withCString { open($0, O_WRONLY | O_CREAT | O_APPEND, 0o600) }
+        guard fd >= 0 else { return }
+        agyCrashFD = fd
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        if size > maxFileBytes {
+            _ = ftruncate(fd, 0)
+        }
+    }
+
+    private static func readPending(at url: URL) -> SharedCrashBreadcrumb? {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        guard let first = lines.first else { return nil }
+        let fields = first.split(separator: "|", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        guard fields.count >= 6, fields[0] == "v1" else { return nil }
+        let detail = lines.dropFirst().first(where: { $0.hasPrefix("#name=") })
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let modified = (attrs?[.modificationDate] as? Date) ?? Date()
+        return SharedCrashBreadcrumb(
+            device: fields[1],
+            shortVersion: fields[2],
+            buildVersion: fields[3],
+            reason: fields[5],
+            detail: detail.map { String($0.dropFirst("#name=".count)) } ?? "",
+            appState: appStateLabel(fields[4]),
+            occurredAtMs: Int64(modified.timeIntervalSince1970 * 1000)
+        )
+    }
+
+    private static func appStateLabel(_ raw: String) -> String {
+        switch raw {
+        case "F": return "foreground"
+        case "B": return "background"
+        default: return ""
+        }
+    }
+
+    // MARK: Pre-Rendered Slots
+
+    private static func renderSlots() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let short = fieldSafe((info["CFBundleShortVersionString"] as? String) ?? "")
+        let build = fieldSafe((info["CFBundleVersion"] as? String) ?? "")
+        let prefix = Array("v1|\(deviceKind)|\(short)|\(build)|".utf8)
+        let reasonWidth = reasonTokens[0].utf8.count
+        let slotLength = prefix.count + 1 + 1 + reasonWidth + 1
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: slotLength * agyCrashSlotCount)
+        for slot in 0..<agyCrashSlotCount {
+            var cursor = slot * slotLength
+            for byte in prefix {
+                buffer[cursor] = byte
+                cursor += 1
+            }
+            buffer[cursor] = UInt8(ascii: "U")
+            cursor += 1
+            buffer[cursor] = UInt8(ascii: "|")
+            cursor += 1
+            for byte in Array(reasonTokens[slot].utf8) {
+                buffer[cursor] = byte
+                cursor += 1
+            }
+            buffer[cursor] = UInt8(ascii: "\n")
+        }
+        agyCrashSlots = buffer
+        agyCrashSlotLength = slotLength
+        agyCrashStateOffset = prefix.count
+    }
+
+    /// Keeps the record single-line and keeps `|` out of the version fields.
+    private static func fieldSafe(_ raw: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "|", with: "-")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return String(cleaned.prefix(24))
+    }
+
+    private static func armHandlers() {
+        guard agyCrashFD >= 0, agyCrashSlots != nil else { return }
+        NSSetUncaughtExceptionHandler(agyCrashExceptionHandler)
+        for sig in [SIGSEGV, SIGABRT, SIGILL, SIGBUS, SIGFPE, SIGTRAP] {
+            signal(sig, agyCrashSignalHandler)
+        }
+    }
 }

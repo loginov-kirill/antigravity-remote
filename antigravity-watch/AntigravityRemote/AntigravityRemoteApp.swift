@@ -76,6 +76,9 @@ struct AntigravityRemoteApp: App {
     @State private var didConsumeInitialLaunchDeepLink = false
 
     init() {
+        // Crash visibility: arm the uncaught exception and fatal signal handlers before anything
+        // else runs, and pick up whatever the previous run left in the shared breadcrumb file.
+        SharedCrashBreadcrumbRecorder.install()
         iOSBridgeClient.shared.installNotificationCenterDelegate()
         iOSBridgeClient.shared.registerBackgroundTasks()
         if #available(iOS 17.0, *) {
@@ -91,6 +94,8 @@ struct AntigravityRemoteApp: App {
                 .preferredColorScheme(.dark)
                 .onAppear {
                     iOSBridgeClient.shared.handleBecomeActive()
+                    SharedCrashBreadcrumbRecorder.setAppState(foreground: true)
+                    reportCrashBreadcrumbIfNeeded()
                     if !didConsumeInitialLaunchDeepLink {
                         didConsumeInitialLaunchDeepLink = true
                         if iOSBridgeClient.shared.pendingDeepLinkChatId == nil,
@@ -110,14 +115,27 @@ struct AntigravityRemoteApp: App {
                     case .active:
                         iOSBridgeClient.shared.handleBecomeActive()
                         iOSBridgeClient.shared.notifySceneDidBecomeActive()
+                        SharedCrashBreadcrumbRecorder.setAppState(foreground: true)
+                        reportCrashBreadcrumbIfNeeded()
                     case .background:
                         iOSBridgeClient.shared.handleEnterBackground()
+                        SharedCrashBreadcrumbRecorder.setAppState(foreground: false)
                     case .inactive:
                         iOSBridgeClient.shared.flushPendingDiskWrites()
                     @unknown default:
                         break
                     }
                 }
+        }
+    }
+
+    /// Hands the previous run's crash breadcrumb to the Mac bridge once and then deletes it.
+    /// Safe to call again: it is a no-op as soon as the bridge has accepted the record.
+    private func reportCrashBreadcrumbIfNeeded() {
+        guard SharedCrashBreadcrumbRecorder.pending != nil else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            await SharedBridgeAPI.reportPendingCrashBreadcrumb()
         }
     }
 }
