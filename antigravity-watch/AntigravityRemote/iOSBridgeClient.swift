@@ -739,8 +739,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     private let uploadSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 30.0
-        cfg.timeoutIntervalForResource = 90.0
+        cfg.timeoutIntervalForRequest = 45.0
+        cfg.timeoutIntervalForResource = 120.0
         cfg.waitsForConnectivity = false
         cfg.httpMaximumConnectionsPerHost = 4
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -7072,8 +7072,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             method: "POST",
             contentType: "audio/mp4",
             body: audioData,
-            timeout: 30.0,
-            allowCloudFallback: true
+            timeout: 40.0,
+            allowCloudFallback: true,
+            isUpload: true
         ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return (false, nil, false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
@@ -7115,8 +7116,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             method: "POST",
             contentType: "audio/mp4",
             body: audioData,
-            timeout: 30.0,
-            allowCloudFallback: true
+            timeout: 40.0,
+            allowCloudFallback: true,
+            isUpload: true
         ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return (false, nil, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
@@ -7185,8 +7187,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
             req.httpBody = body
 
+            let activeSession = (body != nil) ? uploadSession : session
             do {
-                let (data, response) = try await session.data(for: req)
+                let (data, response) = try await activeSession.data(for: req)
                 if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
                     return data
                 }
@@ -7211,7 +7214,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     req.setValue(contentType, forHTTPHeaderField: "Content-Type")
                 }
                 req.httpBody = body
-                if let (data, response) = try? await session.data(for: req),
+                let retrySession = (body != nil) ? uploadSession : session
+                if let (data, response) = try? await retrySession.data(for: req),
                    let http = response as? HTTPURLResponse,
                    ((200..<300).contains(http.statusCode) || http.statusCode == 422) {
                     return data

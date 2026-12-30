@@ -210,10 +210,45 @@ chown -R "${CLOUD_USER}:${CLOUD_USER}" \
 
 loginctl enable-linger "${CLOUD_USER}" || true
 
-echo "==> [6/9] Installing uv/uvx, official Antigravity CLI (agy), and Claude Code CLI (claude) for '${CLOUD_USER}'..."
+echo "==> [6/9] Installing uv/uvx, official Antigravity CLI (agy), Claude Code CLI (claude), and local Parakeet/Whisper voice engine for '${CLOUD_USER}'..."
 su - "${CLOUD_USER}" -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
 su - "${CLOUD_USER}" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
 su - "${CLOUD_USER}" -c 'curl -fsSL https://claude.ai/install.sh | bash || npm install -g @anthropic-ai/claude-code || true'
+su - "${CLOUD_USER}" -c '
+  export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+  uv venv --python /usr/bin/python3 --clear "$HOME/.local/share/agy-voice-venv"
+  uv pip install --python "$HOME/.local/share/agy-voice-venv/bin/python" onnx-asr faster-whisper
+  "$HOME/.local/share/agy-voice-venv/bin/python" -c "import onnx_asr, faster_whisper; onnx_asr.load_model(\"nemo-parakeet-tdt-0.6b-v3\", quantization=\"int8\"); faster_whisper.WhisperModel(\"small\", device=\"cpu\", compute_type=\"int8\")" || true
+  mkdir -p "$HOME/.local/bin"
+  cat > "$HOME/.local/bin/whisper" <<\EOF_WHISPER
+#!/usr/bin/env bash
+exec "$HOME/.local/share/agy-voice-venv/bin/python" - "$@" <<\PY
+import argparse, os, pathlib, sys
+import faster_whisper
+
+p = argparse.ArgumentParser(add_help=False)
+p.add_argument("audio")
+p.add_argument("--model", default=os.environ.get("AGY_WHISPER_MODEL", "small"))
+p.add_argument("--language", default=None)
+p.add_argument("--output_format", default="txt")
+p.add_argument("--output_dir", default=".")
+p.add_argument("--fp16", default="False")
+args, _ = p.parse_known_args(sys.argv[1:])
+
+lang = None if not args.language or args.language.lower() == "auto" else args.language
+m = faster_whisper.WhisperModel(args.model, device="cpu", compute_type="int8")
+segs, _ = m.transcribe(args.audio, language=lang, beam_size=1, vad_filter=True, without_timestamps=True)
+txt = " ".join(s.text.strip() for s in segs if s.text.strip()).strip()
+out_dir = pathlib.Path(args.output_dir)
+out_dir.mkdir(parents=True, exist_ok=True)
+stem = pathlib.Path(args.audio).stem
+(out_dir / f"{stem}.txt").write_text(txt + ("\n" if txt else ""), encoding="utf-8")
+if txt:
+    print(txt)
+PY
+EOF_WHISPER
+  chmod +x "$HOME/.local/bin/whisper"
+'
 
 SETTINGS_FILE="${CLOUD_HOME}/.gemini/antigravity-cli/settings.json"
 if [[ ! -f "${SETTINGS_FILE}" ]]; then

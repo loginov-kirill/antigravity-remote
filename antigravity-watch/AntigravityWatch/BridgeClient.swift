@@ -115,6 +115,14 @@ final class BridgeClient: NSObject, ObservableObject {
         return URLSession(configuration: cfg)
     }()
 
+    private let uploadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 35.0
+        cfg.timeoutIntervalForResource = 90.0
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
     private override init() {
         let kc = SharedBridgeStore.loadCredentials()
         let saved = UserDefaults.standard.string(forKey: Self.defaultHostKey) ?? ""
@@ -692,7 +700,8 @@ final class BridgeClient: NSObject, ObservableObject {
         pathAndQuery: String,
         contentType: String,
         body: Data?,
-        timeout: TimeInterval = 15.0
+        timeout: TimeInterval = 15.0,
+        isUpload: Bool = false
     ) async -> (data: Data, http: HTTPURLResponse, usedCloud: Bool)? {
         let cloud = cloudBaseURLString
         if (cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback),
@@ -701,7 +710,8 @@ final class BridgeClient: NSObject, ObservableObject {
             var req = makeRequest(url: cloudURL, method: "POST", timeout: timeout)
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             req.httpBody = body
-            if let (data, resp) = try? await session.data(for: req),
+            let targetSess = isUpload ? uploadSession : session
+            if let (data, resp) = try? await targetSess.data(for: req),
                let http = resp as? HTTPURLResponse {
                 return (data, http, true)
             }
@@ -716,13 +726,19 @@ final class BridgeClient: NSObject, ObservableObject {
         let lan = lanBaseURLString
         if !lan.isEmpty && !macBases.contains(lan) { macBases.append(lan) }
 
+        let hasOtherFallback = (macBases.count > 1 || isCloudFallbackAllowed)
         for macBase in macBases {
             guard let url = URL(string: "\(macBase)\(pathAndQuery)") else { continue }
             let isLAN = (macBase == lan && macBase != remote)
-            var req = makeRequest(url: url, method: "POST", timeout: isLAN ? min(timeout, 3.0) : (isCloudFallbackAllowed ? min(timeout, 6.0) : timeout))
+            let perAttemptTimeout: TimeInterval = isUpload
+                ? ((isLAN && hasOtherFallback && macBase != primary) ? min(timeout, 6.0) : (isLAN ? min(timeout, 22.0) : timeout))
+                : (isLAN ? min(timeout, 3.0) : (isCloudFallbackAllowed ? min(timeout, 6.0) : timeout))
+            var req = makeRequest(url: url, method: "POST", timeout: perAttemptTimeout)
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             req.httpBody = body
-            let activeSess = (isLAN && (macBases.count > 1 || isCloudFallbackAllowed)) ? lanSession : session
+            let activeSess = isUpload
+                ? uploadSession
+                : ((isLAN && hasOtherFallback) ? lanSession : session)
             if let (data, resp) = try? await activeSess.data(for: req),
                let http = resp as? HTTPURLResponse {
                 if http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504 || http.statusCode == 530 {
@@ -737,7 +753,8 @@ final class BridgeClient: NSObject, ObservableObject {
             var req = makeRequest(url: cloudURL, method: "POST", timeout: timeout)
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             req.httpBody = body
-            if let (data, resp) = try? await session.data(for: req),
+            let targetSess = isUpload ? uploadSession : session
+            if let (data, resp) = try? await targetSess.data(for: req),
                let http = resp as? HTTPURLResponse {
                 if (200..<300).contains(http.statusCode) {
                     self.isUsingCloudFallback = true
@@ -933,7 +950,8 @@ final class BridgeClient: NSObject, ObservableObject {
             pathAndQuery: pathAndQuery,
             contentType: "audio/mp4",
             body: audioData,
-            timeout: 22.0
+            timeout: 30.0,
+            isUpload: true
         ) else {
             WKInterfaceDevice.current().play(.failure)
             return (false, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
@@ -1003,7 +1021,8 @@ final class BridgeClient: NSObject, ObservableObject {
             pathAndQuery: pathAndQuery,
             contentType: "audio/mp4",
             body: audioData,
-            timeout: 25.0
+            timeout: 35.0,
+            isUpload: true
         ) else {
             WKInterfaceDevice.current().play(.failure)
             return (false, nil, nil, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")

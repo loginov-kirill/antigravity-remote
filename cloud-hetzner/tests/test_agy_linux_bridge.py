@@ -1855,6 +1855,26 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         title_hit = next(r for r in title_payload["results"] if r["chatId"] == mb_id)
         self.assertEqual(title_hit["matchedIn"], "title")
         self.assertIn("🛰", title_hit["title"])
+    async def test_voice_transcribe_only_uses_cloud_voice_transcriber(self) -> None:
+        from unittest import mock
+        import agy_linux_bridge as mod
+
+        with mock.patch.object(
+            mod.CLOUD_VOICE_TRANSCRIBER,
+            "_transcribe_inprocess_sync",
+            return_value=("Проверь все ветки и выкатывай прод.", True),
+        ):
+            code, _, body = await self._http(
+                "/api/chat/__dictation__/voice?transcribeOnly=1&lang=ru-RU",
+                method="POST",
+                body=b"\x00\x00\x00\x18ftypM4A fake-audio-bytes",
+                headers={"Content-Type": "audio/mp4"},
+            )
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["transcribedOnly"])
+        self.assertEqual(payload["text"], "Проверь все ветки и выкатывай прод.")
 
 
 if __name__ == "__main__":
