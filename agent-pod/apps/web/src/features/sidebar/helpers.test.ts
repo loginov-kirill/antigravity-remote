@@ -79,7 +79,7 @@ const settings: SidebarSettings = {
   sidebarSessionSort: 'recent',
   sidebarProjectSort: 'name',
 };
-const allOpen = { pinnedCollapsed: false, automationsExpanded: true, archivedExpanded: true };
+const allOpen = { pinnedCollapsed: false, quietExpanded: true, automationsExpanded: true, archivedExpanded: true };
 
 function model(projects: Project[], sessions: Session[], selectedSessionId: string | null = null) {
   return buildSidebarModel({ now: 0, projects, sessions, settings, selectedSessionId });
@@ -110,6 +110,7 @@ describe('visibleRowOrder', () => {
     const collapsed = [project('alpha', { collapsed: true }), project('beta'), project('cron', { isAutomation: true })];
     const order = visibleRowOrder(model(collapsed, sessions), {
       pinnedCollapsed: true,
+      quietExpanded: false,
       automationsExpanded: false,
       archivedExpanded: false,
     });

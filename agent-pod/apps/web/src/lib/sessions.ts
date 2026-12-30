@@ -35,6 +35,8 @@ export interface SidebarModel {
   /** Chats started without a project, listed flat at the bottom with no folder. Null before the first one. */
   chats: ProjectGroup | null;
   projects: ProjectGroup[];
+  /** Projects whose short list is empty, folded away under "Quiet projects". */
+  quietProjects: ProjectGroup[];
   /** Projects that hold automation-created sessions, shown under "Automations". */
   automations: ProjectGroup[];
   automationSessionCount: number;
@@ -138,6 +140,14 @@ export const STALE_AFTER_MS = 2 * 24 * 60 * 60 * 1000;
 /** Quiet for two days or more, by the same timestamp the row shows, so "2d" and older are out. */
 export function isStale(session: Session, now: EpochMs): boolean {
   return now - session.updatedAt >= STALE_AFTER_MS;
+}
+
+/**
+ * A project with nothing to show in the short list: no sessions, or only stale
+ * ones. A folder added in the last two days stays, so it can get its first session.
+ */
+export function isQuietProject(group: ProjectGroup, now: EpochMs): boolean {
+  return group.shortCount === 0 && now - group.project.createdAt >= STALE_AFTER_MS;
 }
 
 interface GroupRules {
@@ -269,7 +279,8 @@ export function buildSidebarModel(input: {
     chats: chatsProject
       ? buildGroup({ ...chatsProject, showAll: showAllChats }, chats, { ...rules, limit: Number.POSITIVE_INFINITY })
       : null,
-    projects: projectGroups,
+    projects: projectGroups.filter((group) => !isQuietProject(group, now)),
+    quietProjects: projectGroups.filter((group) => isQuietProject(group, now)),
     automations: automationGroups,
     automationSessionCount,
     automationActiveCount,

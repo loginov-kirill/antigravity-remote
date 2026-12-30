@@ -13,6 +13,7 @@ import { ProjectHeader } from './ProjectHeader.tsx';
 import { SessionRow } from './SessionRow.tsx';
 
 const PINNED_COLLAPSED_KEY = 'pod.sidebar.pinnedCollapsed';
+const QUIET_EXPANDED_KEY = 'pod.sidebar.quietExpanded';
 const ALL_CHATS_KEY = 'pod.sidebar.allChats';
 
 const MOVES: Record<string, RowMove> = { ArrowDown: 'down', ArrowUp: 'up', Home: 'first', End: 'last' };
@@ -66,6 +67,7 @@ export function SessionList() {
 
   const [pinnedCollapsed, setPinnedCollapsed] = useStoredFlag(PINNED_COLLAPSED_KEY, false);
   const [showAllChats, setShowAllChats] = useStoredFlag(ALL_CHATS_KEY, false);
+  const [quietExpanded, setQuietExpanded] = useStoredFlag(QUIET_EXPANDED_KEY, false);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const automationsExpanded = settings.automationsExpanded;
 
@@ -86,8 +88,8 @@ export function SessionList() {
   );
 
   const order = useMemo(
-    () => visibleRowOrder(model, { pinnedCollapsed, automationsExpanded, archivedExpanded }),
-    [model, pinnedCollapsed, automationsExpanded, archivedExpanded],
+    () => visibleRowOrder(model, { pinnedCollapsed, quietExpanded, automationsExpanded, archivedExpanded }),
+    [model, pinnedCollapsed, quietExpanded, automationsExpanded, archivedExpanded],
   );
   const tabStop = tabStopRow(order, selectedSessionId);
   // A session opened from somewhere else (the palette, a notification, another
@@ -150,7 +152,7 @@ export function SessionList() {
 
   const chatsToggle = model.chats ? seeAllToggle(model.chats) : null;
   // The chats project is not a folder the user added, so it does not count here.
-  const hasProjects = model.projects.length > 0;
+  const hasProjects = model.projects.length + model.quietProjects.length > 0;
   const pinnedLive = pinnedCollapsed ? model.pinned.filter((session) => isLive(session.phase)).length : 0;
 
   return (
@@ -178,6 +180,16 @@ export function SessionList() {
             </button>
           </div>
         )}
+
+        {model.quietProjects.length ? (
+          <Section
+            label={`Quiet projects (${model.quietProjects.length})`}
+            open={quietExpanded}
+            onToggle={() => setQuietExpanded(!quietExpanded)}
+          >
+            {groups(model.quietProjects)}
+          </Section>
+        ) : null}
 
         {model.automations.length ? (
           <Section

@@ -114,6 +114,8 @@ Every phone and every browser pairs one more time when it moves from the http li
   running, waiting for you, finished and unread, failed, or labeled. "See all (N)" expands the rest.
 - A session with no status and no label leaves the list two days after its last activity, in projects
   and in Chats alike. It stays behind "See all (N)". Pinned sessions and the open one always show.
+- A project with nothing left to show moves to "Quiet projects (N)", collapsed below the others, and
+  comes back with its next session. A folder added in the last two days stays in the list.
 - Seven label colors. A labeled session gets a colored stripe, a soft tint and a glowing dot, and is
   never hidden. Labels sync between devices with last-write-wins.
 - Sessions started by automations are grouped under "Automations (N)", collapsed by default, with an

@@ -96,6 +96,7 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
   const now = useNow();
   const [pinnedCollapsed, setPinnedCollapsed] = useStoredFlag('pod.mobile.pinnedCollapsed', false);
   const [showAllChats, setShowAllChats] = useStoredFlag('pod.mobile.allChats', false);
+  const [quietOpen, setQuietOpen] = useStoredFlag('pod.mobile.quietOpen', false);
   const [archivedOpen, setArchivedOpen] = useState(false);
 
   const model = useMemo(
@@ -215,6 +216,20 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
         folders(model.projects)
       ) : !Object.values(projects).some(isUserProject) ? (
         <p className="m-quiet m-quiet-block">No projects yet. Add a folder or a git repository to run sessions in it.</p>
+      ) : null}
+
+      {model.quietProjects.length ? (
+        <div className="m-group">
+          <GroupHead
+            section
+            open={quietOpen}
+            onToggle={() => setQuietOpen(!quietOpen)}
+            icon={<Folder className="m-folder" size={15} aria-hidden="true" />}
+            name="Quiet projects"
+            count={model.quietProjects.length}
+          />
+          {quietOpen ? folders(model.quietProjects, true) : null}
+        </div>
       ) : null}
 
       <div className="m-group">

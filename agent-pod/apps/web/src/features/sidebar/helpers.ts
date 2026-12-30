@@ -4,6 +4,7 @@ import type { ProjectGroup, SidebarModel } from '../../lib/sessions.ts';
 /** Which collapsible parts of the list are open. Project headers carry their own flag. */
 export interface SectionState {
   pinnedCollapsed: boolean;
+  quietExpanded: boolean;
   automationsExpanded: boolean;
   archivedExpanded: boolean;
 }
@@ -19,6 +20,7 @@ export function visibleRowOrder(model: SidebarModel, state: SectionState): Id[] 
   };
   if (!state.pinnedCollapsed) for (const session of model.pinned) order.push(session.id);
   pushGroups(model.projects);
+  if (state.quietExpanded) pushGroups(model.quietProjects);
   if (state.automationsExpanded) pushGroups(model.automations);
   for (const session of model.chats?.visible ?? []) order.push(session.id);
   if (state.archivedExpanded) for (const session of model.archived) order.push(session.id);

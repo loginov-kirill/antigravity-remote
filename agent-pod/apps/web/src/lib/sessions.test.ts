@@ -184,12 +184,34 @@ describe('stale sessions', () => {
 
   it('leaves only the header button when every session is stale, and shows them all behind it', () => {
     const sessions = [session('a', 'p', old), session('b', 'p', old)];
-    const short = build(project('p'), sessions).projects[0]!;
+    const short = build(project('p'), sessions).quietProjects[0]!;
     expect(short.visible).toEqual([]);
     expect(seeAllToggle(short)).toEqual({ label: 'See all (2)', showAll: true });
-    const full = build(project('p', { showAll: true }), sessions).projects[0]!;
+    const full = build(project('p', { showAll: true }), sessions).quietProjects[0]!;
     expect(full.visible).toHaveLength(2);
     expect(seeAllToggle(full)).toEqual({ label: 'See less', showAll: false });
+  });
+
+  it('folds away projects with nothing to show, and keeps new, active and open ones', () => {
+    const projects = [
+      project('stale'),
+      project('expanded', { showAll: true }),
+      project('empty'),
+      project('added', { createdAt: now - 1 }),
+      project('active', { collapsed: true }),
+      project('failed'),
+      project('open'),
+    ];
+    const sessions = [
+      session('a', 'stale', old),
+      session('b', 'expanded', old),
+      session('c', 'active', fresh),
+      session('d', 'failed', { ...old, phase: 'error' }),
+      session('e', 'open', old),
+    ];
+    const model = buildSidebarModel({ now, projects, sessions, settings, selectedSessionId: 'e' });
+    expect(model.projects.map((g) => g.project.id)).toEqual(['active', 'added', 'failed', 'open']);
+    expect(model.quietProjects.map((g) => g.project.id)).toEqual(['empty', 'expanded', 'stale']);
   });
 
   it('does not let a stale session take the place of a fresh one', () => {
