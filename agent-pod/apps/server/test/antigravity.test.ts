@@ -111,6 +111,35 @@ function writeTranscript(f: Fixture, conversationId: string, steps: unknown[]): 
   fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), steps.map((step) => JSON.stringify(step)).join('\n') + '\n');
 }
 
+/** Protobuf bytes for a `steps.step_payload`: strings and nested messages are length-delimited, numbers varints. */
+function pb(...fields: [number, number | string | Buffer][]): Buffer {
+  const varint = (value: number): number[] => (value < 128 ? [value] : [(value % 128) | 128, ...varint(Math.floor(value / 128))]);
+  return Buffer.concat(
+    fields.map(([number, value]) => {
+      if (typeof value === 'number') return Buffer.from([...varint(number * 8), ...varint(value)]);
+      const body = Buffer.from(value as string);
+      return Buffer.concat([Buffer.from([...varint(number * 8 + 2), ...varint(body.length)]), body]);
+    }),
+  );
+}
+
+/** The conversation's own database, holding the error the app leaves out of the transcript file. */
+function writeStoreError(f: Fixture, conversationId: string, index: number, at: number, resetsAt: string): string {
+  const dir = path.join(f.paths.home, 'conversations');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${conversationId}.db`);
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, step_payload blob)');
+  const details = JSON.stringify({ reason: 'QUOTA_EXHAUSTED', metadata: { model: 'gemini-helium-medium', quotaResetTimeStamp: resetsAt } });
+  const error = pb([1, 'Individual quota reached. Resets in 1h23m42s.'], [7, 429], [10, details]);
+  db.prepare('INSERT INTO steps VALUES (?, 17, ?)').run(
+    index,
+    pb([1, 17], [5, pb([1, pb([1, Math.floor(at / 1000)])])], [24, pb([3, error])]),
+  );
+  db.close();
+  return dir;
+}
+
 const T0 = Date.parse('2026-12-25T06:44:38Z');
 
 const userStep = (index: number, text: string, at = T0) => ({
@@ -441,6 +470,37 @@ describe('antigravity mirror', () => {
     current = app.ctx.db.sessions.require(session.id);
     expect(current.phase).toBe('running');
     expect(current.lastError).toBeNull();
+  });
+
+  it('shows the quota error a first turn died on, which the transcript file never gets', async () => {
+    const { app, f, manager } = await boot();
+    const at = Date.now() - 60_000;
+    writeTranscript(f, CONV, [userStep(0, 'Find me a buyer', at)]);
+    // The app leaves `last_user_input_step_index` at -1 for these.
+    upsertRow(f, { id: CONV, title: 'Find a buyer', stepCount: 2, modifiedAt: at, userInputAt: at - 1000, userInputStep: -1 });
+    await manager.scan();
+    const id = agSessions(app)[0]!.id;
+    expect(app.ctx.db.sessions.require(id).phase).toBe('completed');
+
+    // The row can land after the index already says idle.
+    const dir = writeStoreError(f, CONV, 1, at, '2026-12-30T13:29:07Z');
+    await manager.scan();
+    const session = app.ctx.db.sessions.require(id);
+    expect(session.phase).toBe('error');
+    expect(session.lastError).toContain('gemini-helium-medium is used up');
+    expect(session.lastError).not.toContain('1h23m');
+    // Looking at a chat must not leave SQLite side files in the app's folder.
+    expect(fs.readdirSync(dir)).toEqual([`${CONV}.db`]);
+
+    const page = await app.call<TranscriptPage>('GET', `/api/sessions/${id}/transcript`);
+    expect(page.body.items.map((item) => item.kind)).toEqual(['user', 'notice']);
+    expect(page.body.items[1]).toMatchObject({ level: 'error', code: 'error' });
+
+    // The next turn moves the conversation past the error.
+    writeTranscript(f, CONV, [userStep(0, 'Find me a buyer', at), userStep(2, 'Again', at + 1000), plannerStep(3, { content: 'Found one' }, at + 2000)]);
+    upsertRow(f, { id: CONV, title: 'Find a buyer', stepCount: 4, modifiedAt: at + 3000, userInputAt: at + 1000, userInputStep: 2 });
+    await manager.scan();
+    expect(app.ctx.db.sessions.require(id).lastError).toBeNull();
   });
 
   it('starts a new conversation in the app for a project it knows', async () => {

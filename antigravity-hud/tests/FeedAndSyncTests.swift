@@ -5,7 +5,64 @@ import Foundation
 /// section 52 (dual-engine Recent starvation and server-side `?engine=` filtering), sections 19 and
 /// 25 (LWW color and done reconciliation) and section 13 (subagent and async task detection).
 enum FeedAndSyncTests {
+    /// One length-delimited or varint protobuf field, enough to build a `steps.step_payload`.
+    private static func varint(_ value: Int) -> [UInt8] {
+        var rest = value
+        var out: [UInt8] = []
+        repeat {
+            let byte = UInt8(rest & 0x7F)
+            rest >>= 7
+            out.append(rest > 0 ? byte | 0x80 : byte)
+        } while rest > 0
+        return out
+    }
+    private static func field(_ number: Int, _ body: [UInt8]) -> [UInt8] { varint(number << 3 | 2) + varint(body.count) + body }
+    private static func field(_ number: Int, _ text: String) -> [UInt8] { field(number, Array(text.utf8)) }
+    private static func field(_ number: Int, _ value: Int) -> [UInt8] { varint(number << 3) + varint(value) }
+
+    private static func errorPayload(_ error: [UInt8]) -> [UInt8] {
+        field(1, 17) + field(4, 3) + field(5, field(1, field(1, 1_798_632_324) + field(2, 875_079_000))) + field(24, field(3, error) + field(5, 1))
+    }
+
+    private static func runStoreErrorTests() {
+        TestRunner.group("Errors that never reach the transcript (section 57)")
+        let utc = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_798_632_400) // 2026-12-30T12:06:40Z
+        func decode(_ payload: [UInt8], now: Date = now) -> AGYDerive.StoreErrorStep? {
+            AGYDerive.decodeStoreErrorStep(payload: payload, timeZone: utc, now: now)
+        }
+        let quota = errorPayload(
+            field(1, "Individual quota reached. Resets in 1h23m42s.")
+                + field(2, "RESOURCE_EXHAUSTED (code 429): Individual quota reached.")
+                + field(7, 429)
+                + field(10, #"{"reason":"QUOTA_EXHAUSTED","metadata":{"model":"gemini-helium-medium","quotaResetTimeStamp":"2026-12-30T13:29:07Z"}}"#)
+        )
+        let decoded = decode(quota)
+        TestRunner.equal("a quota error gets its own title", decoded?.title, "Quota used up")
+        TestRunner.check(
+            "it names the model and a clock time, not the stale countdown",
+            (decoded?.message ?? "").contains("gemini-helium-medium")
+                && (decoded?.message ?? "").contains("resets at 13:29.")
+                && !(decoded?.message ?? "").contains("1h23m"),
+            decoded?.message ?? "<nil>"
+        )
+        TestRunner.equal("it carries the time of the step", decoded?.createdAt, "2026-12-30T12:05:24Z")
+        TestRunner.check(
+            "a reset on another day shows the date",
+            (decode(quota, now: now.addingTimeInterval(-86_400))?.message ?? "").contains("Dec 30, 13:29")
+        )
+        let network = decode(errorPayload(field(1, "There was a network issue.") + field(2, "stream reading error")))
+        TestRunner.equal("any other error keeps the generic title", network?.title, "Agent terminated due to error")
+        TestRunner.equal("and the readable text", network?.message, "There was a network issue.")
+        TestRunner.equal("the raw text is the fallback", decode(errorPayload(field(2, "boom")))?.message, "boom")
+        TestRunner.check("truncated bytes decode to nothing", decode(Array(quota.dropLast(9))) == nil)
+        TestRunner.check("a step without an error decodes to nothing", decode(field(1, 14) + field(4, 3)) == nil)
+        TestRunner.check("empty bytes decode to nothing", decode([]) == nil)
+    }
+
     static func run() {
+        runStoreErrorTests()
+
         TestRunner.group("Silent finished turns (commit b5c6392)")
 
         let steps = Fixtures.jsonlObjects("antigravity_transcript.jsonl")

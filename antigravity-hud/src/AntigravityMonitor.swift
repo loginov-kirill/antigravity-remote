@@ -103,8 +103,16 @@ final class AntigravityMonitor: ObservableObject {
         let mtimeSec: Int
         let mtimeNsec: Int
         let value: (title: String, message: String, stepIndex: Int?, timestamp: String)?
+        let lastStepIndex: Int
     }
     private var terminalErrorCache: [String: CachedTerminalError] = [:]
+
+    private struct CachedStoreError {
+        let signature: [Int64]
+        let stepIndex: Int
+        let step: AGYDerive.StoreErrorStep?
+    }
+    private var storeErrorCache: [String: CachedStoreError] = [:]
 
     private struct RawLaunchedTask {
         let taskId: String
@@ -1559,6 +1567,64 @@ final class AntigravityMonitor: ObservableObject {
         return text
     }
 
+    /// The error that ended a turn, read from `conversations/<id>.db`. Antigravity leaves the newest
+    /// step out of `transcript.jsonl` when it is an error, so the transcript alone shows a prompt
+    /// with no reply. `afterStepIndex` is the newest step the transcript has: a database that is
+    /// behind it holds an older error the chat already moved past.
+    private func trailingStoreError(
+        conversationId: String,
+        dataDir: String,
+        afterStepIndex: Int
+    ) -> (step: AGYDerive.StoreErrorStep, stepIndex: Int)? {
+        let dbPath = "\(dataDir)/conversations/\(conversationId).db"
+        var dbStat = stat()
+        guard stat(dbPath, &dbStat) == 0 else { return nil }
+        var walStat = stat()
+        let walSize = stat("\(dbPath)-wal", &walStat) == 0 ? Int64(walStat.st_size) : 0
+        var signature = [Int64(dbStat.st_size), Int64(dbStat.st_mtimespec.tv_sec), Int64(dbStat.st_mtimespec.tv_nsec)]
+        if walSize > 0 {
+            signature += [walSize, Int64(walStat.st_mtimespec.tv_sec), Int64(walStat.st_mtimespec.tv_nsec)]
+        }
+
+        let entry: CachedStoreError
+        if let cached = storeErrorCache[dbPath], cached.signature == signature {
+            entry = cached
+        } else {
+            // With no pending WAL the file is complete on its own. `immutable` then avoids leaving
+            // `-wal` / `-shm` files next to every chat this looks at.
+            var allowed = CharacterSet.urlPathAllowed
+            allowed.remove(charactersIn: "?#%")
+            guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            let uri = "file:\(encoded)?mode=ro" + (walSize == 0 ? "&immutable=1" : "")
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nil) == SQLITE_OK, let db else {
+                if let db { sqlite3_close(db) }
+                return nil
+            }
+            defer { sqlite3_close(db) }
+            sqlite3_busy_timeout(db, 100)
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT idx, step_type, step_payload FROM steps ORDER BY idx DESC LIMIT 1;", -1, &stmt, nil) == SQLITE_OK,
+                  let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            // A locked or half-written database is retried on the next poll instead of cached.
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            var step: AGYDerive.StoreErrorStep?
+            if Int(sqlite3_column_int(stmt, 1)) == AGYDerive.storeErrorStepType,
+               let blob = sqlite3_column_blob(stmt, 2) {
+                let payload = [UInt8](UnsafeRawBufferPointer(start: blob, count: Int(sqlite3_column_bytes(stmt, 2))))
+                step = AGYDerive.decodeStoreErrorStep(payload: payload, timeZone: .autoupdatingCurrent, now: Date())
+            }
+            entry = CachedStoreError(signature: signature, stepIndex: Int(sqlite3_column_int64(stmt, 0)), step: step)
+            if storeErrorCache.count > 512 {
+                storeErrorCache.removeAll(keepingCapacity: true)
+            }
+            storeErrorCache[dbPath] = entry
+        }
+        guard let step = entry.step, entry.stepIndex > afterStepIndex else { return nil }
+        return (step, entry.stepIndex)
+    }
+
     func detectTerminalAgentError(
         conversationId: String,
         appDataDir: String? = nil
@@ -1569,16 +1635,22 @@ final class AntigravityMonitor: ObservableObject {
         }
         let searchDirs = appDataDir.map { [$0] } ?? candidateDataDirs
         var transcriptPath: String?
+        var transcriptDataDir = ""
         var fileStat = stat()
         for dir in searchDirs where !dir.isEmpty {
             let candidate = "\(dir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
             if stat(candidate, &fileStat) == 0 {
                 transcriptPath = candidate
+                transcriptDataDir = dir
                 break
             }
         }
         guard let path = transcriptPath, fileStat.st_size > 0 else {
             return nil
+        }
+        func storeError(after lastStepIndex: Int) -> (title: String, message: String, stepIndex: Int?, timestamp: String)? {
+            trailingStoreError(conversationId: conversationId, dataDir: transcriptDataDir, afterStepIndex: lastStepIndex)
+                .map { ($0.step.title, Self.cleanAgentErrorMessage($0.step.message), $0.stepIndex, $0.step.createdAt) }
         }
 
         let sizeVal = Int64(fileStat.st_size)
@@ -1588,7 +1660,7 @@ final class AntigravityMonitor: ObservableObject {
            cached.size == sizeVal,
            cached.mtimeSec == mSec,
            cached.mtimeNsec == mNsec {
-            return cached.value
+            return cached.value ?? storeError(after: cached.lastStepIndex)
         }
 
         guard let fh = FileHandle(forReadingAtPath: path) else {
@@ -1615,12 +1687,14 @@ final class AntigravityMonitor: ObservableObject {
             .filter { !$0.isEmpty }
 
         var parsedResult: (title: String, message: String, stepIndex: Int?, timestamp: String)? = nil
+        var lastStepIndex = -1
         for line in lines.reversed() {
             guard let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let stepType = obj["type"] as? String else {
                 continue
             }
+            lastStepIndex = max(lastStepIndex, obj["step_index"] as? Int ?? -1)
             if stepType == "CHECKPOINT" {
                 continue
             }
@@ -1641,9 +1715,10 @@ final class AntigravityMonitor: ObservableObject {
             size: sizeVal,
             mtimeSec: mSec,
             mtimeNsec: mNsec,
-            value: parsedResult
+            value: parsedResult,
+            lastStepIndex: lastStepIndex
         )
-        return parsedResult
+        return parsedResult ?? storeError(after: lastStepIndex)
     }
 
     nonisolated private static func retryConversationViaCDP(
@@ -5083,10 +5158,12 @@ final class AntigravityMonitor: ObservableObject {
 
         let searchDirs = appDataDir.map { [$0] } ?? candidateDataDirs
         var transcriptPath: String?
+        var transcriptDataDir = ""
         for dir in searchDirs {
             let candidate = "\(dir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
             if FileManager.default.fileExists(atPath: candidate) {
                 transcriptPath = candidate
+                transcriptDataDir = dir
                 break
             }
         }
@@ -5295,6 +5372,21 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        if !isRunningNow,
+           let stored = trailingStoreError(
+               conversationId: conversationId,
+               dataDir: transcriptDataDir,
+               afterStepIndex: parsedSteps.compactMap { $0["step_index"] as? Int }.max() ?? -1
+           ) {
+            parsedSteps.append([
+                "type": "ERROR_MESSAGE",
+                "step_index": stored.stepIndex,
+                "title": stored.step.title,
+                "content": stored.step.message,
+                "created_at": stored.step.createdAt
+            ])
+        }
+
         // Antigravity keeps a turn's prose in `PLANNER_RESPONSE.content`, yet a tool-heavy turn can
         // burn hundreds of steps with that field empty and then stop. Without a fallback the phone
         // renders the person's own bubbles and nothing else, so a turn that died mid-work looks
@@ -5392,7 +5484,7 @@ final class AntigravityMonitor: ObservableObject {
                     let rawErr = (step["error"] as? String) ?? (step["content"] as? String) ?? ""
                     let cleaned = Self.cleanAgentErrorMessage(rawErr)
                     var dict: [String: Any] = [
-                        "title": "Agent terminated due to error",
+                        "title": (step["title"] as? String) ?? "Agent terminated due to error",
                         "message": cleaned,
                         "timestamp": (step["created_at"] as? String) ?? ""
                     ]
@@ -8858,7 +8950,7 @@ final class AntigravityMonitor: ObservableObject {
                     errChat.title = finalTitle
                     errChat.lastModifiedAt = actualModTime
                     errChat.phase = .waitingForUser
-                    errChat.currentAction = "Agent terminated due to error"
+                    errChat.currentAction = errInfo.title
                     errChat.actionIcon = "exclamationmark.triangle.fill"
                     errChat.pendingQuestionText = errInfo.message
                     errChat.errorText = errInfo.message
@@ -9064,7 +9156,9 @@ final class AntigravityMonitor: ObservableObject {
                 ) {
                     return false
                 }
-                return true
+                // The database can land after the chat already went idle. Drop the wrong "Response
+                // ready" so the sync below files the chat as an error.
+                return detectTerminalAgentError(conversationId: id, appDataDir: chat.appDataDir) == nil
             }
         }
 
@@ -9185,7 +9279,7 @@ final class AntigravityMonitor: ObservableObject {
                             workspacePath: workspacePath,
                             stepCount: stepCount,
                             activeSubagents: 0,
-                            currentAction: "Agent terminated due to error",
+                            currentAction: errInfo.title,
                             actionIcon: "exclamationmark.triangle.fill",
                             phase: .waitingForUser,
                             startedAt: parseSQLiteDate(inputTimeStr) ?? modDate,

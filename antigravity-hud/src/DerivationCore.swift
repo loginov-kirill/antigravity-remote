@@ -853,6 +853,105 @@ enum AGYDerive {
         return .accept(timestampMs: max(effectiveTs, existingTsMs))
     }
 
+    // MARK: - Errors That Never Reach The Transcript (Lesson #57)
+
+    /// `steps.step_type` of an error in `conversations/<id>.db`.
+    static let storeErrorStepType = 17
+
+    struct StoreErrorStep: Equatable {
+        let title: String
+        let message: String
+        let createdAt: String
+    }
+
+    /// Reads the fields of one protobuf message. `nil` when the bytes are not a well-formed message.
+    private static func protobufFields(_ bytes: ArraySlice<UInt8>) -> [(number: Int, varint: UInt64, bytes: ArraySlice<UInt8>)]? {
+        var index = bytes.startIndex
+        func readVarint() -> UInt64? {
+            var value: UInt64 = 0
+            var shift: UInt64 = 0
+            while index < bytes.endIndex, shift < 64 {
+                let byte = bytes[index]
+                index += 1
+                value |= UInt64(byte & 0x7F) << shift
+                if byte < 0x80 { return value }
+                shift += 7
+            }
+            return nil
+        }
+        var out: [(number: Int, varint: UInt64, bytes: ArraySlice<UInt8>)] = []
+        while index < bytes.endIndex {
+            guard let tag = readVarint(), tag >> 3 > 0, tag >> 3 < 1 << 29 else { return nil }
+            let number = Int(tag >> 3)
+            switch tag & 7 {
+            case 0:
+                guard let value = readVarint() else { return nil }
+                out.append((number, value, []))
+            case 1, 5:
+                let width = tag & 7 == 1 ? 8 : 4
+                guard bytes.endIndex - index >= width else { return nil }
+                index += width
+            case 2:
+                guard let length = readVarint(), length <= UInt64(bytes.endIndex - index) else { return nil }
+                let end = index + Int(length)
+                out.append((number, 0, bytes[index..<end]))
+                index = end
+            default:
+                return nil
+            }
+        }
+        return out
+    }
+
+    /// Antigravity writes a step to `transcript.jsonl` only once a later step exists, so the error
+    /// that ends a turn stays in the conversation database alone and the chat looks empty. Decodes
+    /// that row's `step_payload`: field 24.3 is the error (1 = readable text, 2 = raw text,
+    /// 10 = `google.rpc` details as JSON) and 5.1 is the creation time.
+    static func decodeStoreErrorStep(payload: [UInt8], timeZone: TimeZone, now: Date) -> StoreErrorStep? {
+        func child(_ parent: ArraySlice<UInt8>, _ number: Int) -> ArraySlice<UInt8>? {
+            protobufFields(parent)?.first { $0.number == number && !$0.bytes.isEmpty }?.bytes
+        }
+        guard let error = child(payload[...], 24).flatMap({ child($0, 3) }),
+              let fields = protobufFields(error) else { return nil }
+        func text(_ number: Int) -> String {
+            fields.first { $0.number == number && !$0.bytes.isEmpty }
+                .map { String(decoding: $0.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        }
+        let raw = text(1).isEmpty ? text(2) : text(1)
+        guard !raw.isEmpty else { return nil }
+
+        var createdAt = ""
+        if let stamp = child(payload[...], 5).flatMap({ child($0, 1) }),
+           let seconds = protobufFields(stamp)?.first(where: { $0.number == 1 })?.varint,
+           seconds < 253_402_300_800 {
+            createdAt = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(seconds)))
+        }
+
+        for field in fields where field.number == 10 {
+            guard let info = try? JSONSerialization.jsonObject(with: Data(field.bytes)) as? [String: Any],
+                  info["reason"] as? String == "QUOTA_EXHAUSTED" else { continue }
+            let meta = info["metadata"] as? [String: Any] ?? [:]
+            let model = meta["model"] as? String ?? ""
+            let limit = model.isEmpty ? "The Antigravity limit is used up" : "The Antigravity limit for \(model) is used up"
+            // The server's "Resets in 35m" goes stale the moment it is stored, so show a clock time.
+            guard let resetAt = (meta["quotaResetTimeStamp"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }) else {
+                return StoreErrorStep(title: "Quota used up", message: "\(limit). \(raw)", createdAt: createdAt)
+            }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = timeZone
+            formatter.dateFormat = calendar.isDate(resetAt, inSameDayAs: now) ? "HH:mm" : "MMM d, HH:mm"
+            return StoreErrorStep(
+                title: "Quota used up",
+                message: "\(limit), so the agent never answered. It resets at \(formatter.string(from: resetAt)). Tap Retry after that, or continue in the other engine now.",
+                createdAt: createdAt
+            )
+        }
+        return StoreErrorStep(title: "Agent terminated due to error", message: raw, createdAt: createdAt)
+    }
+
     // MARK: - Silent Finished Turns (commit b5c6392)
 
     /// Antigravity keeps a turn's prose in `PLANNER_RESPONSE.content`, yet a tool-heavy turn can

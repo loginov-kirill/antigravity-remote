@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import datetime as dt
 import email.utils
 import gzip
@@ -263,6 +264,91 @@ def parse_iso_timestamp(raw: str) -> float:
         except ValueError:
             pass
     return 0.0
+
+
+# `steps.step_type` of an error in `conversations/<id>.db`.
+STORE_ERROR_STEP_TYPE = 17
+
+
+def _protobuf_fields(data: bytes) -> List[Tuple[int, Any]]:
+    """Top-level `(field number, int | bytes)` pairs of one protobuf message. Raises ValueError on malformed bytes."""
+    out: List[Tuple[int, Any]] = []
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        value = shift = 0
+        while pos < len(data) and shift < 64:
+            byte = data[pos]
+            pos += 1
+            value |= (byte & 0x7F) << shift
+            if byte < 0x80:
+                return value
+            shift += 7
+        raise ValueError("bad varint")
+
+    while pos < len(data):
+        tag = varint()
+        number, wire = tag >> 3, tag & 7
+        if number == 0:
+            raise ValueError("bad field number")
+        if wire == 0:
+            out.append((number, varint()))
+            continue
+        if wire not in (1, 2, 5):
+            raise ValueError("bad wire type")
+        length = varint() if wire == 2 else (8 if wire == 1 else 4)
+        if pos + length > len(data):
+            raise ValueError("truncated field")
+        if wire == 2:
+            out.append((number, data[pos : pos + length]))
+        pos += length
+    return out
+
+
+def decode_store_error_step(payload: bytes) -> Optional[Dict[str, Any]]:
+    """Decode an error row's `step_payload` into the `agentError` shape the clients render.
+
+    Field 24.3 is the error (1 = readable text, 2 = raw text, 10 = `google.rpc` details as JSON)
+    and 5.1 is the creation time.
+    """
+
+    def child(data: bytes, number: int) -> bytes:
+        return next((v for n, v in _protobuf_fields(data) if n == number and isinstance(v, bytes)), b"")
+
+    try:
+        fields = _protobuf_fields(child(child(payload, 24), 3))
+        stamp = _protobuf_fields(child(child(payload, 5), 1))
+    except ValueError:
+        return None
+    texts = {n: v.decode("utf-8", errors="replace").strip() for n, v in reversed(fields) if n in (1, 2) and isinstance(v, bytes)}
+    raw = texts.get(1) or texts.get(2) or ""
+    if not raw:
+        return None
+    seconds = next((v for n, v in stamp if n == 1 and isinstance(v, int)), 0)
+    title, message = "Agent terminated due to error", raw
+    for number, value in fields:
+        if number != 10 or not isinstance(value, bytes):
+            continue
+        try:
+            info = json.loads(value)
+        except ValueError:
+            continue
+        if not isinstance(info, dict) or info.get("reason") != "QUOTA_EXHAUSTED":
+            continue
+        meta = info.get("metadata") if isinstance(info.get("metadata"), dict) else {}
+        model = str(meta.get("model") or "")
+        limit = f"The Antigravity limit for {model} is used up" if model else "The Antigravity limit is used up"
+        reset_ts = parse_iso_timestamp(str(meta.get("quotaResetTimeStamp") or ""))
+        title = "Quota used up"
+        if reset_ts > 0:
+            # This host does not know the reader's time zone, so name the one it prints.
+            reset_at = dt.datetime.fromtimestamp(reset_ts, dt.timezone.utc).strftime("%b %d, %H:%M UTC")
+            message = f"{limit}, so the agent never answered. It resets at {reset_at}. Tap Retry after that, or continue in the other engine now."
+        else:
+            message = f"{limit}. {raw}"
+        break
+    return {"title": title, "message": message, "timestamp": utc_now_iso(float(seconds)) if seconds else utc_now_iso()}
 
 
 def clean_user_prompt_text(raw: str) -> str:
@@ -1315,6 +1401,32 @@ class AgyTranscriptInspector:
             "url": f"/api/chat/{chat_id}/media?path={encoded}",
         }
 
+    def _read_store_error(self, transcript_path: Path, chat_id: str, after_step_index: int) -> Optional[Dict[str, Any]]:
+        """The error that ended a turn, from `conversations/<id>.db`.
+
+        Antigravity leaves the newest step out of `transcript.jsonl` when it is an error, so the
+        transcript alone shows a prompt with no reply (Lesson #57).
+        """
+        # <data>/brain/<id>/.system_generated/logs/<transcript>
+        db_path = transcript_path.parents[4] / "conversations" / f"{chat_id}.db"
+        try:
+            if not db_path.is_file():
+                return None
+            wal_path = Path(f"{db_path}-wal")
+            pending_wal = wal_path.exists() and wal_path.stat().st_size > 0
+            # Without a pending WAL, `immutable` avoids leaving `-wal` / `-shm` files behind.
+            uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro" + ("" if pending_wal else "&immutable=1")
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+                row = conn.execute(
+                    "SELECT idx, step_type, step_payload FROM steps ORDER BY idx DESC LIMIT 1"
+                ).fetchone()
+        except (OSError, sqlite3.Error):
+            return None
+        if not row or row[1] != STORE_ERROR_STEP_TYPE or int(row[0]) <= after_step_index:
+            return None
+        decoded = decode_store_error_step(bytes(row[2] or b""))
+        return {**decoded, "stepIndex": int(row[0])} if decoded else None
+
     def read_transcript_stream(
         self,
         chat_id: str,
@@ -1455,6 +1567,10 @@ class AgyTranscriptInspector:
                 "stepIndex": int(last_non_checkpoint.get("step_index") or 0),
                 "timestamp": str(last_non_checkpoint.get("created_at") or utc_now_iso()),
             }
+        elif t_path and last_non_checkpoint:
+            agent_error = self._read_store_error(
+                t_path, chat_id, int(last_non_checkpoint.get("step_index") or 0)
+            )
 
         return {
             "messages": messages[-max(1, limit) :],

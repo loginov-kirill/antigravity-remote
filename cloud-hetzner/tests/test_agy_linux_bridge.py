@@ -1872,6 +1872,62 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         title_hit = next(r for r in title_payload["results"] if r["chatId"] == mb_id)
         self.assertEqual(title_hit["matchedIn"], "title")
         self.assertIn("🛰", title_hit["title"])
+
+    async def test_error_missing_from_transcript_is_read_from_the_conversation_store(self) -> None:
+        import agy_linux_bridge as mod
+
+        def varint(value: int) -> bytes:
+            return bytes([value]) if value < 128 else bytes([value % 128 | 128]) + varint(value // 128)
+
+        def pb(*fields: Tuple[int, Any]) -> bytes:
+            out = b""
+            for number, value in fields:
+                if isinstance(value, int):
+                    out += varint(number * 8) + varint(value)
+                else:
+                    body = value.encode("utf-8") if isinstance(value, str) else value
+                    out += varint(number * 8 + 2) + varint(len(body)) + body
+            return out
+
+        details = json.dumps(
+            {"reason": "QUOTA_EXHAUSTED", "metadata": {"model": "gemini-helium-medium", "quotaResetTimeStamp": "2026-12-30T13:29:07Z"}}
+        )
+        error = pb((1, "Individual quota reached. Resets in 1h23m42s."), (7, 429), (10, details))
+        payload = pb((1, 17), (5, pb((1, pb((1, 1798632324))))), (24, pb((3, error))))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            chat_id = "5e1f0000-0000-4000-8000-000000000001"
+            logs = data_dir / "brain" / chat_id / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            prompt = {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>"}
+            transcript = logs / "transcript.jsonl"
+            transcript.write_text(json.dumps(prompt) + "\n", encoding="utf-8")
+            store = data_dir / "conversations"
+            store.mkdir()
+            conn = sqlite3.connect(store / f"{chat_id}.db")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, step_payload blob)")
+            conn.execute("INSERT INTO steps VALUES (1, 17, ?)", (payload,))
+            conn.commit()
+            conn.close()
+
+            inspector = self.bridge.inspector
+            err = inspector.read_transcript_stream(chat_id, str(data_dir))["agentError"]
+            self.assertEqual(err["title"], "Quota used up")
+            self.assertIn("gemini-helium-medium", err["message"])
+            self.assertIn("Dec 30, 13:29 UTC", err["message"])
+            self.assertEqual(err["stepIndex"], 1)
+            self.assertEqual([p.name for p in store.iterdir()], [f"{chat_id}.db"])
+
+            # Once the transcript has moved past that step, the stored error is history.
+            later = {"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Done"}
+            transcript.write_text(json.dumps(prompt) + "\n" + json.dumps(later) + "\n", encoding="utf-8")
+            self.assertIsNone(inspector.read_transcript_stream(chat_id, str(data_dir))["agentError"])
+
+        self.assertIsNone(mod.decode_store_error_step(payload[:-9]))
+        self.assertIsNone(mod.decode_store_error_step(b""))
+
     async def test_voice_transcribe_only_uses_cloud_voice_transcriber(self) -> None:
         from unittest import mock
         import agy_linux_bridge as mod

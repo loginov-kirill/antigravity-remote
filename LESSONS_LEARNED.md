@@ -589,3 +589,12 @@
 - **Rules for Future Changes:**
   - Keep all shared contract additions in `agent-pod/packages/protocol/src/index.ts` strictly additive (`EngineFilter`, `HandoffSessionBody`, `AntigravityInfo.clients` / `quotas`, `defaultAntigravityModel` / `defaultAntigravityEffort`).
   - Expose 1-tap `All | Claude | Antigravity` filtering across Desktop sidebar, Fleet, and Mobile tabs, 1-tap cross-engine handoff (`POST /api/sessions/:id/handoff` in session menus and `ErrorCard`), live Antigravity client & quota meters in `SidebarDock`, Antigravity `GEMINI.md` / skills / MCP / hooks inspection in `Setup` (`EnvironmentPanel`), and bidirectional LWW 7-color tag sync with `AntigravityHUD` (`HudColorBridge`).
+
+## 57. Turns That Died On A Spent Quota Looked Like Empty Chats (`AntigravityMonitor.swift`, `DerivationCore.swift`, `agy_linux_bridge.py`, `agent-pod/.../step-store.ts`)
+- **Symptom:** A chat on the phone showed the person's own message and nothing under it, with a grey `Recent` dot. No reply, no error card, no Retry. It came in waves, because every chat started while the quota was spent ended the same way.
+- **Root Cause:** Antigravity writes a step to `transcript.jsonl` only once a later step exists. When a turn ends on an error (`429 QUOTA_EXHAUSTED`, a network timeout), that error is the last step, so it never reaches the file. It exists only in `~/.gemini/antigravity/conversations/<id>.db`, table `steps`, `step_type = 17`. All three readers looked for `ERROR_MESSAGE` in the transcript alone, so the existing error card never had anything to show.
+- **Rules for Future Changes:**
+  - Never conclude "the agent said nothing" from `transcript.jsonl`. Check the newest row of the conversation's `steps` table and use it when its `idx` is past the transcript's last `step_index`.
+  - `step_payload` is protobuf: `24.3.1` readable text, `24.3.2` raw text, `24.3.10` `google.rpc` details as JSON, `5.1.1` creation time in seconds. Show the quota reset as a clock time from `quotaResetTimeStamp`, since "Resets in 35m" is stale as soon as it is stored.
+  - Open these databases with `immutable=1` when there is no pending WAL. A plain read-only open leaves an empty `-wal` / `-shm` pair next to every chat it touches. With a non-empty WAL, open `mode=ro` without `immutable`, or the newest rows are missed.
+  - The row can land after the index already says idle, so key caches on the database and WAL signature, and let a late error replace a "Response ready" hold.
