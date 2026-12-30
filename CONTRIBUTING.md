@@ -27,3 +27,41 @@ xcodebuild -project antigravity-watch/AntigravityWatch.xcodeproj \
   -destination "platform=iOS Simulator,id=$SIM_ID" \
   CODE_SIGNING_ALLOWED=NO build
 ```
+
+## Auditing a Day of Agent Edits
+
+Claude Code sessions and Antigravity chats edit this checkout at the same time,
+often the same file inside the same hour. `make audit-day` answers the question
+that follows a heavy day: did everything land, and did a parallel session
+overwrite or swallow somebody else's work.
+
+```bash
+make audit-day                      # today
+make audit-day DAY=2026-12-30       # a named local day
+make audit-day AUDIT_ARGS=--json    # machine readable, for a scheduled run
+```
+
+The report has three sections. First, edits whose new text is no longer in the
+working tree and never appeared in any of the day's commits, named with the
+session, the time, the file and the missing fragment. Second, files both
+families touched inside the same window (`--window-minutes`, 30 by default).
+Third, commits that carry content a different session authored, which is the
+`git add -A` swallow case, matched by lining each session's authored fragments
+up against what the commit introduced. The exit code is `0` when the day is
+clean and non-zero when something needs a look, so it can be scheduled. Call
+`python3 scripts/agy_edit_audit.py --day ...` directly if you want that exact
+code, since `make` turns any non-zero recipe into its own error 2.
+
+Two things to know when reading the output. Most edits in this repo are made by
+a `python3 - <<'PY'` heredoc inside a Bash call rather than by the Edit or Write
+tools, so `scripts/agy_edit_audit.py` parses those heredoc bodies with `ast` and
+recovers the `str.replace` pairs and whole-file writes from the syntax tree. An
+audit that only read Edit and Write would see about a sixth of a busy day. And
+edits made inside an agent worktree are counted and then skipped, because they
+belong to another branch's tree and cannot be checked against this one.
+
+Every store the audit reads is opened read only: the transcripts under
+`~/.claude/projects/`, and `~/.gemini/antigravity/conversation_summaries.db`
+plus the per chat step stores. Those are WAL databases and are opened with the
+`mode=ro` URI, because `sqlite3 -readonly` cannot open them at all. The audit
+never writes anything under either agent home.
