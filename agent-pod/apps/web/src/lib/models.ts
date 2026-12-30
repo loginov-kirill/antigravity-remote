@@ -75,6 +75,28 @@ export function modelLabel(model: string | null, models: ModelInfo[] = lists.cla
   return model.charAt(0).toUpperCase() + model.slice(1);
 }
 
+/**
+ * The newest version of each Claude family. Claude Code also reports every older
+ * version still on offer, which buries the few worth picking. `keep` stays in the
+ * list whatever its version, so a chat on an older model still shows its choice.
+ * A name without a version, such as "Default", is never dropped.
+ */
+export function latestModels(models: ModelInfo[], keep: string | null = null): ModelInfo[] {
+  const parse = (m: ModelInfo) => {
+    const match = /^([a-z]+) (\d+)(?:\.(\d+))?\b/i.exec(m.displayName);
+    return match ? { family: match[1]!.toLowerCase(), version: Number(match[2]) * 1000 + Number(match[3] ?? 0) } : null;
+  };
+  const newest = new Map<string, number>();
+  for (const model of models) {
+    const parsed = parse(model);
+    if (parsed) newest.set(parsed.family, Math.max(newest.get(parsed.family) ?? 0, parsed.version));
+  }
+  return models.filter((model) => {
+    const parsed = parse(model);
+    return !parsed || model.id === keep || parsed.version === newest.get(parsed.family);
+  });
+}
+
 /** The composer pill text, e.g. "Opus 5.6 · High". */
 export function modelEffortLabel(model: string | null, effort: Effort | null, models?: ModelInfo[]): string {
   const name = modelLabel(model, models);

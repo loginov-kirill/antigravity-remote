@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { EFFORTS, type Effort, type SessionEngine } from '@pod/protocol';
-import { effortLabel, modelEffortLabel, useModels } from '../lib/models.ts';
+import { effortLabel, latestModels, modelEffortLabel, useModels } from '../lib/models.ts';
 import { Popover, type Placement } from './Popover.tsx';
 import './pickers.css';
 
@@ -19,7 +19,7 @@ export interface ModelPickerProps {
 
 /**
  * Model and reasoning effort in one control. The button reads like
- * "Opus 5.6 · High"; the popover lists the models Claude Code offers and the
+ * "Opus 5.6 · High"; the popover lists the newest model of each family and the
  * effort levels the chosen model accepts.
  */
 export function ModelPicker({
@@ -34,6 +34,7 @@ export function ModelPicker({
   const models = useModels(engine);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
+  const offered = engine === 'claude' ? latestModels(models, model) : models;
   const current = models.find((m) => m.id === model);
   const efforts: readonly Effort[] = current ? current.efforts : EFFORTS;
 
@@ -64,7 +65,7 @@ export function ModelPicker({
             <span className="menu-hint">{engine === 'antigravity' ? 'Antigravity decides' : 'Claude Code decides'}</span>
             {model === null ? <Check size={14} /> : null}
           </button>
-          {models
+          {offered
             .filter((m) => m.id !== 'default')
             .map((m) => (
               <button
