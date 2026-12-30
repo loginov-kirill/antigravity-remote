@@ -172,6 +172,7 @@ export function Fleet() {
   const sessions = useData((s) => s.sessions);
   const requests = useData((s) => s.requests);
   const engineFilter = useUi((s) => s.engineFilter);
+  const fleetPhase = useUi((s) => s.fleetPhase);
   const now = useNow(1_000);
   const all = useMemo(
     () => Object.values(sessions).filter((session) => matchesEngine(session, engineFilter)),
@@ -179,6 +180,9 @@ export function Fleet() {
   );
   const live = useMemo(() => fleetOrder(all), [all]);
   const counts = useMemo(() => fleetCounts(all), [all]);
+  // With nothing live there are no counters to click, so a leftover filter must not hide the rest.
+  const phase = live.length ? fleetPhase : null;
+  const shown = useMemo(() => (phase ? live.filter((session) => session.phase === phase) : live), [live, phase]);
   const recent = useMemo(
     () =>
       all
@@ -199,14 +203,23 @@ export function Fleet() {
   return (
     <div className="fleet">
       <div className="fleet-head">
-        <div className="fleet-counts" role="status">
+        <div className="fleet-counts" role="group" aria-label="Filter by status">
           {live.length === 0 ? (
             <span className="fleet-quiet">All quiet. Nothing is running.</span>
           ) : (
-            COUNT_PHASES.filter((entry) => counts[entry.key] > 0).map((entry) => (
-              <span key={entry.key} className="fleet-count" data-phase={entry.phase}>
+            // The picked status stays at zero too, so there is always a way to switch it off.
+            COUNT_PHASES.filter((entry) => counts[entry.key] > 0 || entry.phase === phase).map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                className={clsx('fleet-count', entry.phase === phase && 'active')}
+                data-phase={entry.phase}
+                aria-pressed={entry.phase === phase}
+                title={entry.phase === phase ? 'Show all sessions' : `Show only ${entry.word} sessions`}
+                onClick={() => ui().toggleFleetPhase(entry.phase)}
+              >
                 <span className="fleet-count-num">{counts[entry.key]}</span> {entry.word}
-              </span>
+              </button>
             ))
           )}
         </div>
@@ -228,15 +241,17 @@ export function Fleet() {
         </div>
       </div>
 
-      {live.length ? (
-        <div className={clsx('fleet-grid', live.length === 1 && 'fleet-grid-one')}>
-          {live.map((session) => (
+      {shown.length ? (
+        <div className={clsx('fleet-grid', shown.length === 1 && 'fleet-grid-one')}>
+          {shown.map((session) => (
             <FleetCard key={session.id} session={session} request={requestBySession.get(session.id)} now={now} />
           ))}
         </div>
+      ) : phase ? (
+        <div className="fleet-quiet">No {COUNT_PHASES.find((entry) => entry.phase === phase)?.word} sessions right now.</div>
       ) : null}
 
-      {recent.length ? (
+      {recent.length && !phase ? (
         <section className="fleet-recent" aria-label="Recent sessions">
           <h2 className="fleet-recent-title">Recent</h2>
           <div className="fleet-recent-list">

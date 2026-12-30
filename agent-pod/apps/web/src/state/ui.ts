@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { EngineFilter, Id, ReviewNote, SessionEngine } from '@pod/protocol';
+import type { EngineFilter, Id, ReviewNote, SessionEngine, SessionPhase } from '@pod/protocol';
 
 /** Tabs of the panel on the right of the chat. All are scoped to the session's workspace. */
 export type RightTab = 'review' | 'files' | 'terminal' | 'preview' | 'setup';
@@ -50,6 +50,8 @@ export interface UiState {
   view: MainView;
   /** Filter sessions by engine in the sidebar, fleet and phone lists. */
   engineFilter: EngineFilter;
+  /** The one status the fleet overview shows, or null for all. Not kept across a reload. */
+  fleetPhase: SessionPhase | null;
   /** Last engine explicitly picked in New Session. */
   preferredEngine: SessionEngine;
 
@@ -90,6 +92,8 @@ export interface UiState {
   setEngineFilter(filter: EngineFilter): void;
   /** Filter by engine and bring the fleet overview up, whatever the main area was showing. */
   showFleet(filter: EngineFilter): void;
+  /** Show only one status in the fleet. The status already shown brings all of them back. */
+  toggleFleetPhase(phase: SessionPhase): void;
   setPreferredEngine(engine: SessionEngine): void;
   toggleSidebar(): void;
   setSidebarWidth(width: number): void;
@@ -131,6 +135,7 @@ export const useUi = create<UiState>()(
       selectedSessionId: null,
       view: 'session',
       engineFilter: 'all',
+      fleetPhase: null,
       preferredEngine: 'claude',
       sidebarCollapsed: false,
       sidebarWidth: 272,
@@ -154,6 +159,7 @@ export const useUi = create<UiState>()(
       setView: (view) => set({ view }),
       setEngineFilter: (engineFilter) => set({ engineFilter }),
       showFleet: (engineFilter) => set({ engineFilter, view: 'session', selectedSessionId: null }),
+      toggleFleetPhase: (phase) => set((s) => ({ fleetPhase: s.fleetPhase === phase ? null : phase })),
       setPreferredEngine: (preferredEngine) => set({ preferredEngine }),
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setSidebarWidth: (width) => set({ sidebarWidth: clamp(Math.round(width), SIDEBAR_MIN, SIDEBAR_MAX) }),

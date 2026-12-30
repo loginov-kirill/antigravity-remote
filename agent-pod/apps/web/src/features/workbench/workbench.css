@@ -585,7 +585,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
+  gap: 4px;
   flex: 1;
   min-width: 0;
   color: var(--sb-ink-secondary);
@@ -598,7 +598,28 @@
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: inherit;
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+/* The first number lines up with the cards below it. */
+.fleet-count:first-child {
+  margin-left: -10px;
+}
+.fleet-count:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.fleet-count.active {
+  border-color: color-mix(in srgb, var(--phase-c) 45%, transparent);
+  background: color-mix(in srgb, var(--phase-c) 14%, transparent);
+  color: var(--sb-ink);
 }
 .fleet-count-num {
   color: var(--phase-c);

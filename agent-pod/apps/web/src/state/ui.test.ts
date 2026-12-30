@@ -23,3 +23,16 @@ describe('showFleet', () => {
     expect(ui().selectedSessionId).toBeNull();
   });
 });
+
+describe('toggleFleetPhase', () => {
+  beforeEach(() => useUi.setState({ fleetPhase: null }));
+
+  it('picks a status, switches to another, and clears on a second click', () => {
+    ui().toggleFleetPhase('running');
+    expect(ui().fleetPhase).toBe('running');
+    ui().toggleFleetPhase('completed');
+    expect(ui().fleetPhase).toBe('completed');
+    ui().toggleFleetPhase('completed');
+    expect(ui().fleetPhase).toBeNull();
+  });
+});
