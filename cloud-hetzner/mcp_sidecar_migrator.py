@@ -37,6 +37,8 @@ from typing import Any, Dict, List, Set, Tuple
 
 
 MACOS_ONLY_MCP_SERVERS: Set[str] = {"iphone"}
+# Created by deploy_cloud_ops_addons.sh. Must match day-copilot-cloud.service.
+CLOUD_COGNEE_REPLICA_VIEW_DIR = "/opt/agy-cloud-ops/cognee-replica-view"
 MACOS_ONLY_SIDECARS: Set[str] = {"daily-health-sync"}
 _ORGANIC_MINUTES: Tuple[int, ...] = tuple(m for m in range(1, 60) if m % 5 != 0)
 
@@ -162,6 +164,11 @@ def transform_mcp_config(
             env.setdefault("LIFELOG_AUTH_TOKEN_PATH", f"{cloud_state_dir}/lifelog/auth_token.txt")
             env.setdefault("ANTIGRAVITY_BRIDGE_URL", "http://127.0.0.1:17389")
             env.setdefault("LIFELOG_API_URL", "http://127.0.0.1:17420")
+            # Entity dossiers read the Cognee replica through a view that holds prepared docs only.
+            # COGNEE_MEMORY_DIR is the writable knob (ledger sync, hygiene), so it never reaches
+            # the cloud node, where the index is a read-only copy pushed from the Mac.
+            env["DAY_COPILOT_COGNEE_REPLICA_DIR"] = CLOUD_COGNEE_REPLICA_VIEW_DIR
+            env.pop("COGNEE_MEMORY_DIR", None)
         elif name == "google_flow":
             env.setdefault("FLOW_CDP_PORT", "9222")
             env.setdefault("DISPLAY", ":99")
@@ -388,6 +395,15 @@ def patch_cognee_directory(cognee_dir: Path, mac_home: str, linux_home: str) -> 
                 fpath.write_text(updated, encoding="utf-8")
                 os.chmod(fpath, 0o755)
                 patched.append(fname)
+    # Cognee reads its storage roots from `.env`. Left with the macOS home prefix, the
+    # Linux copy cannot open its own databases and every recall fails.
+    env_path = cognee_dir / ".env"
+    if env_path.is_file():
+        orig = env_path.read_text(encoding="utf-8", errors="replace")
+        updated = _rewrite_str(orig, mac_home, linux_home)
+        if updated != orig:
+            env_path.write_text(updated, encoding="utf-8")
+            patched.append(".env")
     return patched
 
 

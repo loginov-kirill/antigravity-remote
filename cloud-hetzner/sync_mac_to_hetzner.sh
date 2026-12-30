@@ -438,7 +438,7 @@ if [[ "${SSH_LOGIN_USER}" == "root" ]] || [[ "${RUN_BOOTSTRAP}" -eq 1 ]] || ssh 
     [ -f '${REMOTE_HOME}/Projects/lifelog/mac-daemon/lifelog_daemon.py' ] && systemctl enable --now lifelog-cloud-daemon.service && systemctl restart lifelog-cloud-daemon.service || true
     [ -f '${REMOTE_HOME}/Projects/day-copilot/day_copilot/daemon.py' ] && systemctl enable --now day-copilot-cloud.service && systemctl restart day-copilot-cloud.service || true
     [ -f '${REMOTE_HOME}/Projects/telegram-tdlib-manager/rpc_daemon.py' ] && systemctl enable --now tdlib-rpc-daemon.service && systemctl restart tdlib-rpc-daemon.service || true
-    [ -f '${REMOTE_HOME}/.gemini/antigravity/scratch/cognee-memory/nightly_sync.sh' ] && systemctl enable --now cognee-nightly-sync.timer || true
+    systemctl disable --now cognee-nightly-sync.timer 2>/dev/null || true
     sleep 2
     systemctl --no-pager --full status agent-chrome-xvfb.service agy-linux-bridge.service agy-sidecar-scheduler.service | grep -E 'Loaded:|Active:'
   "

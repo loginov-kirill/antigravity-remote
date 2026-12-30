@@ -111,8 +111,6 @@ VERIFIED_CLOUD_24X7_WORKLOADS: FrozenSet[str] = frozenset(
         "vocaai-daily-diagnostics",
         "stores-monetization-digest",
         "com.solotounicorn.stores-monetization-digest",
-        "cognee-nightly-sync",
-        "com.solotounicorn.cognee-nightly-sync",
         "day-copilot",
         "com.solotounicorn.day-copilot",
         "personal-cfo-cron",
@@ -127,10 +125,25 @@ VERIFIED_CLOUD_24X7_COMMAND_PATTERNS: Tuple[str, ...] = (
     "gmail_triage_logger.mjs",
     "vocaai_diagnostics.py",
     "stores-digest",
-    "cognee-memory/nightly_sync.sh",
     "-m day_copilot daemon",
     "cfo_cli.py cron-sync",
     "run_cfo_cron.sh",
+)
+
+# The Cognee index is rebuilt from material that only exists on the Mac (vault, project docs,
+# transcripts). On the cloud node the same job prunes the index down to almost nothing, so the
+# rebuild stays on the Mac and the cloud receives signed snapshots (`cognee_snapshot.py`).
+MAC_SOURCE_BOUND_WORKLOADS: FrozenSet[str] = frozenset(
+    {
+        "cognee-nightly-sync",
+        "com.solotounicorn.cognee-nightly-sync",
+        "cognee-cloud-snapshot",
+        "com.solotounicorn.cognee-cloud-snapshot",
+    }
+)
+MAC_SOURCE_BOUND_COMMAND_PATTERNS: Tuple[str, ...] = (
+    "cognee-memory/nightly_sync.sh",
+    "cognee_snapshot.py push",
 )
 
 MAC_HARDWARE_OR_BROWSER_KEYWORDS: Tuple[str, ...] = (
@@ -276,6 +289,9 @@ def classify_workload(
     for kw in MAC_HARDWARE_OR_BROWSER_KEYWORDS:
         if kw in combined:
             return CONTOUR_MAC_LOCAL, f"matched_mac_local_dependency:{kw}"
+
+    if clean_id in MAC_SOURCE_BOUND_WORKLOADS or any(p in combined for p in MAC_SOURCE_BOUND_COMMAND_PATTERNS):
+        return CONTOUR_MAC_LOCAL, "mac_source_bound_index_build"
 
     if clean_id in VERIFIED_CLOUD_24X7_WORKLOADS:
         return CONTOUR_CLOUD_24X7, "verified_cloud_24x7_allowlist_id"

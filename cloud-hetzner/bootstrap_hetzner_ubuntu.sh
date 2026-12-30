@@ -4,12 +4,12 @@
 # Deploys identically on Netcup RS 4000/8000, Contabo Cloud VPS/VDS, or Hetzner.
 #
 # Installs & hardens:
-# - UFW default-deny firewall (ONLY 22, 80, 443 open; :9222, :5901, :19223, :17389, :17420 loopback-only)
+# - UFW default-deny firewall (80, 443 open; 22 open only until Tailscale is up; :9222, :5901, :19223, :17389, :17420 loopback-only)
 # - Official Antigravity CLI (`agy`), Node.js 22 LTS, Python 3, `uv`/`uvx`, Caddy v2 TLS
 # - Full Headed Google Chrome Stable (`:9222`) on `Xvfb :99` (`1920x1080x24`) + `openbox`
 #   + SSH-tunneled `x11vnc` (`127.0.0.1:5901`) + Fail-Closed Residential Proxy Firewall (`127.0.0.1:19223`)
 # - Systemd services for `agy-linux-bridge`, `agent-chrome-xvfb`, `agy-sidecar-scheduler`,
-#   `lifelog-cloud-daemon`, `day-copilot-cloud`, `tdlib-rpc-daemon`, and `cognee-nightly-sync.timer`.
+#   `lifelog-cloud-daemon`, `day-copilot-cloud`, and `tdlib-rpc-daemon` (the Cognee index arrives as signed snapshots from the Mac).
 #
 # Usage (as root or with sudo):
 #   sudo bash bootstrap_hetzner_ubuntu.sh [--domain agy.example.com] [--chrome-proxy socks5://user:pass@ip:port]
@@ -162,11 +162,18 @@ if ! command -v gh >/dev/null 2>&1; then
   apt-get update -y && apt-get install -y gh || true
 fi
 
-echo "==> [4/9] Enforcing UFW default-deny firewall (ONLY 22, 80, 443; VNC :5901 & CDP :9222 strictly loopback)..."
+echo "==> [4/9] Enforcing UFW default-deny firewall (80, 443 public; SSH public only until Tailscale is up; VNC :5901 & CDP :9222 strictly loopback)..."
 ufw --force reset
 ufw default deny incoming
 ufw default allow outgoing
-ufw allow 22/tcp comment 'SSH (and VNC SSH tunnel)'
+# `ufw --force reset` wipes the rules written by `cloud-tailscale-lockdown`, so a re-run
+# on a host that already joined the tailnet must not reopen public port 22. Public SSH
+# is only needed for first-time provisioning, before Tailscale exists.
+if [[ -n "$(ip -4 -o addr show dev tailscale0 2>/dev/null)" ]]; then
+  ufw allow in on tailscale0 comment 'Tailscale Private Mesh'
+else
+  ufw allow 22/tcp comment 'SSH bootstrap (closed by cloud-tailscale-lockdown)'
+fi
 ufw allow 80/tcp comment 'Caddy ACME HTTP-01'
 ufw allow 443/tcp comment 'Caddy HTTPS'
 ufw allow 443/udp comment 'Caddy HTTP3 QUIC'
@@ -336,6 +343,19 @@ cat > /etc/systemd/system/caddy.service.d/override.conf <<'EOF'
 [Service]
 EnvironmentFile=/etc/antigravity-cloud/cloud.env
 EOF
+# The Caddyfile binds the private HQ sites to the Tailscale address. Start Caddy after
+# tailscaled and keep retrying until that address exists, otherwise a reboot leaves
+# Caddy failed and takes the public endpoint down with it.
+cat > /etc/systemd/system/caddy.service.d/10-tailscale-order.conf <<'EOF'
+[Unit]
+After=tailscaled.service
+Wants=tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+EOF
 
 systemctl daemon-reload
 systemctl enable --now agy-keyring-unlock.service
@@ -357,9 +377,11 @@ systemctl restart caddy.service
   && systemctl enable --now tdlib-rpc-daemon.service \
   || systemctl enable tdlib-rpc-daemon.service
 
-[[ -f "${CLOUD_HOME}/.gemini/antigravity/scratch/cognee-memory/nightly_sync.sh" ]] \
-  && systemctl enable --now cognee-nightly-sync.timer \
-  || systemctl enable cognee-nightly-sync.timer
+# The Cognee index is built on the Mac and arrives here as signed snapshots
+# (`agy-cognee-snapshot-receive.timer`, installed by `deploy_cloud_ops_addons.sh`).
+# This node lacks the source material, so the old cloud-side rebuild must stay off.
+systemctl disable --now cognee-nightly-sync.timer 2>/dev/null || true
+rm -f /etc/systemd/system/cognee-nightly-sync.service /etc/systemd/system/cognee-nightly-sync.timer
 
 echo "==> [9/9] Bootstrap complete!"
 echo "------------------------------------------------------------------------------"

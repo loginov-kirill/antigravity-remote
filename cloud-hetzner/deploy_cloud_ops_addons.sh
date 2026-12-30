@@ -36,6 +36,7 @@ chown -R agy:agy "$STATE_ROOT/webhooks" "$STATE_ROOT/docs-inbox" "$STATE_ROOT/do
 # Copy configs & scripts into /opt/agy-cloud-ops
 install -m 0755 "$SCRIPT_DIR/agy_webhook_hub.py" "$OPS_ROOT/agy_webhook_hub.py"
 install -m 0755 "$SCRIPT_DIR/agy_doc_ocr_worker.py" "$OPS_ROOT/agy_doc_ocr_worker.py"
+install -m 0755 "$SCRIPT_DIR/cognee_snapshot.py" "$OPS_ROOT/cognee_snapshot.py"
 install -m 0644 "$SCRIPT_DIR/docker-compose.ops.yml" "$OPS_ROOT/docker-compose.ops.yml"
 install -m 0644 "$SCRIPT_DIR/litestream.yml" /etc/litestream.yml
 cp -f "$SCRIPT_DIR"/dags/*.yaml "$STATE_ROOT/dagu/dags/"
@@ -72,7 +73,22 @@ fi
 ufw allow in on tailscale0 comment "Tailscale Private Mesh"
 ufw delete allow 22/tcp || true
 ufw delete allow 22 || true
-echo "SUCCESS: Public port 22 closed. SSH is reachable exclusively over Tailscale ($TS_IP)."
+# Defense in depth: SSH now arrives over Tailscale only, so keep OpenSSH key-only.
+# A later firewall reset then cannot expose root password logins. The `00-` prefix
+# wins over the cloud image's `50-cloud-init.conf` (sshd keeps the first value it reads).
+cat >/etc/ssh/sshd_config.d/00-agy-hardening.conf <<'SSHD'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+SSHD
+chmod 0644 /etc/ssh/sshd_config.d/00-agy-hardening.conf
+if sshd -t; then
+  systemctl reload ssh 2>/dev/null || true
+else
+  rm -f /etc/ssh/sshd_config.d/00-agy-hardening.conf
+  echo "WARNING: sshd rejected the hardening drop-in, OpenSSH config left unchanged." >&2
+fi
+echo "SUCCESS: Public port 22 closed and OpenSSH is key-only. SSH is reachable exclusively over Tailscale ($TS_IP)."
 TSLOCK
 chmod 0755 /usr/local/bin/cloud-tailscale-lockdown
 
@@ -130,8 +146,11 @@ if ! restic -r "$REPO" --password-file "$PASS" backup \
     --exclude-file="$EXCL" \
     /var/lib/antigravity-cloud \
     /etc/antigravity-cloud; then
+  # The Lifelog daemon answers 401 without its bearer token, even on loopback.
+  TOKEN="$(cat /var/lib/antigravity-cloud/lifelog/auth_token.txt 2>/dev/null || true)"
   curl -fsS -X POST "http://127.0.0.1:17420/api/v1/notify" \
     -H "Content-Type: application/json" \
+    -H "Authorization: Bearer ${TOKEN}" \
     -d '{"title":"Cloud Backup Failed","body":"Restic daily encrypted snapshot failed on cloud server.","advisor_key":"ops","severity":"warning"}' >/dev/null 2>&1 || true
   exit 1
 fi
@@ -211,6 +230,56 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
+
+# 4a. Cognee memory replica: the Mac builds the index and pushes signed snapshots over
+#     Taildrop (`cognee_snapshot.py push`). This node only verifies and swaps them in.
+#     Root drains the Taildrop inbox and checks the HMAC, then hands the archive to the
+#     unprivileged `agy` user, so nothing from the network is ever unpacked as root.
+#     The unit stays idle until the shared key is copied to /etc/antigravity-cloud once.
+cat >/etc/systemd/system/agy-cognee-snapshot-receive.service <<'UNIT'
+[Unit]
+Description=Receive Signed Cognee Memory Snapshots Pushed From The Mac (Taildrop)
+After=tailscaled.service
+Wants=tailscaled.service
+ConditionPathExists=/etc/antigravity-cloud/cognee_snapshot.key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/agy-cloud-ops/cognee_snapshot.py receive --owner agy --index-dir /home/agy/.gemini/antigravity/scratch/cognee-memory
+TimeoutStartSec=90min
+Nice=10
+UNIT
+
+cat >/etc/systemd/system/agy-cognee-snapshot-receive.timer <<'UNIT'
+[Unit]
+Description=Poll The Taildrop Inbox For Cognee Memory Snapshots
+
+[Timer]
+OnBootSec=4m
+OnUnitActiveSec=9m 41s
+RandomizedDelaySec=45s
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+# Read-only view for consumers (day-copilot entity dossiers): prepared docs for the keyword scan,
+# plus the vector store and the index interpreter for the semantic pass, which only reads LanceDB.
+# It carries no .env, no graph and no relational database on purpose, so nothing run from the
+# view can pick up Cognee's data roots or LLM settings. The links are path-based, so they follow
+# every snapshot swap.
+install -d -o root -g root -m 0755 "$OPS_ROOT/cognee-replica-view" \
+  "$OPS_ROOT/cognee-replica-view/data" \
+  "$OPS_ROOT/cognee-replica-view/data/system" \
+  "$OPS_ROOT/cognee-replica-view/data/system/databases"
+ln -sfn /home/agy/.gemini/antigravity/scratch/cognee-memory/prepared_docs "$OPS_ROOT/cognee-replica-view/prepared_docs"
+ln -sfn /home/agy/.gemini/antigravity/scratch/cognee-memory/.venv "$OPS_ROOT/cognee-replica-view/.venv"
+ln -sfn /home/agy/.gemini/antigravity/scratch/cognee-memory/data/system/databases/cognee.lancedb "$OPS_ROOT/cognee-replica-view/data/system/databases/cognee.lancedb"
+
+# The cloud node does not hold the source material (vault, project docs, transcripts), so a
+# local rebuild prunes the index down to almost nothing. Retire the old cloud-side sync.
+systemctl disable --now cognee-nightly-sync.timer 2>/dev/null || true
+rm -f /etc/systemd/system/cognee-nightly-sync.service /etc/systemd/system/cognee-nightly-sync.timer
 
 # 4b. Native Dagu v2.30.1 Visual Cron & DAG Orchestrator (`127.0.0.1:8085`)
 if ! command -v dagu >/dev/null 2>&1; then
@@ -310,6 +379,7 @@ systemctl enable --now agy-litestream.service
 systemctl enable --now agy-dagu.service
 systemctl enable --now agy-restic-backup.timer
 systemctl enable --now agy-doc-ocr.timer
+systemctl enable --now agy-cognee-snapshot-receive.timer
 
 docker compose -f "$OPS_ROOT/docker-compose.ops.yml" up -d
 

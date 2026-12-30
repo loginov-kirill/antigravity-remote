@@ -17,12 +17,18 @@ Environment=LIFELOG_DB_PATH=/var/lib/antigravity-cloud/lifelog/lifelog.sqlite
 Environment=LIFELOG_AUTH_TOKEN_PATH=/var/lib/antigravity-cloud/lifelog/auth_token.txt
 Environment=ANTIGRAVITY_BRIDGE_URL=http://127.0.0.1:17389
 Environment=LIFELOG_API_URL=http://127.0.0.1:17420
+# Knowledge replica, read-only. Entity dossiers search the prepared docs of the Cognee index that
+# agy-cognee-snapshot-receive refreshes from the Mac. Do not set COGNEE_MEMORY_DIR here: that is
+# the writable knob, and it would point the ledger sync and the 04:17 hygiene at the replica.
+Environment=DAY_COPILOT_COGNEE_REPLICA_DIR=/opt/agy-cloud-ops/cognee-replica-view
 ExecStart=/usr/bin/python3 -m day_copilot daemon --interval 45
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
+# Whatever this service or its children try, the replica cannot be written from here.
+ReadOnlyPaths=-/home/agy/.gemini/antigravity/scratch/cognee-memory
 
 [Install]
 WantedBy=multi-user.target

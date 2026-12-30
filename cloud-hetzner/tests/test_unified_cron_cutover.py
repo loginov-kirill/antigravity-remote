@@ -78,7 +78,6 @@ class UnifiedCronCutoverTestCase(unittest.IsolatedAsyncioTestCase):
             ("daily-gmail-triage", "Triage Gmail via google_workspace OAuth"),
             ("vocaai-daily-diagnostics", "python vocaai_diagnostics.py --days 7"),
             ("com.solotounicorn.stores-monetization-digest", "stores-digest --notify-lifelog"),
-            ("com.solotounicorn.cognee-nightly-sync", "/bin/bash cognee-memory/nightly_sync.sh"),
             ("com.solotounicorn.day-copilot", "/usr/bin/python3 -m day_copilot daemon"),
             ("personal-cfo-cron-sync", "python3 cfo_cli.py cron-sync"),
         ):
@@ -172,6 +171,9 @@ class UnifiedCronCutoverTestCase(unittest.IsolatedAsyncioTestCase):
             ("com.solotounicorn.iphone-bridge", "iphone-mcp/src/mac_bridge_server.py"),
             ("com.ollama.serve", "/Applications/Ollama.app/Contents/Resources/ollama serve"),
             ("com.solotounicorn.lifelog-daemon", "lifelog/mac-daemon/lifelog_daemon.py"),
+            # The Cognee rebuild and its snapshot push depend on Mac-only source material.
+            ("com.solotounicorn.cognee-nightly-sync", "/bin/bash cognee-memory/nightly_sync.sh"),
+            ("com.solotounicorn.cognee-cloud-snapshot", "/usr/bin/python3 cognee_snapshot.py push"),
         ):
             rec = classify_automation_job(mac_id, "macos_launchagent", "keepalive", "Asia/Ho_Chi_Minh", mac_cmd, True)
             self.assertEqual(rec.tier, TIER_MAC_HARDWARE_LOCAL)

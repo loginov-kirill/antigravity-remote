@@ -101,8 +101,11 @@ class RuntimeContourAndFirewallTests(unittest.TestCase):
         c3, _ = classify_workload("lifelog-voice-capture", "swift mac_audio_tap.swift")
         self.assertEqual(c3, CONTOUR_MAC_LOCAL)
 
-        c4, _ = classify_workload("cognee-nightly-sync", "/home/agy/.gemini/antigravity/scratch/cognee-memory/nightly_sync.sh")
-        self.assertEqual(c4, CONTOUR_CLOUD_24X7)
+        # The index rebuild needs Mac-only source material, even when the cloud_24x7 tag is forced.
+        c4, r4 = classify_workload("cognee-nightly-sync", "/home/agy/.gemini/antigravity/scratch/cognee-memory/nightly_sync.sh")
+        self.assertEqual((c4, r4), (CONTOUR_MAC_LOCAL, "mac_source_bound_index_build"))
+        c4b, _ = classify_workload("nightly-memory", "python3 cognee_snapshot.py push", target_project="cognee")
+        self.assertEqual(c4b, CONTOUR_MAC_LOCAL)
 
         c5, _ = classify_workload("vocaai-daily-diagnostics", "python3 vocaai_diagnostics.py")
         self.assertEqual(c5, CONTOUR_CLOUD_24X7)

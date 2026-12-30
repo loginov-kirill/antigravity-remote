@@ -208,6 +208,48 @@ class CloudOpsStackTests(unittest.TestCase):
         ):
             self.assertIn(token, dock_js)
 
+    def test_bootstrap_rerun_keeps_ssh_private_and_caddy_survives_reboot(self) -> None:
+        bootstrap = (CLOUD_DIR / "bootstrap_hetzner_ubuntu.sh").read_text(encoding="utf-8")
+        addons = (CLOUD_DIR / "deploy_cloud_ops_addons.sh").read_text(encoding="utf-8")
+
+        # Public port 22 may only be opened on the branch where Tailscale is not up yet.
+        self.assertEqual(bootstrap.count("ufw allow 22"), 1)
+        tailscale_check = bootstrap.index("addr show dev tailscale0")
+        open_ssh = bootstrap.index("ufw allow 22/tcp")
+        firewall_on = bootstrap.index("ufw --force enable")
+        self.assertLess(bootstrap.index("ufw --force reset"), tailscale_check)
+        self.assertLess(tailscale_check, open_ssh)
+        self.assertLess(open_ssh, firewall_on)
+        guarded = bootstrap[tailscale_check:open_ssh]
+        self.assertIn("ufw allow in on tailscale0", guarded)
+        self.assertIn("else", guarded)
+
+        # Caddy binds the Tailscale address, so it must order after tailscaled and retry.
+        drop_in = bootstrap[bootstrap.index("caddy.service.d/10-tailscale-order.conf"):]
+        drop_in = drop_in[: drop_in.index("systemctl daemon-reload")]
+        for directive in (
+            "After=tailscaled.service",
+            "Wants=tailscaled.service",
+            "StartLimitIntervalSec=0",
+            "Restart=on-failure",
+        ):
+            self.assertIn(directive, drop_in)
+
+        # The lockdown helper closes port 22 first, then makes OpenSSH key-only,
+        # and only reloads sshd after the config test passes.
+        lockdown = addons[addons.index("cloud-tailscale-lockdown <<'TSLOCK'"):]
+        lockdown = lockdown[: lockdown.index("\nTSLOCK\n")]
+        close_port = lockdown.index("ufw delete allow 22/tcp")
+        harden = lockdown.index("sshd_config.d/00-agy-hardening.conf")
+        self.assertLess(close_port, harden)
+        for directive in (
+            "PasswordAuthentication no",
+            "KbdInteractiveAuthentication no",
+            "PermitRootLogin prohibit-password",
+        ):
+            self.assertIn(directive, lockdown)
+        self.assertLess(lockdown.index("if sshd -t; then"), lockdown.index("systemctl reload ssh"))
+
 
 if __name__ == "__main__":
     unittest.main()

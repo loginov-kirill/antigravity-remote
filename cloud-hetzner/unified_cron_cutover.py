@@ -88,6 +88,11 @@ ORGANIC_CANDIDATE_MINUTES: Tuple[int, ...] = tuple(
 # Explicit macOS hardware / AppKit UI / CoreAudio / IOKit HID / USB WDA / Metal GPU jobs.
 MAC_HARDWARE_LOCAL_LABELS: frozenset[str] = frozenset(
     {
+        # The Cognee index is rebuilt from material that only exists on the Mac (vault, project
+        # docs, transcripts). A cloud-side rebuild prunes it, so the rebuild and the signed
+        # snapshot push (`cognee_snapshot.py`) both stay on the Mac for good.
+        "com.solotounicorn.cognee-nightly-sync",
+        "com.solotounicorn.cognee-cloud-snapshot",
         "com.solotounicorn.AntigravityHUD",
         "com.solotounicorn.WindowSplitter",
         "com.solotounicorn.browser-recorder-tray",
@@ -137,7 +142,6 @@ VERIFIED_CLOUD_CRON_SAFE_ALLOWLIST: frozenset[str] = frozenset(
         "daily-health-sync",
         "gmail",
         "com.solotounicorn.stores-monetization-digest",
-        "com.solotounicorn.cognee-nightly-sync",
         "com.solotounicorn.day-copilot",
         "com.solotounicorn.antigravity-chat-vault",
         "com.solotounicorn.personal-cfo-cron",
@@ -147,7 +151,6 @@ VERIFIED_CLOUD_CRON_SAFE_ALLOWLIST: frozenset[str] = frozenset(
 
 VERIFIED_CLOUD_CRON_COMMAND_PATTERNS: Tuple[str, ...] = (
     "stores-digest",
-    "cognee-memory/nightly_sync.sh",
     "-m day_copilot daemon",
     "antigravity_chat_vault.py",
     "cfo_cli.py cron-sync",

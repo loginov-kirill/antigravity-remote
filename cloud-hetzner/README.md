@@ -119,3 +119,39 @@ bash -n cloud-hetzner/chrome_failclosed_launcher.sh
 python3 -m unittest discover -v -s cloud-hetzner/tests
 pytest -v cloud-hetzner/tests
 ```
+
+## 6. Cognee Memory Replica (Mac Builds, Cloud Receives)
+
+The Cognee index is rebuilt on the Mac only. The Mac holds the source material (vault, project docs, transcripts), the cloud node does not, and a cloud-side rebuild prunes the index down to the few sources it can see. The cloud node therefore runs no Cognee sync at all. It receives a signed copy of the finished index (`cognee_snapshot.py`).
+
+| Step | Where | What happens |
+| :--- | :--- | :--- |
+| `push` | Mac LaunchAgent `com.solotounicorn.cognee-cloud-snapshot` (05:17 and 13:43 local) | Waits for a running rebuild, clones `data/` and `prepared_docs/` (APFS clone, SQLite online backup, graph checkpoint), packs them, signs a manifest with the shared key and sends both files over Taildrop. Skips the upload when nothing changed or the last push is under 12 hours old, so the midday slot only acts as a catch-up. |
+| `receive` | Cloud, root, `agy-cognee-snapshot-receive.timer` (every ~10 min) | Drains the Taildrop inbox into a root-owned folder, checks the HMAC, the checksum and that the snapshot is newer than the applied one. Anything else is deleted and the unit exits non-zero. |
+| `apply` | Cloud, user `agy` | Unpacks only plain files under `data/` and `prepared_docs/`, refuses a graph journal written on another host, swaps the rest in, then asks one recall question per dataset and counts the graph nodes. If a dataset that answered before is silent now, the previous index is put back. One previous generation is kept as `data.prev-<id>`. |
+
+Why Taildrop: Tailscale SSH runs in check mode on this tailnet, so an unattended `rsync` over SSH hangs until someone approves the session in a browser. Taildrop needs no approval. Any device on the tailnet can drop files though, which is why the cloud node applies nothing without a valid signature.
+
+One-time setup:
+
+```bash
+# Mac: create the signing key (never printed), copy this script to a stable path, schedule the push
+python3 cloud-hetzner/cognee_snapshot.py install-launchagent
+
+# Copy the key to the cloud node once. The receive unit stays idle until this file exists.
+ssh <cloud-host> 'umask 077; cat > /etc/antigravity-cloud/cognee_snapshot.key' < ~/.config/antigravity-cloud/cognee_snapshot.key
+```
+
+Alerts: the receiver posts to the local Lifelog notify endpoint when a snapshot is rejected and when nothing was applied for 72 hours, which is how a push job that died quietly on the Mac gets noticed. The endpoint needs the daemon's bearer token even on loopback, so the receiver reads it from the Lifelog `auth_token.txt`.
+
+Consumers: `day-copilot` entity dossiers read the replica through `/opt/agy-cloud-ops/cognee-replica-view`, a root-owned view that links `prepared_docs`, the LanceDB vector store and the index interpreter (no `.env`, no graph, no relational database). The dossier's semantic pass keeps one warm worker on that interpreter: about 1 GB while warm, gone after 5 idle minutes, first query after a quiet period takes about 7 s. The daemon unit and the agents' `day_copilot` MCP entry get it as `DAY_COPILOT_COGNEE_REPLICA_DIR`, and the unit mounts the index read-only (`ReadOnlyPaths`). Never set `COGNEE_MEMORY_DIR` on this node: that is the writable knob, and it would start the ledger's Cognee worker and the daily hygiene against the replica.
+
+Self-healing: every receiver run checks that the retired `cognee-nightly-sync.timer` is still off. A deploy from a checkout that predates this design reinstalls it, so the receiver disables it again and sends an alert.
+
+launchd note: without a terminal the macOS Tailscale app binary assumes a GUI launch and exits 0 without sending anything. The script sets `TAILSCALE_BE_CLI=1` and checks `tailscale file cp --targets` before every send. Verify changes with `launchctl kickstart gui/$(id -u)/com.solotounicorn.cognee-cloud-snapshot`, not only from a shell.
+
+Graph journal note: any Cognee process that opens the graph on the Mac leaves `cognee_graph_kuzu.wal` behind, and that journal holds `LOAD EXTENSION '<path into the Mac virtualenv>'`. Replayed on the cloud node the path does not exist, the graph fails to open and every dataset goes silent. `push` therefore checkpoints the staged copy of the graph with the index's own interpreter before packing (the live index is never opened) and refuses to ship when that fails. The receiver also turns down a snapshot whose journal names an extension that is missing on its host, before anything is swapped.
+
+Slow link note: only one `push` runs at a time (lock file next to the push state). A send can outlast the gap between two slots when the tunnel drops large packets, and a second push would wipe the archive that is still going out. A crawling transfer with fast internet on both ends is usually the tunnel: compare `ping <peer>` with `ping -s 1200 <peer>` before suspecting the script.
+
+Checks: `python3 cloud-hetzner/cognee_snapshot.py push --force` sends a snapshot right now. On the cloud node, `journalctl -u agy-cognee-snapshot-receive` shows each verdict and `/var/lib/agy-cognee-snapshots/state.json` holds the last applied snapshot id.
