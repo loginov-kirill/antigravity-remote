@@ -93,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         WatchBridgeServer.shared.start()
         RemoteTunnelManager.shared.startIfEnabled()
         CloudFleetMonitor.shared.start()
+        ClaudeCodeRuntime.shared.reattachDetachedSessions()
         ClaudeCodeMonitor.shared.start()
         QuotaBurnMonitor.shared.start()
         AntigravityMonitor.shared.updateSleepAssertion()

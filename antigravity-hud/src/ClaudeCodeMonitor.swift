@@ -438,6 +438,15 @@ final class ClaudeCodeMonitor: ObservableObject {
             }
         }
 
+        // Reattach reconciliation: a session closed out after a HUD restart still owes its
+        // completion, and nothing else in this function can see a transcript-only finish.
+        if let reconciled = reconciledCompletionEdge(for: rec.chatId) {
+            let seenLocally = (locallySeenAt[rec.chatId].map { $0 >= reconciled }) ?? false
+            if !seenLocally && now.timeIntervalSince(reconciled) <= Self.completedMaxAge {
+                return .completed(finishedAt: reconciled)
+            }
+        }
+
         let liveStatus = (rec.liveProcessStatus ?? "").lowercased()
         let lastActivity = rec.lastModifiedAt
         let edge = Date(timeIntervalSince1970: rec.lastTurnEdgeAtMs / 1000.0)
@@ -543,7 +552,9 @@ final class ClaudeCodeMonitor: ObservableObject {
         let needsAction = (liveRuntime?.pendingSummaryText ?? rec.actionNeededText ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = (rec.summaryText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let runtimeErr = liveRuntime?.errorText
+        // A session closed out by reattach reconciliation carries its note here, so a turn that was
+        // cut off says so instead of posing as a clean completion.
+        let runtimeErr = liveRuntime?.errorText ?? reconciledNote(for: rec.chatId)
 
         let action: String
         let icon: String
@@ -1138,6 +1149,7 @@ final class ClaudeCodeMonitor: ObservableObject {
     func markCompletedAsSeen(_ chatId: String) -> Bool {
         let cid = Self.makeChatId(Self.rawSessionId(chatId))
         locallySeenAt[cid] = Date()
+        noteReconciledCompletionSeen(cid)
         if let idx = items.firstIndex(where: { $0.id == cid }) {
             let liveWaiting = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: Self.rawSessionId(cid))?.isWaitingForUser == true
             if items[idx].phase.isCompleted || (items[idx].phase == .waitingForUser && !liveWaiting) {
@@ -1154,6 +1166,7 @@ final class ClaudeCodeMonitor: ObservableObject {
     func activateConversation(_ chat: ChatActivity) {
         let cid = Self.makeChatId(Self.rawSessionId(chat.id))
         locallySeenAt[cid] = Date()
+        noteReconciledCompletionSeen(cid)
         if let rec = indexedByChatId[cid], let localId = rec.desktopLocalId {
             openSession(id: localId)
         } else if chat.id.hasPrefix("local_") {
@@ -1233,6 +1246,7 @@ final class ClaudeCodeMonitor: ObservableObject {
         }
         dismissedEdges[cid] = edgeMs
         persistDismissed()
+        noteReconciledCompletionSeen(cid)
         items.removeAll { $0.id == cid || $0.id == id }
         recount()
         WatchBridgeServer.shared.broadcastStatusUpdate()
@@ -1295,6 +1309,98 @@ final class ClaudeCodeMonitor: ObservableObject {
 
     private func persistDismissed() {
         UserDefaults.standard.set(dismissedEdges, forKey: Self.dismissedDefaultsKey)
+    }
+
+    // MARK: - Detached Session Reattach & State Reconciliation
+    //
+    // Sessions spawned by `ClaudeSessionSupervisor` keep running when the HUD exits or crashes.
+    // On the next launch `ClaudeCodeRuntime.reattachDetachedSessions()` either re-adopts them or
+    // closes them out, and hands the result here. A closed-out session still owes the person its
+    // completion, so it is remembered until it is read: transcript-only records are otherwise
+    // invisible to `resolvePhase` and the reply would only exist inside the JSONL file.
+
+    private static let reconciledCompletionsKey = "claudeCodeReconciledCompletionsV1"
+    private static let reconciledNotesKey = "claudeCodeReconciledNotesV1"
+
+    private var reconciledCompletions: [String: Double] = [:]
+    private var reconciledNotes: [String: String] = [:]
+    private var didLoadReconciled = false
+
+    private func ensureReconciledLoaded() {
+        guard !didLoadReconciled else { return }
+        didLoadReconciled = true
+        let defaults = UserDefaults.standard
+        if let saved = defaults.dictionary(forKey: Self.reconciledCompletionsKey) as? [String: Double] {
+            reconciledCompletions = saved
+        }
+        if let notes = defaults.dictionary(forKey: Self.reconciledNotesKey) as? [String: String] {
+            reconciledNotes = notes
+        }
+        pruneReconciledCompletions()
+    }
+
+    private func pruneReconciledCompletions() {
+        let cutoff = Date().timeIntervalSince1970 - Self.completedMaxAge
+        let kept = reconciledCompletions.filter { $0.value >= cutoff }
+        if kept.count != reconciledCompletions.count {
+            reconciledCompletions = kept
+            reconciledNotes = reconciledNotes.filter { kept[$0.key] != nil }
+            persistReconciled()
+        }
+    }
+
+    private func persistReconciled() {
+        let defaults = UserDefaults.standard
+        defaults.set(reconciledCompletions, forKey: Self.reconciledCompletionsKey)
+        defaults.set(reconciledNotes, forKey: Self.reconciledNotesKey)
+    }
+
+    /// Finished edge recorded for a session that was closed out after a HUD restart, if still unread.
+    func reconciledCompletionEdge(for chatId: String) -> Date? {
+        ensureReconciledLoaded()
+        guard let epoch = reconciledCompletions[chatId] else { return nil }
+        return Date(timeIntervalSince1970: epoch)
+    }
+
+    func reconciledNote(for chatId: String) -> String? {
+        ensureReconciledLoaded()
+        let note = (reconciledNotes[chatId] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return note.isEmpty ? nil : note
+    }
+
+    /// Drops a reconciled completion once the person has actually seen it.
+    func noteReconciledCompletionSeen(_ chatId: String) {
+        ensureReconciledLoaded()
+        guard reconciledCompletions[chatId] != nil else { return }
+        reconciledCompletions.removeValue(forKey: chatId)
+        reconciledNotes.removeValue(forKey: chatId)
+        persistReconciled()
+    }
+
+    /// Applies the outcome of a reattach pass and pushes the result straight to the phone.
+    func applyReattachReport(_ report: ClaudeCodeRuntime.ReattachReport) {
+        ensureReconciledLoaded()
+        var changed = false
+        for closed in report.closedOut {
+            let cid = Self.makeChatId(closed.rawSessionId)
+            guard !deletedIds.contains(cid) else { continue }
+            let edge = closed.finishedAt.timeIntervalSince1970
+            if (reconciledCompletions[cid] ?? 0) >= edge { continue }
+            reconciledCompletions[cid] = edge
+            if let note = closed.errorText, !note.isEmpty {
+                reconciledNotes[cid] = note
+            } else {
+                reconciledNotes.removeValue(forKey: cid)
+            }
+            changed = true
+        }
+        if changed {
+            pruneReconciledCompletions()
+            persistReconciled()
+        }
+        if changed || !report.revivedSessionIds.isEmpty {
+            triggerImmediateRefresh()
+        }
     }
 }
 
