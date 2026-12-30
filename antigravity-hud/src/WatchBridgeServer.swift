@@ -1368,11 +1368,14 @@ final class WatchBridgeServer {
             let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
             let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 200))
             let query = req.query["q"]?.removingPercentEncoding
-            let rawEngine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // Lesson #52: the engine scope has to reach the SQLite scan, so it is parsed once in
+            // `AGYDerive.parseEngineFilter` and an unknown value means "both engines", never none.
             let engineFilter: HUDAgentProvider? = {
-                if rawEngine == "antigravity" || rawEngine == "agy" { return .antigravity }
-                if rawEngine == "claude_code" || rawEngine == "claude" { return .claudeCode }
-                return nil
+                switch AGYDerive.parseEngineFilter(req.query["engine"]) {
+                case .antigravity: return .antigravity
+                case .claudeCode: return .claudeCode
+                case nil: return nil
+                }
             }()
             let page = monitor.fetchRecentIdleChatsPage(offset: offset, limit: limit, query: query, engine: engineFilter)
             let pinnedIds = monitor.effectivePinnedIds()
@@ -1391,11 +1394,14 @@ final class WatchBridgeServer {
             let offset = max(0, Int(req.query["offset"] ?? "0") ?? 0)
             let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 200))
             let query = req.query["q"]?.removingPercentEncoding
-            let rawEngine = (req.query["engine"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // Lesson #52: the engine scope has to reach the SQLite scan, so it is parsed once in
+            // `AGYDerive.parseEngineFilter` and an unknown value means "both engines", never none.
             let engineFilter: HUDAgentProvider? = {
-                if rawEngine == "antigravity" || rawEngine == "agy" { return .antigravity }
-                if rawEngine == "claude_code" || rawEngine == "claude" { return .claudeCode }
-                return nil
+                switch AGYDerive.parseEngineFilter(req.query["engine"]) {
+                case .antigravity: return .antigravity
+                case .claudeCode: return .claudeCode
+                case nil: return nil
+                }
             }()
             let page = monitor.fetchArchivedChatsPage(offset: offset, limit: limit, query: query, engine: engineFilter)
             let pinnedIds = monitor.effectivePinnedIds()

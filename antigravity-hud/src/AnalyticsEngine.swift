@@ -1651,11 +1651,12 @@ actor AnalyticsEngine {
 
                 let lineLen = lineEnd - lineStart
                 if lineLen > 24 {
-                    // Use 1536 bytes (covers long error fields before created_at AND content header)
-                    // and String(decoding:as:) so splitting mid-UTF-8 multi-byte codepoints NEVER returns nil!
-                    let headerLen = min(lineLen, 1536)
-                    let headerSlice = UnsafeBufferPointer(start: basePtr + lineStart, count: headerLen)
-                    let header = String(decoding: headerSlice, as: UTF8.self)
+                    // Reads 1536 bytes (covers long error fields before created_at AND the content
+                    // header) and decodes them with String(decoding:as:) so splitting mid-UTF-8
+                    // multi-byte codepoints NEVER returns nil. See `AGYDerive.decodeTranscriptHeader`.
+                    let header = AGYDerive.decodeTranscriptHeader(
+                        UnsafeBufferPointer(start: basePtr + lineStart, count: lineLen)
+                    )
 
                     if let parsedLine = Self.parseTranscriptHeader(
                         header,
@@ -1712,7 +1713,7 @@ actor AnalyticsEngine {
                                 byDay[dk, default: DayTally()].toolSteps += 1
                             }
 
-                        case .other:
+                        case .ignored:
                             break
                         }
                     }
@@ -1739,12 +1740,7 @@ actor AnalyticsEngine {
         )
     }
 
-    private enum LineKind {
-        case userMessage
-        case plannerResponse(isVisibleReply: Bool)
-        case toolStep
-        case other
-    }
+    private typealias LineKind = AGYDerive.TranscriptStepKind
 
     private struct ParsedLineHeader {
         let kind: LineKind
@@ -1760,36 +1756,18 @@ actor AnalyticsEngine {
         fullLineLen: Int,
         askQuestionNeedle: [UInt8]
     ) -> ParsedLineHeader? {
-        let kind: LineKind
-        var isPlanner = false
+        // The classification rules live in `DerivationCore.swift` (`AGYDerive`), which the test
+        // runner compiles on its own: Lesson #4's inflated agent-message count came from counting
+        // silent tool-calling planner turns as visible replies.
+        guard let kind = AGYDerive.classifyTranscriptStep(header: header, hasAskQuestionBlock: {
+            askQuestionNeedle.withUnsafeBufferPointer { needleBuf in
+                guard let needleBase = needleBuf.baseAddress else { return false }
+                return memmem(fullLinePtr, fullLineLen, needleBase, needleBuf.count) != nil
+            }
+        }) else { return nil }
 
-        if header.contains("\"type\":\"USER_INPUT\"") {
-            if header.contains("\"source\":\"SYSTEM\"") {
-                kind = .other
-            } else if hasNonEmptyJSONStringField(in: header, key: "\"content\":\"") || header.contains("\"media\":[") {
-                kind = .userMessage
-            } else {
-                kind = .other
-            }
-        } else if header.contains("\"type\":\"PLANNER_RESPONSE\"") {
-            isPlanner = true
-            let hasContent = hasNonEmptyJSONStringField(in: header, key: "\"content\":\"")
-            let hasMedia = header.contains("\"media\":[")
-            let hasAskQuestion: Bool
-            if hasContent || hasMedia {
-                hasAskQuestion = false
-            } else {
-                hasAskQuestion = askQuestionNeedle.withUnsafeBufferPointer { needleBuf in
-                    guard let needleBase = needleBuf.baseAddress else { return false }
-                    return memmem(fullLinePtr, fullLineLen, needleBase, needleBuf.count) != nil
-                }
-            }
-            kind = .plannerResponse(isVisibleReply: hasContent || hasMedia || hasAskQuestion)
-        } else if header.contains("\"type\":\"GENERIC\"") {
-            kind = .toolStep
-        } else {
-            return nil
-        }
+        var isPlanner = false
+        if case .plannerResponse = kind { isPlanner = true }
 
         let date = extractISO8601Date(from: header, key: "\"created_at\":\"")
         let inTok: Int64 = isPlanner ? extractInt64(from: header, key: "\"input_tokens\":") : 0
@@ -1803,38 +1781,6 @@ actor AnalyticsEngine {
             outputTokens: outTok,
             cacheReadTokens: cacheTok
         )
-    }
-
-    /// Checks whether a JSON string field like `"content":"..."` exists in `header`
-    /// and contains at least one non-whitespace character.
-    private static func hasNonEmptyJSONStringField(in text: String, key: String) -> Bool {
-        guard let range = text.range(of: key) else { return false }
-        var idx = range.upperBound
-        while idx < text.endIndex {
-            let ch = text[idx]
-            if ch == "\"" {
-                // Reached closing quote without finding non-whitespace content
-                return false
-            }
-            if ch == "\\" {
-                let nextIdx = text.index(after: idx)
-                guard nextIdx < text.endIndex else { return true }
-                let escaped = text[nextIdx]
-                if escaped == "n" || escaped == "r" || escaped == "t" {
-                    idx = text.index(after: nextIdx)
-                    continue
-                }
-                // Any other escaped character (quote, unicode, backslash, etc.) is visible content
-                return true
-            }
-            if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
-                idx = text.index(after: idx)
-                continue
-            }
-            return true
-        }
-        // Header truncated inside content after only whitespace — treat as non-empty if very long
-        return false
     }
 
     private static func extractInt64(from text: String, key: String) -> Int64 {

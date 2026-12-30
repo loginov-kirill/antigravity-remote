@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -53,6 +53,11 @@ clean:
 test-cloud-sync:
 	bash -n cloud-sync/sync_agents.sh
 	python3 -m unittest discover -v -s cloud-sync/tests
+
+# The macOS CI job's first step: the pure derivation logic behind the recorded regressions
+# (transcript parsing, status derivation, TL;DR extraction, LWW sync, feed composition).
+test-swift:
+	$(MAKE) -C antigravity-hud test
 
 # Everything the ubuntu CI job runs, so a local pass means the same thing.
 test-python:

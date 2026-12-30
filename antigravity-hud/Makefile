@@ -18,6 +18,14 @@ APP_RESOURCES = $(APP_BUNDLE)/Contents/Resources
 TARGET = $(APP_MACOS)/AntigravityHUD
 SRCS = $(wildcard src/*.swift)
 
+# Pure-logic test runner. It compiles only the sources under test plus the test files, so it
+# builds in seconds, needs no Xcode project and no network, and never links the UI or SQLite.
+TEST_SRCS = $(wildcard tests/*.swift)
+TEST_UNDER_TEST = src/DerivationCore.swift
+TEST_BIN = $(BIN_DIR)/agy-logic-tests
+# No -O: the suite is about behaviour, and -Onone keeps the compile under a few seconds.
+TEST_FLAGS = -swift-version 5 -target arm64-apple-macosx14.0 $(SDK_FLAG)
+
 all: $(TARGET)
 
 $(TARGET): $(SRCS) Info.plist $(wildcard resources/*)
@@ -38,6 +46,13 @@ $(TARGET): $(SRCS) Info.plist $(wildcard resources/*)
 		codesign --force --deep --sign - -r='designated => identifier "com.solotounicorn.AntigravityHUD"' $(APP_BUNDLE); \
 	fi
 	@ln -sf AntigravityHUD.app/Contents/MacOS/AntigravityHUD $(BIN_DIR)/AntigravityHUD
+
+$(TEST_BIN): $(TEST_UNDER_TEST) $(TEST_SRCS)
+	@mkdir -p $(BIN_DIR)
+	SDKROOT= $(SWIFTC) $(TEST_FLAGS) $(TEST_UNDER_TEST) $(TEST_SRCS) -o $(TEST_BIN)
+
+test: $(TEST_BIN)
+	@AGY_TEST_FIXTURES="$(CURDIR)/tests/fixtures" $(TEST_BIN)
 
 run: $(TARGET)
 	@pkill -x AntigravityHUD 2>/dev/null || true
@@ -77,4 +92,4 @@ restart: install
 		open /Applications/AntigravityHUD.app; \
 	fi
 
-.PHONY: all run clean install restart
+.PHONY: all test run clean install restart
