@@ -124,6 +124,10 @@ final class RemoteTunnelManager: ObservableObject {
     private var lastPublishedBeaconSignature: String?
     private var lastBeaconPublishedAt: Date?
     private var pendingURL: String?
+    /// Local port the running `cloudflared` was pointed at. The bridge can land on a fallback
+    /// port when 17389 is taken, and a tunnel aimed at the old port still reports "Online" while
+    /// serving nothing. `nil` for a Named Tunnel, whose ingress lives in Cloudflare and not here.
+    private var tunnelTargetPort: UInt16?
     private var isStopping = false
     private var consecutiveFailures = 0
 
@@ -262,6 +266,20 @@ final class RemoteTunnelManager: ObservableObject {
         return "\(url)/?token=\(authToken)"
     }
 
+    /// Same dashboard over plain Wi-Fi. This is what a phone can reach with the internet tunnel
+    /// off, which is how a fresh install starts.
+    var lanDashboardURL: String? {
+        guard WatchBridgeServer.shared.isRunning,
+              let ip = WatchBridgeServer.localIPAddress() else { return nil }
+        return "http://\(ip):\(WatchBridgeServer.shared.port)/?token=\(authToken)"
+    }
+
+    /// Best dashboard URL to hand a phone camera: the HTTPS tunnel when it is up, because that
+    /// one also works on cellular, otherwise the LAN address.
+    var preferredDashboardURL: String? {
+        webDashboardURL ?? lanDashboardURL
+    }
+
     // MARK: - Lifecycle & Self-Healing
 
     private var isStaticCustomURLOnly: Bool {
@@ -346,6 +364,14 @@ final class RemoteTunnelManager: ObservableObject {
         restartMainTunnel()
     }
 
+    /// The local bridge ended up on a different port than the one `cloudflared` was launched
+    /// against, so the tunnel is forwarding to a port nothing listens on. Relaunch it.
+    func handleBridgePortChange(to newPort: UInt16) {
+        guard isTunnelEnabled, !isStopping else { return }
+        guard let target = tunnelTargetPort, target != newPort else { return }
+        restartMainTunnel()
+    }
+
     /// Restarts only the main remote bridge tunnel while keeping any active localhost dev preview tunnels intact.
     func restartMainTunnel() {
         stopMainTunnel()
@@ -398,6 +424,7 @@ final class RemoteTunnelManager: ObservableObject {
         }
         UserDefaults.standard.removeObject(forKey: Self.lastQuickTunnelPIDKey)
         UserDefaults.standard.removeObject(forKey: Self.lastQuickTunnelURLKey)
+        tunnelTargetPort = nil
 
         state = .stopped
     }
@@ -590,12 +617,19 @@ final class RemoteTunnelManager: ObservableObject {
         if savedPID > 0, Self.inspectCloudflaredCommandLine(pid: savedPID) != nil {
             kill(savedPID, SIGTERM)
         }
-        let portPattern = "127.0.0.1:\(WatchBridgeServer.shared.port)"
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        proc.arguments = ["-f", portPattern]
-        try? proc.run()
-        proc.waitUntilExit()
+        // Sweep the default port too: a crashed HUD can leave a tunnel pointed at 17389 while this
+        // one has fallen forward to the next port.
+        var ports = [WatchBridgeServer.shared.port]
+        if !ports.contains(WatchBridgeServer.defaultPort) {
+            ports.append(WatchBridgeServer.defaultPort)
+        }
+        for port in ports {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            proc.arguments = ["-f", "127.0.0.1:\(port)"]
+            try? proc.run()
+            proc.waitUntilExit()
+        }
     }
 
     // MARK: - cloudflared Binary Management
@@ -672,15 +706,20 @@ final class RemoteTunnelManager: ObservableObject {
             var env = ProcessInfo.processInfo.environment
             env["TUNNEL_TOKEN"] = token
             proc.environment = env
+            // A Named Tunnel resolves its own ingress server-side, so there is no local port here
+            // to keep in sync.
+            self.tunnelTargetPort = nil
             proc.arguments = [
                 "tunnel",
                 "--no-autoupdate",
                 "run"
             ]
         } else {
+            let targetPort = WatchBridgeServer.shared.port
+            self.tunnelTargetPort = targetPort
             proc.arguments = [
                 "tunnel",
-                "--url", "http://127.0.0.1:\(WatchBridgeServer.shared.port)",
+                "--url", "http://127.0.0.1:\(targetPort)",
                 "--no-autoupdate"
             ]
         }

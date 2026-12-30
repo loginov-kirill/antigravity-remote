@@ -11,10 +11,19 @@ import zlib
 final class WatchBridgeServer {
     static let shared = WatchBridgeServer()
     static let defaultPort: UInt16 = 17389
+    /// How many ports after `defaultPort` to try when the default is already taken. A stale HUD,
+    /// a leftover supervised session or any unrelated process on 17389 used to leave this bridge
+    /// dead, and a dead bridge takes the phone, the Watch and the widgets with it. Bonjour
+    /// advertises whichever port the listener really binds, so a fallback stays discoverable.
+    static let portFallbackCount = 4
 
     private static let cachedHostName: String = {
         Host.current().localizedName ?? ProcessInfo.processInfo.hostName
     }()
+
+    /// Name this Mac advertises over Bonjour. Exposed so the Connect iPhone window can show the
+    /// exact string a phone looking for this Mac will see.
+    static var bonjourServiceName: String { cachedHostName }
 
     @MainActor
     private static let sharedISOFormatter: ISO8601DateFormatter = {
@@ -58,6 +67,7 @@ final class WatchBridgeServer {
     private var sseHeartbeatTimer: DispatchSourceTimer?
     private(set) var isRunning = false
     private(set) var port: UInt16 = defaultPort
+    private var isStopRequested = false
 
     private var hasSSEClients: Bool {
         sseCountLock.lock()
@@ -141,25 +151,49 @@ final class WatchBridgeServer {
     private init() {}
 
     func start(port: UInt16 = defaultPort) {
-        self.port = port
         guard listener == nil else { return }
+        isStopRequested = false
+        startListener(on: port, remainingFallbacks: Self.portFallbackCount)
+    }
+
+    /// `NWListener` reports "address already in use" asynchronously through its state handler and
+    /// not from the initializer, so moving to the next port can only be decided from there.
+    private func startListener(on candidatePort: UInt16, remainingFallbacks: Int) {
+        self.port = candidatePort
+
+        guard let nwPort = NWEndpoint.Port(rawValue: candidatePort) else {
+            self.isRunning = false
+            return
+        }
 
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
 
-            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
             let listener = try NWListener(using: params, on: nwPort)
-
-            let hostDisplay = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-            listener.service = NWListener.Service(name: hostDisplay, type: "_antigravity-hud._tcp")
+            listener.service = NWListener.Service(name: Self.bonjourServiceName, type: "_antigravity-hud._tcp")
 
             listener.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
                 switch state {
                 case .ready:
-                    self?.isRunning = true
-                case .failed, .cancelled:
-                    self?.isRunning = false
+                    self.isRunning = true
+                    // cloudflared may already have been pointed at the default port while this
+                    // bind was still landing on a fallback one.
+                    Task { @MainActor in
+                        RemoteTunnelManager.shared.handleBridgePortChange(to: candidatePort)
+                    }
+                case .waiting(let error):
+                    if Self.isPortUnavailable(error) {
+                        self.moveToNextPort(after: candidatePort, remainingFallbacks: remainingFallbacks)
+                    }
+                case .failed(let error):
+                    self.isRunning = false
+                    if Self.isPortUnavailable(error) {
+                        self.moveToNextPort(after: candidatePort, remainingFallbacks: remainingFallbacks)
+                    }
+                case .cancelled:
+                    self.isRunning = false
                 default:
                     break
                 }
@@ -174,10 +208,32 @@ final class WatchBridgeServer {
             startSSEHeartbeat()
         } catch {
             self.isRunning = false
+            guard remainingFallbacks > 0, candidatePort < UInt16.max else { return }
+            startListener(on: candidatePort + 1, remainingFallbacks: remainingFallbacks - 1)
         }
     }
 
+    private func moveToNextPort(after candidatePort: UInt16, remainingFallbacks: Int) {
+        guard !isStopRequested, remainingFallbacks > 0, candidatePort < UInt16.max else { return }
+        isRunning = false
+        if let dead = listener {
+            // Clear the handler first: cancelling would otherwise call back in as `.cancelled`.
+            dead.stateUpdateHandler = nil
+            dead.cancel()
+            listener = nil
+        }
+        startListener(on: candidatePort + 1, remainingFallbacks: remainingFallbacks - 1)
+    }
+
+    private static func isPortUnavailable(_ error: NWError) -> Bool {
+        if case .posix(let code) = error {
+            return code == .EADDRINUSE || code == .EADDRNOTAVAIL
+        }
+        return false
+    }
+
     func stop() {
+        isStopRequested = true
         sseHeartbeatTimer?.cancel()
         sseHeartbeatTimer = nil
         queue.async { [weak self] in
@@ -606,7 +662,7 @@ final class WatchBridgeServer {
         return nil
     }
 
-    static func tailscaleEndpointURL(port: UInt16 = 17389) -> String? {
+    static func tailscaleEndpointURL(port: UInt16 = shared.port) -> String? {
         guard let tsIP = tailscaleIPAddress() else { return nil }
         return "http://\(tsIP):\(port)"
     }
@@ -641,6 +697,19 @@ final class WatchBridgeServer {
             }
         }
         return address ?? fallback
+    }
+
+    /// True once the iOS app has registered a Live Activity push token against this Mac. It is
+    /// the only durable record the HUD keeps that a real app build reached the bridge, so the
+    /// Connect iPhone window uses it to decide which payload the QR should carry by default.
+    static func hasPairedIOSApp() -> Bool {
+        let fileURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AntigravityHUD/live_activity_tokens.json")
+        guard let data = try? Data(contentsOf: fileURL),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return !parsed.isEmpty
     }
 
     static func persistLiveActivityPushToken(token: String, bundleId: String, environment: String) {

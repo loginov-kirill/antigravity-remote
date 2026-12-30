@@ -1075,7 +1075,7 @@ final class VoiceWakeManager: ObservableObject {
                         "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
                         "WFWorkflowActionParameters": [
                             "UUID": "22222222-2222-4222-8222-222222222201",
-                            "WFURL": "http://127.0.0.1:17389/api/voice/summon",
+                            "WFURL": "http://127.0.0.1:\(WatchBridgeServer.shared.port)/api/voice/summon",
                             "WFHTTPMethod": "GET"
                         ]
                     ]

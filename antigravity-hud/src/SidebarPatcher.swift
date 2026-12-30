@@ -1289,7 +1289,7 @@ private final class CDPPageSession: @unchecked Sendable {
                 } catch (e) {}
               }
               try {
-                fetch('http://127.0.0.1:17389/api/chat/' + encodeURIComponent(chatId) + '/color', {
+                fetch('http://127.0.0.1:\(WatchBridgeServer.shared.port)/api/chat/' + encodeURIComponent(chatId) + '/color', {
                   method: 'POST',
                   headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
                   body: JSON.stringify({ color: normalizedColor, ts, source: 'desktop' })
