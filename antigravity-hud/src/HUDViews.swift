@@ -1922,16 +1922,39 @@ struct HUDRootView: View {
         )
     }
 
+    /// Whether either agent runtime is actually installed.
+    ///
+    /// `dataRoots()` cannot answer this: when nothing exists it still returns the two default
+    /// paths so the watchers have somewhere to point, so the roots have to be probed on disk.
+    private var hasAnyRuntimeInstalled: Bool {
+        if ClaudeCodeRuntime.findClaudeExecutable() != nil { return true }
+        let fm = FileManager.default
+        return AntigravityProfiles.shared.dataRoots().contains { fm.fileExists(atPath: $0) }
+    }
+
     private var idlePlaceholder: some View {
         let isCloudScope = (effectiveScope == .cloud)
+        // "No active chats" reads as "nothing is running right now" to someone who has the apps,
+        // and as nothing at all to someone who has just installed the HUD and has neither runtime.
+        // Those are different situations and the second one needs a next step.
+        let noRuntime = !isCloudScope && !hasAnyRuntimeInstalled
+        let message: String
+        if isCloudScope {
+            message = "No active Cloud 24/7 tasks (\(cloudMonitor.connectionState.shortStatusText))"
+        } else if noRuntime {
+            message = "No agent runtime found. Install Google Antigravity, or the claude CLI, then reopen this."
+        } else {
+            message = "No active chats"
+        }
         return HStack(spacing: 7) {
-            Image(systemName: isCloudScope ? "icloud.fill" : "moon.stars.fill")
+            Image(systemName: isCloudScope ? "icloud.fill" : (noRuntime ? "exclamationmark.triangle.fill" : "moon.stars.fill"))
                 .font(.system(size: 11.5))
-                .foregroundStyle(.white.opacity(0.4))
-            Text(isCloudScope ? "No active Cloud 24/7 tasks (\(cloudMonitor.connectionState.shortStatusText))" : "No active chats")
+                .foregroundStyle(noRuntime ? Color.orange.opacity(0.75) : .white.opacity(0.4))
+            Text(message)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.5))
-                .lineLimit(1)
+                .foregroundStyle(.white.opacity(noRuntime ? 0.75 : 0.5))
+                .lineLimit(noRuntime ? 3 : 1)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
         }
         .padding(.horizontal, 8)

@@ -1224,6 +1224,18 @@ final class ClaudeCodeMonitor: ObservableObject {
         if let script = NSAppleScript(source: appleScript) {
             var err: NSDictionary?
             script.executeAndReturnError(&err)
+            // Without NSAppleEventsUsageDescription macOS refuses the event outright and never
+            // shows the Automation prompt, so clicking a chat used to do nothing at all, forever,
+            // with the reason discarded here. The key is in Info.plist now; say it out loud if it
+            // still fails, because the fix is a checkbox in System Settings the user has to find.
+            if let err {
+                let code = err[NSAppleScript.errorNumber] as? Int ?? 0
+                let detail = err[NSAppleScript.errorMessage] as? String ?? "unknown error"
+                NSLog("[AGY] Could not open Terminal for a Claude Code session (%d): %@", code, detail)
+                if code == -1743 {
+                    NSLog("[AGY] Allow Antigravity HUD under System Settings > Privacy & Security > Automation.")
+                }
+            }
         }
     }
 

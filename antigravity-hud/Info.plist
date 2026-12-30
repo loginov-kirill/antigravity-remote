@@ -32,6 +32,8 @@
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Antigravity HUD uses the local network so your Apple Watch and iPhone can monitor active agents and send voice replies.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Antigravity HUD opens Terminal to resume a Claude Code session where you left it.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Antigravity HUD uses your microphone to listen for your wake word and dictate new chat messages hands-free.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

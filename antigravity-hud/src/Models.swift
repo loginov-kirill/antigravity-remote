@@ -605,20 +605,24 @@ final class HUDSettings: ObservableObject {
         if defaults.object(forKey: "sidebarMaxConvosPerProject") == nil {
             defaults.set(2, forKey: "sidebarMaxConvosPerProject")
         }
+        // All off on a fresh install. These rewrite Google Antigravity's own window over CDP, and
+        // someone who installed what they were told is a menu bar widget should not discover that
+        // their IDE lost its top navigation with nothing connecting cause to effect. Settings ->
+        // Sidebar turns them on. An existing install keeps whatever is already written here.
         if defaults.object(forKey: "sidebarHideTopNav") == nil {
-            defaults.set(true, forKey: "sidebarHideTopNav")
+            defaults.set(false, forKey: "sidebarHideTopNav")
         }
         if defaults.object(forKey: "sidebarCompactMode") == nil {
-            defaults.set(true, forKey: "sidebarCompactMode")
+            defaults.set(false, forKey: "sidebarCompactMode")
         }
         if defaults.object(forKey: "sidebarInlineSeeAll") == nil {
-            defaults.set(true, forKey: "sidebarInlineSeeAll")
+            defaults.set(false, forKey: "sidebarInlineSeeAll")
         }
         if defaults.object(forKey: "sidebarGroupAutomations") == nil {
-            defaults.set(true, forKey: "sidebarGroupAutomations")
+            defaults.set(false, forKey: "sidebarGroupAutomations")
         }
         if defaults.object(forKey: "desktopListCheckboxes") == nil {
-            defaults.set(true, forKey: "desktopListCheckboxes")
+            defaults.set(false, forKey: "desktopListCheckboxes")
         }
 
         if defaults.object(forKey: "playWaitingSound") == nil {

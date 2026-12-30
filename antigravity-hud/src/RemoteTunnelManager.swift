@@ -166,9 +166,13 @@ final class RemoteTunnelManager: ObservableObject {
         if UserDefaults.standard.object(forKey: Self.enabledKey) != nil {
             self.isTunnelEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
         } else {
-            // Enable internet tunnel by default so remote auto-attach works immediately
-            self.isTunnelEnabled = true
-            UserDefaults.standard.set(true, forKey: Self.enabledKey)
+            // Off until someone asks for it. On first launch nothing is paired yet, so a tunnel
+            // buys the user nothing and costs them a cloudflared download, a public
+            // *.trycloudflare.com address pointing at this Mac, and a beacon on ntfy.sh, none of
+            // which they agreed to. The toggle sits at the top of Connect iPhone, which is where
+            // someone who wants it is already looking. Wi-Fi and Bonjour still work without it.
+            self.isTunnelEnabled = false
+            UserDefaults.standard.set(false, forKey: Self.enabledKey)
         }
 
         WatchBridgeServer.shared.updateCachedEndpoints(
