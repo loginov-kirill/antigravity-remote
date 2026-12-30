@@ -91,6 +91,74 @@ private func formatRelativeTime(_ isoString: String) -> String {
     return "\(days)d"
 }
 
+/// Merged, case-insensitive match ranges of a search query inside a snippet.
+/// The whole query wins first; multi-word queries also highlight their single
+/// words so a snippet that only carries one of them still shows why it matched.
+private func agySearchMatchRanges(in text: String, query: String) -> [Range<String.Index>] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !text.isEmpty else { return [] }
+
+    var terms: [String] = [trimmed]
+    let tokens: [String] = trimmed
+        .split(separator: " ", omittingEmptySubsequences: true)
+        .map(String.init)
+        .filter { $0.count >= 2 }
+    if tokens.count > 1 {
+        terms.append(contentsOf: tokens)
+    }
+
+    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+    var found: [Range<String.Index>] = []
+    for term in terms {
+        var cursor = text.startIndex
+        while cursor < text.endIndex, found.count < 24 {
+            guard let hit = text.range(of: term, options: options, range: cursor..<text.endIndex) else { break }
+            found.append(hit)
+            cursor = hit.upperBound
+        }
+        if found.count >= 24 { break }
+    }
+    guard !found.isEmpty else { return [] }
+
+    found.sort { $0.lowerBound < $1.lowerBound }
+    var merged: [Range<String.Index>] = []
+    for range in found {
+        guard let last = merged.last else {
+            merged.append(range)
+            continue
+        }
+        if range.lowerBound <= last.upperBound {
+            if range.upperBound > last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<range.upperBound
+            }
+        } else {
+            merged.append(range)
+        }
+    }
+    return merged
+}
+
+/// One-line snippet `Text` with the matched term emphasised in the accent color.
+private func agyHighlightedSnippet(_ text: String, query: String) -> Text {
+    let matches = agySearchMatchRanges(in: text, query: query)
+    guard !matches.isEmpty else {
+        return Text(text).foregroundStyle(AGYTheme.textSecondary)
+    }
+    var out = Text("")
+    var cursor = text.startIndex
+    for range in matches {
+        if range.lowerBound > cursor {
+            out = out + Text(String(text[cursor..<range.lowerBound])).foregroundStyle(AGYTheme.textSecondary)
+        }
+        out = out + Text(String(text[range])).bold().foregroundStyle(AGYTheme.accent)
+        cursor = range.upperBound
+    }
+    if cursor < text.endIndex {
+        out = out + Text(String(text[cursor...])).foregroundStyle(AGYTheme.textSecondary)
+    }
+    return out
+}
+
 private func makeDownsampledThumbnail(from data: Data, maxPixelSize: Int = 180) -> UIImage? {
     let options: [CFString: Any] = [
         kCGImageSourceShouldCache: false
@@ -207,6 +275,115 @@ private struct EngineBadge: View {
             .padding(.vertical, vPadding)
             .background(engine.accentColor.opacity(0.16))
             .clipShape(Capsule())
+    }
+}
+
+/// Compact "Archived on Mac" capsule for vault-only search hits.
+private struct VaultOnlyBadge: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "archivebox.fill")
+                .font(.system(size: 8.5, weight: .bold))
+            Text("Archived on Mac")
+                .font(.system(size: 9.5, weight: .bold))
+        }
+        .foregroundStyle(AGYTheme.textMuted)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 1.5)
+        .background(AGYTheme.surfaceElevated)
+        .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+        .clipShape(Capsule())
+    }
+}
+
+/// One "All history" row: title, project, engine badge, relative date and the
+/// matched snippet. Vault-only rows are not tappable and say why instead.
+private struct ChatSearchResultRow: View {
+    let hit: ChatSearchHit
+    let query: String
+    let onOpen: () -> Void
+
+    private var dateLabel: String {
+        formatRelativeTime(hit.updatedAt)
+    }
+
+    private var titleLine: some View {
+        HStack(spacing: 5) {
+            EngineBadge(engine: hit.resolvedEngine)
+            Text(hit.displayTitle)
+                .font(.system(size: 14))
+                .foregroundStyle(AGYTheme.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            Text(dateLabel)
+                .font(.system(size: 12))
+                .foregroundStyle(AGYTheme.textMuted)
+        }
+    }
+
+    @ViewBuilder
+    private var metaLine: some View {
+        HStack(spacing: 6) {
+            Text(hit.displayProjectName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AGYTheme.textSecondary)
+                .lineLimit(1)
+            if hit.isVaultOnly {
+                VaultOnlyBadge()
+            } else if !hit.matchedInLabel.isEmpty {
+                Text(hit.matchedInLabel)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AGYTheme.textMuted)
+            }
+            Spacer(minLength: 4)
+        }
+    }
+
+    @ViewBuilder
+    private var snippetLine: some View {
+        let snippet: String = hit.displaySnippet
+        if !snippet.isEmpty {
+            agyHighlightedSnippet(snippet, query: query)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    @ViewBuilder
+    private var vaultNote: some View {
+        if hit.isVaultOnly {
+            Text("Only in the Mac vault archive, so it cannot be opened here. Open it on the Mac.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(AGYTheme.textMuted)
+                .lineLimit(2)
+        }
+    }
+
+    private var rowContent: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            titleLine
+            metaLine
+            snippetLine
+            vaultNote
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(hit.isVaultOnly ? 0.72 : 1.0)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if hit.isVaultOnly {
+            rowContent
+        } else {
+            Button(action: onOpen) {
+                rowContent
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 
@@ -1232,6 +1409,138 @@ struct iOSContentView: View {
             || (item.displayActionNeeded?.localizedCaseInsensitiveContains(query) ?? false)
     }
 
+    // MARK: - All History (server-side full-text search)
+
+    private var trimmedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Chat ids the instant local filter already shows on the current tab, so the
+    /// "All history" section never repeats a row that is visible right above it.
+    private var locallyMatchedChatIds: Set<String> {
+        var ids = Set<String>()
+        if selectedTab == .projects {
+            for chat in filteredPinnedChats { ids.insert(chat.id) }
+            for project in filteredProjects {
+                for chat in project.chats { ids.insert(chat.id) }
+            }
+            return ids
+        }
+        if activeLabelFilter != .all {
+            for chat in filteredLabeledChats { ids.insert(chat.id) }
+            return ids
+        }
+        for chat in filteredActiveChats { ids.insert(chat.id) }
+        for chat in filteredRecentChats { ids.insert(chat.id) }
+        return ids
+    }
+
+    private var allHistoryResults: [ChatSearchHit] {
+        guard !client.chatSearchResults.isEmpty else { return [] }
+        let alreadyShown = locallyMatchedChatIds
+        let engineFilter = activeEngineFilter
+        return client.chatSearchResults.filter { hit in
+            guard !alreadyShown.contains(hit.chatId) else { return false }
+            guard let engineFilter else { return true }
+            return hit.resolvedEngine == engineFilter
+        }
+    }
+
+    private func openSearchHit(_ hit: ChatSearchHit) {
+        guard !hit.isVaultOnly else { return }
+        openChat(client.chatItem(forSearchHit: hit))
+    }
+
+    private func allHistoryStatusRow(icon: String, text: String, showSpinner: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            if showSpinner {
+                ProgressView()
+                    .tint(AGYTheme.textSecondary)
+                    .scaleEffect(0.75)
+            } else {
+                Image(systemName: icon)
+                    .font(.caption)
+                    .foregroundStyle(AGYTheme.textMuted)
+            }
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(AGYTheme.textMuted)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if showSearch { closeSearch() }
+        }
+    }
+
+    private func allHistoryHeader(count: Int) -> some View {
+        let label: String = count > 0 ? "All history (\(count))" : "All history"
+        return HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AGYTheme.textSecondary)
+            if client.isSearchingAllHistory {
+                ProgressView()
+                    .tint(AGYTheme.textSecondary)
+                    .scaleEffect(0.6)
+            }
+            if client.chatSearchTruncated {
+                Text("top matches")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AGYTheme.textMuted)
+            }
+            Spacer(minLength: 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if showSearch { closeSearch() }
+        }
+    }
+
+    @ViewBuilder
+    private func allHistoryRows(_ results: [ChatSearchHit]) -> some View {
+        let currentQuery: String = trimmedSearchText
+        if !results.isEmpty {
+            ForEach(results, id: \.searchRowIdentity) { hit in
+                ChatSearchResultRow(hit: hit, query: currentQuery) {
+                    openSearchHit(hit)
+                }
+
+                Rectangle()
+                    .fill(AGYTheme.divider)
+                    .frame(height: 1)
+                    .padding(.leading, 16)
+            }
+        } else if client.isSearchingAllHistory {
+            allHistoryStatusRow(icon: "magnifyingglass", text: "Searching every chat...", showSpinner: true)
+        } else if let message = client.chatSearchError {
+            allHistoryStatusRow(icon: "exclamationmark.triangle", text: message)
+        } else if client.chatSearchCompletedQuery == currentQuery {
+            allHistoryStatusRow(icon: "magnifyingglass", text: "Nothing else found in the full history")
+        }
+    }
+
+    /// Bottom-anchored section so it can appear and disappear without moving a
+    /// single row of the list above it (no viewport jump when clearing the field).
+    @ViewBuilder
+    private var allHistorySectionView: some View {
+        if trimmedSearchText.count >= 2 {
+            // Resolve the deduplicated hits once per render: both the header count
+            // and the rows read the same array.
+            let results: [ChatSearchHit] = allHistoryResults
+            allHistoryHeader(count: results.count)
+            allHistoryRows(results)
+        }
+    }
+
     private var filteredActiveChats: [WatchChatItem] {
         let base = client.activeChats.filter(matchesEngineFilter)
         guard !searchText.isEmpty else { return base }
@@ -1358,7 +1667,7 @@ struct iOSContentView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.caption)
                                 .foregroundStyle(AGYTheme.textSecondary)
-                            TextField("Search projects and chats...", text: $searchText)
+                            TextField("Search chats, projects and messages...", text: $searchText)
                                 .font(.subheadline)
                                 .foregroundStyle(AGYTheme.textPrimary)
                                 .textInputAutocapitalization(.never)
@@ -1367,6 +1676,10 @@ struct iOSContentView: View {
                                 .submitLabel(.search)
                                 .onSubmit {
                                     isSearchFocused = false
+                                    let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard trimmed.count >= 2 else { return }
+                                    let eng = activeEngineFilter
+                                    Task { await client.searchChats(query: trimmed, engine: eng) }
                                 }
                             if !searchText.isEmpty {
                                 Button {
@@ -1807,6 +2120,12 @@ struct iOSContentView: View {
                                     }
                                 }
                             }
+
+                            // Server-side full-text matches, always under the local hits
+                            // and identical on the Active and Projects tabs.
+                            if selectedTab != .analytics {
+                                allHistorySectionView
+                            }
                         }
                         .padding(.bottom, 24)
                         }
@@ -1893,6 +2212,8 @@ struct iOSContentView: View {
                 recentSearchDebounceTask?.cancel()
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let eng = activeEngineFilter
+                // Layer 2: debounced full-text search over every chat ever recorded.
+                client.scheduleChatSearch(query: trimmed, engine: eng)
                 if trimmed.isEmpty {
                     Task { await client.searchRecentChats(query: "", engine: eng, reset: true) }
                 } else {
@@ -1906,6 +2227,7 @@ struct iOSContentView: View {
             .onChange(of: activeEngineFilter) { _, newEngine in
                 Task { await client.loadEngineRecentChats(engine: newEngine, reset: true) }
                 let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                client.scheduleChatSearch(query: trimmed, engine: newEngine)
                 if !trimmed.isEmpty {
                     recentSearchDebounceTask?.cancel()
                     recentSearchDebounceTask = Task {

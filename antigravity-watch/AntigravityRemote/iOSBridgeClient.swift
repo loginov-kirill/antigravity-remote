@@ -266,6 +266,137 @@ struct CachedChatStream: Codable, Equatable {
     }
 }
 
+// MARK: - Full-Text Chat Search (`GET /api/search`)
+
+/// One hit from the Mac bridge full-text search over every chat ever recorded
+/// (live SQLite plus the Mac vault archive).
+///
+/// Only `chatId` really matters: every other field is decoded with
+/// `decodeIfPresent` so a trimmed payload, an older bridge build, or a vault row
+/// missing a project name degrades a single row instead of dropping the whole
+/// response.
+struct ChatSearchHit: Identifiable, Equatable, Hashable, Decodable {
+    let chatId: String
+    let rawEngine: String?
+    let rawTitle: String?
+    let projectId: String
+    let rawProjectName: String?
+    let updatedAt: String
+    let rawSource: String?
+    let rawMatchedIn: String?
+    let rawSnippet: String?
+    let score: Double
+    /// `false` means the chat survives only in the Mac vault archive and cannot be opened live.
+    let openable: Bool
+
+    var id: String { chatId }
+
+    enum CodingKeys: String, CodingKey {
+        case chatId, engine, title, projectId, projectName
+        case updatedAt, source, matchedIn, snippet, score, openable
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = try c.decodeIfPresent(String.self, forKey: .chatId) ?? ""
+        self.chatId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.rawEngine = try c.decodeIfPresent(String.self, forKey: .engine)
+        self.rawTitle = try c.decodeIfPresent(String.self, forKey: .title)
+        self.projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? ""
+        self.rawProjectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        self.rawSource = try c.decodeIfPresent(String.self, forKey: .source)
+        self.rawMatchedIn = try c.decodeIfPresent(String.self, forKey: .matchedIn)
+        self.rawSnippet = try c.decodeIfPresent(String.self, forKey: .snippet)
+        self.score = (try? c.decodeIfPresent(Double.self, forKey: .score)).flatMap { $0 } ?? 0
+        self.openable = try c.decodeIfPresent(Bool.self, forKey: .openable) ?? true
+    }
+
+    var resolvedEngine: AgentEngine {
+        AgentEngine.from(rawEngine, chatId: chatId)
+    }
+
+    var displayTitle: String {
+        let cleaned = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Untitled chat" : cleaned
+    }
+
+    var displayProjectName: String {
+        let cleaned = (rawProjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Global" : cleaned
+    }
+
+    /// Vault-only rows cannot be opened live, no matter what `source` says.
+    var isVaultOnly: Bool { !openable }
+
+    /// Collapsed to a single line so the row never grows taller than one snippet line.
+    var displaySnippet: String {
+        let raw = rawSnippet ?? ""
+        guard !raw.isEmpty else { return "" }
+        let flattened = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+        let collapsed = flattened
+            .split(separator: " ", omittingEmptySubsequences: true)
+            .joined(separator: " ")
+        if collapsed.count > 220 {
+            return String(collapsed.prefix(220)) + "..."
+        }
+        return collapsed
+    }
+
+    /// Section-scoped row identity. `LazyVStack` recycles cells across sections,
+    /// so an "All history" row must never share an identity with a chat row above it.
+    var searchRowIdentity: String {
+        "allhistory:\(chatId):\(openable ? 1 : 0):\(updatedAt)"
+    }
+
+    /// Short "where did this match" hint ("Message", "Title", ...), empty when unknown.
+    var matchedInLabel: String {
+        switch (rawMatchedIn ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "message":  return "Message"
+        case "title":    return "Title"
+        case "summary":  return "Summary"
+        case "project":  return "Project"
+        default:         return ""
+        }
+    }
+}
+
+/// Envelope of `GET /api/search`. Every field has a safe default so a partial
+/// payload still renders.
+struct ChatSearchResponse: Decodable {
+    let ok: Bool
+    let query: String
+    let tookMs: Int
+    let truncated: Bool
+    let results: [ChatSearchHit]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, query, tookMs, truncated, results
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        self.query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        self.truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        if let intMs = (try? c.decodeIfPresent(Int.self, forKey: .tookMs)).flatMap({ $0 }) {
+            self.tookMs = intMs
+        } else if let doubleMs = (try? c.decodeIfPresent(Double.self, forKey: .tookMs)).flatMap({ $0 }) {
+            self.tookMs = Int(doubleMs)
+        } else {
+            self.tookMs = 0
+        }
+        if let decodedResults = try? c.decodeIfPresent([ChatSearchHit].self, forKey: .results) {
+            self.results = decodedResults ?? []
+        } else {
+            self.results = []
+        }
+    }
+}
+
 @MainActor
 final class iOSBridgeClient: NSObject, ObservableObject {
     static let shared = iOSBridgeClient()
@@ -388,6 +519,18 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     @Published var searchedRecentTotal = 0
     @Published var hasMoreSearchedRecentChats = false
     @Published var isLoadingSearchedRecentChats = false
+    /// Full-text `GET /api/search` results ("All history" section on iPhone).
+    @Published var chatSearchResults: [ChatSearchHit] = []
+    /// Query currently being searched (set the moment the debounce is scheduled).
+    @Published var chatSearchQuery: String = ""
+    /// Query the newest landed response belongs to, so "no results" is never shown before the first answer.
+    @Published var chatSearchCompletedQuery: String = ""
+    @Published var isSearchingAllHistory = false
+    @Published var chatSearchError: String?
+    @Published var chatSearchTookMs = 0
+    @Published var chatSearchTruncated = false
+    /// `true` when the bridge answered `404` / `501`, meaning this Mac build has no search route yet.
+    @Published var chatSearchUnavailable = false
     @Published var archivedChats: [WatchChatItem] = []
     @Published var archivedChatsTotal = 0
     @Published var hasMoreArchivedChats = false
@@ -525,6 +668,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var searchedRecentEngine: AgentEngine? = nil
     private var searchedRecentNextOffset: Int = 0
     private var searchedRecentGeneration: Int = 0
+    private var chatSearchGeneration: Int = 0
+    private var chatSearchDebounceTask: Task<Void, Never>?
     private var engineRecentFilter: AgentEngine? = nil
     private var engineRecentNextOffset: Int = 0
     private var engineRecentGeneration: Int = 0
@@ -4600,6 +4745,202 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             ? max(decoded.total, searchedRecentChats.count)
             : searchedRecentChats.count
         rebuildChatLookupCache()
+    }
+
+    // MARK: - Full-Text Search Over Every Chat (`GET /api/search`)
+
+    private enum ChatSearchFetchOutcome {
+        case success(ChatSearchResponse)
+        /// Bridge reachable but the route does not exist on this Mac build.
+        case unavailable
+        case failed
+    }
+
+    /// Debounced entry point for the iPhone search field.
+    ///
+    /// Cancels the pending debounce and invalidates any in-flight request, so only
+    /// the newest query can ever land in `chatSearchResults`.
+    func scheduleChatSearch(
+        query: String,
+        engine: AgentEngine? = nil,
+        source: String = "all",
+        limit: Int = 40,
+        debounceMs: UInt64 = 250
+    ) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        chatSearchDebounceTask?.cancel()
+        chatSearchDebounceTask = nil
+        // One or zero characters would match nearly every chat: not worth a round trip.
+        guard trimmed.count >= 2 else {
+            clearChatSearch()
+            return
+        }
+        if chatSearchQuery != trimmed {
+            chatSearchQuery = trimmed
+        }
+        chatSearchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: debounceMs * 1_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.searchChats(query: trimmed, engine: engine, source: source, limit: limit)
+        }
+    }
+
+    /// Drops every search result and status flag without touching the chat lists,
+    /// so clearing the field restores the previous list in the same update.
+    func clearChatSearch() {
+        chatSearchDebounceTask?.cancel()
+        chatSearchDebounceTask = nil
+        chatSearchGeneration &+= 1
+        if !chatSearchQuery.isEmpty { chatSearchQuery = "" }
+        if !chatSearchCompletedQuery.isEmpty { chatSearchCompletedQuery = "" }
+        if !chatSearchResults.isEmpty { chatSearchResults = [] }
+        if chatSearchError != nil { chatSearchError = nil }
+        if isSearchingAllHistory { isSearchingAllHistory = false }
+        if chatSearchTruncated { chatSearchTruncated = false }
+        if chatSearchTookMs != 0 { chatSearchTookMs = 0 }
+        if chatSearchUnavailable { chatSearchUnavailable = false }
+    }
+
+    /// Runs the full-text search immediately (no debounce). Works over the Mac
+    /// bridge and the 24/7 cloud fallback through `readSyncCandidateBaseURLs()`.
+    @discardableResult
+    func searchChats(
+        query: String,
+        engine: AgentEngine? = nil,
+        source: String = "all",
+        limit: Int = 40
+    ) async -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearChatSearch()
+            return false
+        }
+
+        chatSearchGeneration &+= 1
+        let gen = chatSearchGeneration
+        if chatSearchQuery != trimmed { chatSearchQuery = trimmed }
+        if !isSearchingAllHistory { isSearchingAllHistory = true }
+        if chatSearchError != nil { chatSearchError = nil }
+        defer {
+            if self.chatSearchGeneration == gen {
+                self.isSearchingAllHistory = false
+            }
+        }
+
+        let outcome = await fetchChatSearchWithFailover(
+            query: trimmed,
+            engine: engine,
+            source: source,
+            limit: limit
+        )
+        // A newer query (or a clear) superseded this request while it was in flight.
+        guard self.chatSearchGeneration == gen else { return false }
+
+        switch outcome {
+        case .success(let decoded):
+            chatSearchUnavailable = false
+            chatSearchResults = decoded.results.filter { !$0.chatId.isEmpty }
+            chatSearchTookMs = decoded.tookMs
+            chatSearchTruncated = decoded.truncated
+            chatSearchCompletedQuery = trimmed
+            chatSearchError = decoded.ok ? nil : "Search failed on the Mac"
+            return decoded.ok
+        case .unavailable:
+            chatSearchUnavailable = true
+            chatSearchResults = []
+            chatSearchTookMs = 0
+            chatSearchTruncated = false
+            chatSearchCompletedQuery = trimmed
+            chatSearchError = "This Mac build has no full history search yet"
+            return false
+        case .failed:
+            chatSearchResults = []
+            chatSearchTookMs = 0
+            chatSearchTruncated = false
+            chatSearchCompletedQuery = trimmed
+            chatSearchError = isConnected ? "Could not reach full history search" : "Waiting for Mac..."
+            return false
+        }
+    }
+
+    /// LAN -> Tailscale -> Quick Tunnel -> cloud fallback, exactly like the other
+    /// read paths. Deliberately does not touch `isConnected`, `activeTransport`
+    /// or any ETag, so a failing search can never disturb `/api/status` polling.
+    private func fetchChatSearchWithFailover(
+        query: String,
+        engine: AgentEngine?,
+        source: String,
+        limit: Int
+    ) async -> ChatSearchFetchOutcome {
+        var candidates = readSyncCandidateBaseURLs()
+        if candidates.isEmpty, !baseURLString.isEmpty {
+            candidates = [baseURLString]
+        }
+        guard !candidates.isEmpty else { return .failed }
+
+        let lan = lanBaseURLString
+        let mesh = effectiveTailscaleBaseURLString
+        let remote = remoteBaseURLString
+        let cleanSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sawRouteMissing = false
+
+        for base in candidates {
+            var comps = URLComponents(string: "\(base)/api/search")
+            comps?.queryItems = [
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "limit", value: "\(max(1, min(limit, 100)))"),
+                URLQueryItem(name: "engine", value: engine?.rawValue ?? "all"),
+                URLQueryItem(name: "source", value: cleanSource.isEmpty ? "all" : cleanSource)
+            ]
+            guard let url = comps?.url else { continue }
+
+            let isLAN = ((base == lan || base == mesh) && base != remote)
+            let useFastLAN = isLAN && candidates.count > 1
+            let activeSession = useFastLAN ? lanSession : session
+            let req = makeRequest(url: url, method: "GET", timeout: useFastLAN ? 3.5 : 12.0)
+            do {
+                let (data, response) = try await activeSession.data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 404 || http.statusCode == 501 {
+                    sawRouteMissing = true
+                    continue
+                }
+                guard http.statusCode == 200 else { continue }
+                let decoded = try await Self.decodeInBackground(ChatSearchResponse.self, from: data)
+                return .success(decoded)
+            } catch {
+                continue
+            }
+        }
+        return sawRouteMissing ? .unavailable : .failed
+    }
+
+    /// Turns an openable hit into the same `WatchChatItem` the normal rows carry,
+    /// so tapping a result reuses the existing chat navigation and fetch path
+    /// instead of a second loader.
+    @discardableResult
+    func chatItem(forSearchHit hit: ChatSearchHit) -> WatchChatItem {
+        if let existing = chat(byId: hit.chatId) {
+            return existing
+        }
+        let stub = WatchChatItem(
+            id: hit.chatId,
+            title: hit.displayTitle,
+            projectName: hit.displayProjectName,
+            projectId: hit.projectId,
+            stepCount: 0,
+            activeSubagents: 0,
+            currentAction: "",
+            actionIcon: "bubble.left",
+            phase: "idle",
+            startedAt: hit.updatedAt,
+            lastModifiedAt: hit.updatedAt,
+            pendingQuestionText: nil,
+            engine: hit.resolvedEngine.rawValue
+        )
+        deepLinkedChatsById[hit.chatId] = stub
+        rebuildChatLookupCache()
+        return stub
     }
 
     enum ChatStreamFetchResult {
