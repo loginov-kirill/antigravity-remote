@@ -58,6 +58,24 @@ Watch app.
 
 ## Sequence
 
+### Step 0: turn the build badge green (blocking, and nothing else matters first)
+
+The README's first visual element is a GitHub Actions badge, and it has read **failing** all day.
+Every visitor arriving from a video or a Show HN sees a broken build before they read a word of the
+pitch. The Python job passes; the Swift job does not.
+
+The cause is not a real bug. CI runs Xcode 16.4 while the Mac runs Xcode 27.2, and the older type
+checker gives up on two SwiftUI expressions it considers too big:
+
+- `antigravity-watch/AntigravityRemote/iOSContentView.swift:3905` (`var body` of the composer view)
+- `antigravity-watch/AntigravityRemote/iOSContentView.swift:5025` (`var body` of the live chat view)
+
+Both say *"the compiler is unable to type-check this expression in reasonable time"*. The fix is
+mechanical and behaviour-preserving: pull the big nested `VStack`/`HStack` branches out of those two
+`body` properties into separate computed properties or small `View` structs until the older checker
+copes. It has to be verified on CI rather than locally, because the local toolchain compiles both
+files happily.
+
 ### Step 1: the $99 that unlocks everything (blocked on Kirill)
 
 Join the Apple Developer Program. Without it there is no App Store, no TestFlight, and no
