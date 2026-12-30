@@ -39,6 +39,9 @@ final class WatchBridgeServer {
     }
     private let statusSnapshotLock = NSLock()
     private var _cachedStatusBytes: CachedStatusBytes? = nil
+    private var _cachedLiteStatusBytes: CachedStatusBytes? = nil
+    @MainActor private var inFlightFullStatusTask: Task<HTTPResponse, Never>? = nil
+    @MainActor private var inFlightLiteStatusTask: Task<HTTPResponse, Never>? = nil
 
     @MainActor private var statusSeq: Int64 = 0
     @MainActor private var phoneOpenSeq: Int64 = 0
@@ -101,24 +104,29 @@ final class WatchBridgeServer {
         return (_cachedTunnelURL, _cachedCloudFallbackURL)
     }
 
-    private func loadFreshStatusSnapshot(maxAge: TimeInterval = 3.0) -> CachedStatusBytes? {
+    private func loadFreshStatusSnapshot(lite: Bool = false, maxAge: TimeInterval = 3.0) -> CachedStatusBytes? {
         statusSnapshotLock.lock()
         defer { statusSnapshotLock.unlock() }
-        guard let snap = _cachedStatusBytes,
+        let candidate = lite ? _cachedLiteStatusBytes : _cachedStatusBytes
+        guard let snap = candidate,
               (Date().timeIntervalSince1970 - snap.builtAtEpoch) <= maxAge else {
             return nil
         }
         return snap
     }
 
-    private func storeStatusSnapshot(data: Data) -> CachedStatusBytes {
+    private func storeStatusSnapshot(data: Data, lite: Bool = false) -> CachedStatusBytes {
         let snap = CachedStatusBytes(
             data: data,
             etag: Self.computeETag(for: data),
             builtAtEpoch: Date().timeIntervalSince1970
         )
         statusSnapshotLock.lock()
-        _cachedStatusBytes = snap
+        if lite {
+            _cachedLiteStatusBytes = snap
+        } else {
+            _cachedStatusBytes = snap
+        }
         statusSnapshotLock.unlock()
         return snap
     }
@@ -126,6 +134,7 @@ final class WatchBridgeServer {
     func invalidateCachedStatusBytes() {
         statusSnapshotLock.lock()
         _cachedStatusBytes = nil
+        _cachedLiteStatusBytes = nil
         statusSnapshotLock.unlock()
     }
 
@@ -359,6 +368,64 @@ final class WatchBridgeServer {
         let waiting = monitor.waitingCount + claude.waitingCount + (includeCloud ? cloud.waitingCount : 0)
         let completed = monitor.completedCount + claude.completedCount + (includeCloud ? cloud.completedCount : 0)
         return (running, waiting, completed, running + waiting)
+    }
+
+    @MainActor
+    private func coalescedStatusResponse(isLite: Bool) async -> HTTPResponse {
+        if let snap = loadFreshStatusSnapshot(lite: isLite, maxAge: 3.0) {
+            return HTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                body: snap.data,
+                contentType: "application/json; charset=utf-8",
+                etag: snap.etag
+            )
+        }
+        if isLite {
+            if let inflight = inFlightLiteStatusTask {
+                return await inflight.value
+            }
+            let task = Task { @MainActor [weak self] () -> HTTPResponse in
+                guard let self else {
+                    return HTTPResponse(statusCode: 503, statusText: "Service Unavailable", body: Data("{}".utf8), contentType: "application/json; charset=utf-8")
+                }
+                defer { self.inFlightLiteStatusTask = nil }
+                let payload = self.buildStatusPayload(lite: true, advanceSeq: false)
+                let data = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
+                let snap = self.storeStatusSnapshot(data: data, lite: true)
+                return HTTPResponse(
+                    statusCode: 200,
+                    statusText: "OK",
+                    body: snap.data,
+                    contentType: "application/json; charset=utf-8",
+                    etag: snap.etag
+                )
+            }
+            inFlightLiteStatusTask = task
+            return await task.value
+        } else {
+            if let inflight = inFlightFullStatusTask {
+                return await inflight.value
+            }
+            let task = Task { @MainActor [weak self] () -> HTTPResponse in
+                guard let self else {
+                    return HTTPResponse(statusCode: 503, statusText: "Service Unavailable", body: Data("{}".utf8), contentType: "application/json; charset=utf-8")
+                }
+                defer { self.inFlightFullStatusTask = nil }
+                let payload = self.buildStatusPayload(lite: false, advanceSeq: true)
+                let data = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
+                let snap = self.storeStatusSnapshot(data: data, lite: false)
+                return HTTPResponse(
+                    statusCode: 200,
+                    statusText: "OK",
+                    body: snap.data,
+                    contentType: "application/json; charset=utf-8",
+                    etag: snap.etag
+                )
+            }
+            inFlightFullStatusTask = task
+            return await task.value
+        }
     }
 
     @MainActor
@@ -743,23 +810,25 @@ final class WatchBridgeServer {
             return
         }
 
-        // Fast-path cached /api/status + ETag (304 Not Modified in <0.5ms off-@MainActor!)
-        if parsed.method == "GET" && parsed.path == "/api/status",
-           let snap = self.loadFreshStatusSnapshot(maxAge: 3.0) {
-            self.sendHTTPResponse(
-                HTTPResponse(
-                    statusCode: 200,
-                    statusText: "OK",
-                    body: snap.data,
-                    contentType: "application/json; charset=utf-8",
-                    etag: snap.etag
-                ),
-                for: parsed,
-                on: connection,
-                keepAlive: keepAlive,
-                remainingBuffer: remaining
-            )
-            return
+        // Fast-path cached /api/status (and ?lite=1) + ETag (304 Not Modified in <0.5ms off-@MainActor!)
+        if parsed.method == "GET" && parsed.path == "/api/status" {
+            let isLite = (parsed.query["lite"] == "1" || parsed.query["lite"] == "true")
+            if let snap = self.loadFreshStatusSnapshot(lite: isLite, maxAge: 3.0) {
+                self.sendHTTPResponse(
+                    HTTPResponse(
+                        statusCode: 200,
+                        statusText: "OK",
+                        body: snap.data,
+                        contentType: "application/json; charset=utf-8",
+                        etag: snap.etag
+                    ),
+                    for: parsed,
+                    on: connection,
+                    keepAlive: keepAlive,
+                    remainingBuffer: remaining
+                )
+                return
+            }
         }
 
         Task { [weak self] in
@@ -1299,23 +1368,10 @@ final class WatchBridgeServer {
             }
         }
 
-        // GET /api/status (supports ?lite=1 for <3 KB Watch & Widget timeline fetches)
+        // GET /api/status (supports ?lite=1 for <3 KB Watch & Widget timeline fetches, single-flight coalesced)
         if req.method == "GET" && req.path == "/api/status" {
             let isLite = (req.query["lite"] == "1" || req.query["lite"] == "true")
-            if isLite {
-                let payload = buildStatusPayload(lite: true, advanceSeq: false)
-                return .json(payload)
-            }
-            let payload = buildStatusPayload(lite: false, advanceSeq: true)
-            let data = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
-            let snap = storeStatusSnapshot(data: data)
-            return HTTPResponse(
-                statusCode: 200,
-                statusText: "OK",
-                body: snap.data,
-                contentType: "application/json; charset=utf-8",
-                etag: snap.etag
-            )
+            return await coalescedStatusResponse(isLite: isLite)
         }
 
         // POST /api/phone/open-chat — Apple Watch widget status-counter relay to iPhone over SSE

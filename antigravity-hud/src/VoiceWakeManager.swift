@@ -340,6 +340,7 @@ private final class RealtimeVoiceChordMonitor: @unchecked Sendable {
     private var tapRunLoop: CFRunLoop?
     fileprivate var machPort: CFMachPort?
     private var isActiveFlag: Bool = false
+    private var startGeneration: UInt64 = 0
 
     private var primaryChord: NSEvent.ModifierFlags? = nil
     private var quickChatEnabled: Bool = false
@@ -367,23 +368,33 @@ private final class RealtimeVoiceChordMonitor: @unchecked Sendable {
     }
 
     func startOrUpdate(primaryChord: NSEvent.ModifierFlags?, enableQuickNewChatChord: Bool) -> Bool {
+        guard primaryChord != nil || enableQuickNewChatChord else {
+            stop()
+            return false
+        }
+
         lock.lock()
         self.primaryChord = primaryChord
         self.quickChatEnabled = enableQuickNewChatChord
         self.primaryArmedInHID = false
         self.quickArmedInHID = false
         let alreadyRunning = (tapThread != nil && isActiveFlag)
+        let existingPort = self.machPort
         lock.unlock()
 
-        guard primaryChord != nil || enableQuickNewChatChord else {
-            stop()
-            return false
-        }
         if alreadyRunning {
+            if let existingPort, !CGEvent.tapIsEnabled(tap: existingPort) {
+                CGEvent.tapEnable(tap: existingPort, enable: true)
+            }
             return true
         }
 
         stop()
+
+        lock.lock()
+        startGeneration &+= 1
+        let myGen = startGeneration
+        lock.unlock()
 
         let readySem = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
@@ -415,7 +426,9 @@ private final class RealtimeVoiceChordMonitor: @unchecked Sendable {
             ),
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
                 self.lock.lock()
-                self.isActiveFlag = false
+                if self.startGeneration == myGen {
+                    self.isActiveFlag = false
+                }
                 self.lock.unlock()
                 readySem.signal()
                 return
@@ -423,6 +436,13 @@ private final class RealtimeVoiceChordMonitor: @unchecked Sendable {
 
             let rl = CFRunLoopGetCurrent()
             self.lock.lock()
+            guard self.startGeneration == myGen else {
+                self.lock.unlock()
+                CGEvent.tapEnable(tap: tap, enable: false)
+                CFMachPortInvalidate(tap)
+                readySem.signal()
+                return
+            }
             self.machPort = tap
             self.tapRunLoop = rl
             self.isActiveFlag = true
@@ -439,12 +459,33 @@ private final class RealtimeVoiceChordMonitor: @unchecked Sendable {
         tapThread = thread
         lock.unlock()
         thread.start()
-        _ = readySem.wait(timeout: .now() + 0.040)
-        return isTapActive
+        // Allow up to 500ms so WindowServer IPC under heavy system load never times out prematurely
+        // and accidentally mounts duplicate AppKit NSEvent monitors alongside VoiceHotkeyTap.
+        _ = readySem.wait(timeout: .now() + 0.500)
+        if !isTapActive {
+            stop()
+            return false
+        }
+        return true
+    }
+
+    func ensureTapEnabled() {
+        lock.lock()
+        let port = machPort
+        lock.unlock()
+        if let port, !CGEvent.tapIsEnabled(tap: port) {
+            CGEvent.tapEnable(tap: port, enable: true)
+        }
+    }
+
+    static func currentPhysicalModifiers() -> NSEvent.ModifierFlags {
+        let cg = CGEventSource.flagsState(.combinedSessionState)
+        return mapModifierFlags(cg).intersection([.control, .command, .option, .shift])
     }
 
     func stop() {
         lock.lock()
+        startGeneration &+= 1
         let port = machPort
         let rl = tapRunLoop
         machPort = nil
@@ -573,7 +614,14 @@ final class VoiceWakeManager: ObservableObject {
     static let shared = VoiceWakeManager()
 
     @Published private(set) var phase: VoiceAssistantPhase = .idle {
-        didSet { syncRealtimePreStartState() }
+        didSet {
+            if case .sending = phase, oldValue != .sending {
+                sendingStartedAt = Date()
+            } else if phase != .sending {
+                sendingStartedAt = .distantPast
+            }
+            syncRealtimePreStartState()
+        }
     }
     @Published private(set) var isEngineListening: Bool = false
     @Published private(set) var micPermissionGranted: Bool = false {
@@ -604,6 +652,7 @@ final class VoiceWakeManager: ObservableObject {
     private var overlayDismissWorkItem: DispatchWorkItem?
     private var muteStartWorkItem: DispatchWorkItem?
     private var isFallbackHovered: Bool = false
+    private var sendingStartedAt: Date = .distantPast
 
     // Audio & Recognition state (managed across audioQueue & MainActor)
     private var audioEngine: AVAudioEngine?
@@ -1064,12 +1113,7 @@ final class VoiceWakeManager: ObservableObject {
 
     // MARK: - Zero-CPU Carbon Global Hotkey & Modifier Chord
 
-    private func unregisterModifierChordMonitors() {
-        RealtimeVoiceChordMonitor.shared.stop()
-        chordHoldStartWorkItem?.cancel()
-        chordHoldStartWorkItem = nil
-        quickChatHoldStartWorkItem?.cancel()
-        quickChatHoldStartWorkItem = nil
+    private func removeFallbackNSEventMonitors() {
         if let m = globalFlagsMonitor {
             NSEvent.removeMonitor(m)
             globalFlagsMonitor = nil
@@ -1086,6 +1130,15 @@ final class VoiceWakeManager: ObservableObject {
             NSEvent.removeMonitor(m)
             localKeyDownMonitor = nil
         }
+    }
+
+    private func unregisterModifierChordMonitors() {
+        RealtimeVoiceChordMonitor.shared.stop()
+        chordHoldStartWorkItem?.cancel()
+        chordHoldStartWorkItem = nil
+        quickChatHoldStartWorkItem?.cancel()
+        quickChatHoldStartWorkItem = nil
+        removeFallbackNSEventMonitors()
         ctrlCmdChordArmed = false
         quickChatChordArmed = false
         activePrimaryChord = nil
@@ -1110,20 +1163,28 @@ final class VoiceWakeManager: ObservableObject {
     }
 
     private func registerModifierChordMonitors(primaryChord: NSEvent.ModifierFlags?, enableQuickNewChatChord: Bool) {
-        unregisterModifierChordMonitors()
-        guard primaryChord != nil || enableQuickNewChatChord else { return }
+        guard primaryChord != nil || enableQuickNewChatChord else {
+            unregisterModifierChordMonitors()
+            return
+        }
         activePrimaryChord = primaryChord
         quickChatChordEnabled = enableQuickNewChatChord
+        ctrlCmdChordArmed = false
+        quickChatChordArmed = false
         syncRealtimePreStartState()
 
         // Prefer dedicated `.userInteractive` listen-only CGEventTap thread (0.15ms HID response + pre-started warm AUHAL).
-        // Fall back seamlessly to AppKit NSEvent monitors only if CGEventTap permission is absent.
+        // Updates in place without tearing down an already-running tap thread, and falls back to AppKit NSEvent monitors
+        // only if CGEventTap permission is absent.
         if RealtimeVoiceChordMonitor.shared.startOrUpdate(
             primaryChord: primaryChord,
             enableQuickNewChatChord: enableQuickNewChatChord
         ) {
+            removeFallbackNSEventMonitors()
             return
         }
+
+        removeFallbackNSEventMonitors()
 
         globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let flags = event.modifierFlags
@@ -1193,6 +1254,18 @@ final class VoiceWakeManager: ObservableObject {
 
         if mods == targetChord {
             guard !armed else { return }
+
+            // Drop stale press events delayed >1.8s if the user has already physically let go of the keys
+            if Date().timeIntervalSince(eventAt) > 1.8 && !RealtimeVoiceChordMonitor.currentPhysicalModifiers().isSuperset(of: targetChord) {
+                MacDirectMicRecorder.shared.cancelIfPreStartedOnly()
+                return
+            }
+
+            // Self-heal if a previous `.sending` pass wedged for >=6s under extreme CPU load
+            if case .sending = phase, sendingStartedAt != .distantPast, Date().timeIntervalSince(sendingStartedAt) >= 6.0 {
+                resetActiveSessionToStandby()
+            }
+
             armed = true
             pressedAt = eventAt
 
@@ -1250,7 +1323,6 @@ final class VoiceWakeManager: ObservableObject {
             UnregisterEventHotKey(existing)
             hotKeyRef = nil
         }
-        unregisterModifierChordMonitors()
 
         let preset = HUDSettings.shared.voiceHotkeyPreset
         if preset == "ctrl_opt" {
@@ -1259,6 +1331,10 @@ final class VoiceWakeManager: ObservableObject {
         }
         if preset == "ctrl_cmd" {
             registerModifierChordMonitors(primaryChord: [.control, .command], enableQuickNewChatChord: true)
+            return
+        }
+        if preset == "none" || preset.isEmpty {
+            unregisterModifierChordMonitors()
             return
         }
 
@@ -1496,12 +1572,21 @@ final class VoiceWakeManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                RealtimeVoiceChordMonitor.shared.ensureTapEnabled()
                 if self.micPermissionGranted && self.isUsingParakeetUltra {
                     MacDirectMicRecorder.shared.prepareWarmUnit(preferBuiltInMic: HUDSettings.shared.voicePreferBuiltInMic)
                 }
                 guard HUDSettings.shared.voiceWakeEnabled else { return }
                 self.schedulePipelineRestart(delay: 1.2)
             }
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            RealtimeVoiceChordMonitor.shared.ensureTapEnabled()
         }
     }
 

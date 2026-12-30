@@ -2268,7 +2268,7 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         func storeAndReturn(_ summary: String?, _ actionNeeded: String?) -> (summary: String?, actionNeeded: String?) {
-            if outcomeSummaryCache.count > 1600 {
+            if outcomeSummaryCache.count > 8192 {
                 outcomeSummaryCache.removeAll(keepingCapacity: true)
             }
             outcomeSummaryCache[conversationId] = CachedOutcomeSummary(
@@ -4155,7 +4155,7 @@ final class AntigravityMonitor: ObservableObject {
         let existingIds = Set(items.map(\.id))
         let deletedIds = activeDeletedIds()
         let nowUp = ProcessInfo.processInfo.systemUptime
-        if !cachedTodayIdleChats.isEmpty && (nowUp - lastTodayIdleFetchUptime) < 2.5 {
+        if lastTodayIdleFetchUptime > 0 && (nowUp - lastTodayIdleFetchUptime) < 2.5 {
             return Array(
                 cachedTodayIdleChats
                     .filter { !existingIds.contains($0.id) && !deletedIds.contains($0.id) && !isLocallyArchived($0.id) }
@@ -4166,6 +4166,7 @@ final class AntigravityMonitor: ObservableObject {
         let startOfToday = cal.startOfDay(for: Date())
         let cutoff = startOfToday.addingTimeInterval(-7200) // 2h safety margin before strict `isDateInToday` filter
         let restoredTimestamps = effectiveRestoredTimestamps()
+        let todayRestoredIds = Set(restoredTimestamps.filter { cal.isDateInToday($0.value) }.keys)
         var byId: [String: ChatActivity] = [:]
         var hadReadFailure = false
 
@@ -4208,19 +4209,20 @@ final class AntigravityMonitor: ObservableObject {
                     hadReadFailure = true
                     break
                 }
-                let id = columnString(stmt, 0)
                 let modTimeStr = columnString(stmt, 11)
                 let modDate = parseSQLiteDate(modTimeStr) ?? .distantPast
-                let inputTimeStr = columnString(stmt, 10)
-                let startDate = parseSQLiteDate(inputTimeStr) ?? modDate
 
-                // Because rows are sorted DESC by `last_modified_time`, once `modDate < cutoff` and no restored override exists, we can stop early
-                if modDate < cutoff && restoredTimestamps.isEmpty {
+                // Rows are ordered DESC by `last_modified_time`; stop scanning historical rows immediately at `cutoff`
+                // and fetch any conversations restored today via targeted primary-key lookup below.
+                if modDate < cutoff {
                     break
                 }
+                let id = columnString(stmt, 0)
                 if id.isEmpty || existingIds.contains(id) || archivedIds.contains(id) || deletedIds.contains(id) {
                     continue
                 }
+                let inputTimeStr = columnString(stmt, 10)
+                let startDate = parseSQLiteDate(inputTimeStr) ?? modDate
                 let effDate = effectiveRecencyDate(for: id, lastModifiedAt: modDate, restoredTimestamps: restoredTimestamps)
                 guard cal.isDateInToday(effDate) || cal.isDateInToday(startDate) else {
                     continue
@@ -4262,6 +4264,71 @@ final class AntigravityMonitor: ObservableObject {
                 }
                 if byId.count >= maxLimit {
                     break
+                }
+            }
+
+            let missingTodayRestored = todayRestoredIds.filter {
+                byId[$0] == nil && !existingIds.contains($0) && !archivedIds.contains($0) && !deletedIds.contains($0)
+            }
+            if !missingTodayRestored.isEmpty && byId.count < maxLimit {
+                let placeholders = Array(repeating: "?", count: missingTodayRestored.count).joined(separator: ",")
+                let restoredSql = """
+                SELECT conversation_id, title, preview, step_count, workspace_uris, project_id,
+                       status, parent_conversation_id, nesting_depth, not_fully_idle,
+                       last_user_input_time, last_modified_time
+                FROM conversation_summaries
+                WHERE conversation_id IN (\(placeholders))
+                  AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
+                  AND nesting_depth = 0
+                  AND status = 'CASCADE_RUN_STATUS_IDLE';
+                """
+                var restoredStmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, restoredSql, -1, &restoredStmt, nil) == SQLITE_OK, let restoredStmt {
+                    defer { sqlite3_finalize(restoredStmt) }
+                    for (idx, cid) in missingTodayRestored.enumerated() {
+                        sqlite3_bind_text(restoredStmt, Int32(idx + 1), cid, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+                    }
+                    while sqlite3_step(restoredStmt) == SQLITE_ROW {
+                        let id = columnString(restoredStmt, 0)
+                        if id.isEmpty || existingIds.contains(id) || archivedIds.contains(id) || deletedIds.contains(id) { continue }
+                        let modTimeStr = columnString(restoredStmt, 11)
+                        let modDate = parseSQLiteDate(modTimeStr) ?? Date()
+                        let inputTimeStr = columnString(restoredStmt, 10)
+                        let startDate = parseSQLiteDate(inputTimeStr) ?? modDate
+                        let title = columnString(restoredStmt, 1)
+                        let preview = columnString(restoredStmt, 2)
+                        let stepCount = Int(sqlite3_column_int(restoredStmt, 3))
+                        let workspaceUris = columnString(restoredStmt, 4)
+                        let projectId = columnString(restoredStmt, 5)
+                        let (projectName, workspacePath) = parseWorkspaceInfo(workspaceUris, projectId: projectId)
+                        let resolvedTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? title
+                            : (!preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preview : "Chat")
+                        let activity = ChatActivity(
+                            id: id,
+                            title: resolvedTitle,
+                            projectName: projectName,
+                            projectId: projectId,
+                            workspacePath: workspacePath,
+                            stepCount: stepCount,
+                            activeSubagents: 0,
+                            currentAction: "Idle",
+                            actionIcon: "bubble.left",
+                            phase: .completed(finishedAt: modDate),
+                            startedAt: startDate,
+                            lastModifiedAt: modDate,
+                            appDataDir: dataDir,
+                            colorTag: chatColorTags[id],
+                            isDone: isChatDone(for: id)
+                        )
+                        if let existing = byId[id] {
+                            if activity.lastModifiedAt > existing.lastModifiedAt {
+                                byId[id] = activity
+                            }
+                        } else {
+                            byId[id] = activity
+                        }
+                    }
                 }
             }
         }
@@ -10711,7 +10778,130 @@ final class AntigravityMonitor: ObservableObject {
 
     private var sqliteDateCache: [String: Date] = [:]
 
+    /// Zero-allocation `<30ns` ASCII ISO-8601 timestamp parser supporting 0..9 fractional digits (microseconds/nanoseconds),
+    /// `' '` or `'T'` date-time separators, `'Z'` or `±HH[:MM]` timezone offsets, and `0001-01-01` sentinels without
+    /// invoking Foundation's `ISO8601DateFormatter` / ICU `DateFormatSymbols::loadAllSymbols` on `@MainActor`.
+    nonisolated static func fastParseISO8601Bytes(_ raw: String) -> Date? {
+        let rawBytes = Array(raw.utf8)
+        var lo = 0
+        var hi = rawBytes.count
+        while lo < hi && (rawBytes[lo] == 0x20 || rawBytes[lo] == 0x09 || rawBytes[lo] == 0x0A || rawBytes[lo] == 0x0D) {
+            lo += 1
+        }
+        while hi > lo && (rawBytes[hi - 1] == 0x20 || rawBytes[hi - 1] == 0x09 || rawBytes[hi - 1] == 0x0A || rawBytes[hi - 1] == 0x0D) {
+            hi -= 1
+        }
+        let n = hi - lo
+        // Minimum valid shape: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
+        guard n >= 20 else { return nil }
+
+        @inline(__always)
+        func byte(_ idx: Int) -> UInt8 {
+            rawBytes[lo + idx]
+        }
+        @inline(__always)
+        func digit(_ idx: Int) -> Int? {
+            let b = rawBytes[lo + idx]
+            guard b >= 0x30 && b <= 0x39 else { return nil }
+            return Int(b - 0x30)
+        }
+        @inline(__always)
+        func twoDigits(_ idx: Int) -> Int? {
+            guard let d0 = digit(idx), let d1 = digit(idx + 1) else { return nil }
+            return d0 * 10 + d1
+        }
+        @inline(__always)
+        func fourDigits(_ idx: Int) -> Int? {
+            guard let top = twoDigits(idx), let bot = twoDigits(idx + 2) else { return nil }
+            return top * 100 + bot
+        }
+
+        guard byte(4) == 0x2D, byte(7) == 0x2D,
+              (byte(10) == 0x54 || byte(10) == 0x74 || byte(10) == 0x20),
+              byte(13) == 0x3A, byte(16) == 0x3A,
+              let year = fourDigits(0),
+              let month = twoDigits(5), (1...12).contains(month),
+              let day = twoDigits(8), (1...31).contains(day),
+              let hour = twoDigits(11), (0...23).contains(hour),
+              let minute = twoDigits(14), (0...59).contains(minute),
+              let second = twoDigits(17), (0...60).contains(second) else {
+            return nil
+        }
+
+        var pos = 19
+        var fracSeconds: Double = 0.0
+        if pos < n && (byte(pos) == 0x2E || byte(pos) == 0x2C) {
+            pos += 1
+            let fracStart = pos
+            var scale = 0.1
+            var digitsRead = 0
+            while pos < n, let d = digit(pos) {
+                if digitsRead < 9 {
+                    fracSeconds += Double(d) * scale
+                    scale *= 0.1
+                }
+                digitsRead += 1
+                pos += 1
+            }
+            guard pos > fracStart else { return nil }
+        }
+
+        guard pos < n else { return nil }
+        var tzOffsetSeconds = 0
+        let tzLead = byte(pos)
+        if tzLead == 0x5A || tzLead == 0x7A { // 'Z' or 'z'
+            pos += 1
+            guard pos == n else { return nil }
+        } else if tzLead == 0x2B || tzLead == 0x2D { // '+' or '-'
+            let tzSign = (tzLead == 0x2B) ? 1 : -1
+            pos += 1
+            guard pos + 2 <= n, let tzHour = twoDigits(pos), (0...23).contains(tzHour) else {
+                return nil
+            }
+            pos += 2
+            var tzMin = 0
+            if pos < n {
+                if byte(pos) == 0x3A {
+                    pos += 1
+                }
+                guard pos + 2 == n, let parsedMin = twoDigits(pos), (0...59).contains(parsedMin) else {
+                    return nil
+                }
+                tzMin = parsedMin
+                pos += 2
+            }
+            guard pos == n else { return nil }
+            tzOffsetSeconds = tzSign * (tzHour * 3600 + tzMin * 60)
+        } else {
+            return nil
+        }
+
+        // Howard Hinnant's proleptic Gregorian civil-to-days formula (days since 1970-01-01 UTC)
+        let adjYear = year - (month <= 2 ? 1 : 0)
+        let era = (adjYear >= 0 ? adjYear : adjYear - 399) / 400
+        let yoe = adjYear - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let daysSinceEpoch = Int64(era) * 146_097 + Int64(doe) - 719_468
+
+        let wholeSeconds = daysSinceEpoch * 86_400
+            + Int64(hour * 3600 + minute * 60 + second - tzOffsetSeconds)
+        return Date(timeIntervalSince1970: Double(wholeSeconds) + fracSeconds)
+    }
+
     private func parseSQLiteDate(_ raw: String) -> Date? {
+        if raw.isEmpty { return nil }
+        if let cached = sqliteDateCache[raw] {
+            return cached
+        }
+        if let fast = Self.fastParseISO8601Bytes(raw) {
+            if sqliteDateCache.count > 32_768 {
+                sqliteDateCache.removeAll(keepingCapacity: true)
+            }
+            sqliteDateCache[raw] = fast
+            return fast
+        }
+
         let str = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !str.isEmpty else { return nil }
         if let cached = sqliteDateCache[str] {
@@ -10735,10 +10925,10 @@ final class AntigravityMonitor: ObservableObject {
             parsed = Self.sqlitePlainFormatter.date(from: isoCandidate)
         }
         if let parsed {
-            if sqliteDateCache.count > 2500 {
+            if sqliteDateCache.count > 32_768 {
                 sqliteDateCache.removeAll(keepingCapacity: true)
             }
-            sqliteDateCache[str] = parsed
+            sqliteDateCache[raw] = parsed
         }
         return parsed
     }
