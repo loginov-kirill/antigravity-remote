@@ -40,6 +40,7 @@ import { projectForFolder, readProjects, readSidecarProjectIds, registerAntigrav
 import { isRunningStatus, SummariesDb, type ConversationRow } from './summaries.ts';
 import { StepStore } from './step-store.ts';
 import { answerPreview, itemPatch, mapTranscript, parseTranscript, type AgStep, type MappedTranscript } from './transcript.ts';
+import { correctedRow, TurnTails } from './turn-state.ts';
 
 const log = createLogger('antigravity');
 
@@ -57,6 +58,8 @@ const FRESH_UNREAD_MS = 30 * 60_000;
 const MARKED_UNREAD_MS = 24 * 3600_000;
 /** Transcripts opened this recently are kept in step with the file while the app works. */
 const HOT_MS = 10 * 60_000;
+/** How long a message sent from Pod may take to show up in the transcript before the index is believed again. */
+const SENT_GRACE_MS = 60_000;
 const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
@@ -106,6 +109,11 @@ export class AntigravityManager implements AntigravityService {
   private readonly synced = new Map<Id, SyncMark>();
   private readonly stepStore: StepStore;
   private readonly hot = new Map<Id, number>();
+  private readonly turnTails = new TurnTails();
+  /** Messages handed to the app whose step has not been seen yet, by session. */
+  private readonly sentAt = new Map<Id, number>();
+  /** Turns the user stopped from Pod, by conversation id. */
+  private readonly stoppedAt = new Map<string, number>();
   private readonly state: MirrorState;
   private readonly stateFile: JsonFile<MirrorState>;
   private agProjects = new Map<string, AgProject>();
@@ -289,7 +297,7 @@ export class AntigravityManager implements AntigravityService {
     this.loadProjects();
     let rows: ConversationRow[];
     try {
-      rows = db.recent(now - (this.deps.windowMs ?? WINDOW_MS), this.deps.limit ?? LIMIT);
+      rows = db.recent(now - (this.deps.windowMs ?? WINDOW_MS), this.deps.limit ?? LIMIT).map((row) => this.corrected(row));
     } catch (err) {
       // The app may be writing: try again shortly rather than report half an index.
       log.debug('Index read failed', err);
@@ -320,7 +328,7 @@ export class AntigravityManager implements AntigravityService {
       }
       let row: ConversationRow | null = null;
       try {
-        row = db.row(conversationId);
+        row = this.rowOf(conversationId);
       } catch {
         continue;
       }
@@ -406,7 +414,7 @@ export class AntigravityManager implements AntigravityService {
     const home = existing ? { projectId: existing.projectId, workspaceId: existing.workspaceId } : await this.home(folder);
 
     const fresh = now - row.lastModifiedAt < STALE_LIVE_MS;
-    const busy = fresh && (isRunningStatus(row.status) || row.notFullyIdle || liveChildren > 0);
+    const busy = (fresh && (isRunningStatus(row.status) || row.notFullyIdle || liveChildren > 0)) || (sessionId !== undefined && this.awaitsStep(sessionId, row, now));
     const annotations = this.readAnnotations(row.id);
 
     const id = sessionId ?? newId('ses');
@@ -538,6 +546,7 @@ export class AntigravityManager implements AntigravityService {
     this.setRequests(sessionId, []);
     this.synced.delete(sessionId);
     this.hot.delete(sessionId);
+    this.sentAt.delete(sessionId);
     if (this.ctx.db.sessions.get(sessionId)) this.ctx.db.sessions.remove(sessionId);
     void this.ctx.db.transcripts.remove(sessionId);
   }
@@ -748,10 +757,28 @@ export class AntigravityManager implements AntigravityService {
 
   private rowOf(conversationId: string): ConversationRow | null {
     try {
-      return this.db?.row(conversationId) ?? null;
+      const row = this.db?.row(conversationId);
+      return row ? this.corrected(row) : null;
     } catch {
       return null;
     }
+  }
+
+  /** The index row, brought up to date from the transcript when the index is behind it. */
+  private corrected(row: ConversationRow): ConversationRow {
+    const tail = this.turnTails.newerThan(row, this.transcriptFile(row.id));
+    return tail ? correctedRow(row, tail, this.now(), this.stoppedAt.get(row.id)) : row;
+  }
+
+  /** True while a message sent from Pod has not reached the transcript, so an index that still says idle is not believed. */
+  private awaitsStep(sessionId: Id, row: ConversationRow, now: number): boolean {
+    const sentAt = this.sentAt.get(sessionId);
+    if (sentAt === undefined) return false;
+    // Steps carry whole seconds.
+    const arrived = (row.lastUserInputAt ?? 0) >= Math.floor(sentAt / 1000) * 1000;
+    if (!arrived && now - sentAt < SENT_GRACE_MS) return true;
+    this.sentAt.delete(sessionId);
+    return false;
   }
 
   private requireApp(): void {
@@ -893,6 +920,7 @@ export class AntigravityManager implements AntigravityService {
     const live = isLive(session.phase);
     const now = body.delivery === 'now' ? true : live ? false : null;
     const row = this.rowOf(conversationId);
+    const handedOverAt = this.now();
     try {
       await this.deps.bridge.sendMessage({
         conversationId,
@@ -912,6 +940,8 @@ export class AntigravityManager implements AntigravityService {
       this.scheduleScan(400);
       return { queued: true };
     }
+    this.sentAt.set(id, handedOverAt);
+    this.stoppedAt.delete(conversationId);
     this.ctx.db.transcripts.append(id, { id: `pending_${newId('msg')}`, ts: at, kind: 'user', text, attachments });
     this.save(id, {
       phase: 'running',
@@ -937,6 +967,8 @@ export class AntigravityManager implements AntigravityService {
     } catch (err) {
       throw conflict(errorMessage(err), 'antigravity_failed');
     }
+    this.sentAt.delete(id);
+    this.stoppedAt.set(conversationId, this.now());
     this.save(id, { activity: 'Stopping' });
     this.scheduleScan(350);
   }
@@ -952,6 +984,7 @@ export class AntigravityManager implements AntigravityService {
       throw conflict(`Antigravity could not retry: ${errorMessage(err)}`, 'antigravity_failed');
     }
     const now = this.now();
+    this.stoppedAt.delete(conversationId);
     this.save(id, { phase: 'running', activity: 'Thinking', lastError: null, turnStartedAt: now, lastStartedAt: now });
     this.scheduleScan(350);
   }
@@ -969,6 +1002,7 @@ export class AntigravityManager implements AntigravityService {
     }
     const at = this.now();
     this.hot.set(id, at);
+    this.stoppedAt.delete(conversationId);
     this.ctx.db.transcripts.append(id, {
       id: `pending_${newId('msg')}`,
       ts: at,

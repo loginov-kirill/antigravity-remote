@@ -488,6 +488,55 @@ describe('antigravity mirror', () => {
     expect(current.lastError).toBeNull();
   });
 
+  it('keeps a turn running when the shared index still calls the conversation idle', async () => {
+    const { app, f, manager } = await boot();
+    const before = Date.now() - 3600_000;
+    const old = [userStep(0, 'Set it up', before), plannerStep(1, { content: 'Set up.' }, before + 1000)];
+    writeTranscript(f, CONV, old);
+    // Another app window owns this row and never updates it again.
+    upsertRow(f, { id: CONV, title: 'Set up', stepCount: 2, modifiedAt: before + 1000, userInputAt: before, userInputStep: 0 });
+    await manager.scan();
+    const id = agSessions(app)[0]!.id;
+    const phase = () => app.ctx.db.sessions.require(id).phase;
+
+    // Sent, and not in the transcript yet.
+    await app.call('POST', `/api/sessions/${id}/messages`, { text: 'What next?' });
+    await manager.scan();
+    expect(phase()).toBe('running');
+
+    // The agent is between a tool result and its reply.
+    const now = Date.now();
+    const working = [
+      ...old,
+      userStep(2, 'What next?', now),
+      plannerStep(3, { tool_calls: [{ name: 'search_web', args: { query: '"next"' } }] }, now),
+      resultStep(4, 'Found it', now),
+    ];
+    writeTranscript(f, CONV, working);
+    await manager.scan();
+    expect(phase()).toBe('running');
+    await app.call('GET', `/api/sessions/${id}/transcript`);
+    expect(phase()).toBe('running');
+
+    writeTranscript(f, CONV, [...working, plannerStep(5, { content: 'Do this.' }, now + 1000)]);
+    await manager.scan();
+    expect(phase()).toBe('completed');
+    expect(app.ctx.db.sessions.require(id).lastAnswerPreview).toBe('Do this.');
+  });
+
+  it('lets a stopped turn end when the shared index is behind', async () => {
+    const { app, f, manager } = await boot();
+    const at = Date.now() - 5000;
+    writeTranscript(f, CONV, [userStep(0, 'Set it up', at), plannerStep(1, { content: 'Set up.' }, at), userStep(2, 'More', at), resultStep(3, 'x', at)]);
+    upsertRow(f, { id: CONV, title: 'Set up', stepCount: 2, modifiedAt: at, userInputAt: at, userInputStep: 0 });
+    await manager.scan();
+    const id = agSessions(app)[0]!.id;
+    expect(app.ctx.db.sessions.require(id).phase).toBe('running');
+    await app.call('POST', `/api/sessions/${id}/interrupt`);
+    await manager.scan();
+    expect(app.ctx.db.sessions.require(id).phase).toBe('completed');
+  });
+
   it('shows the quota error a first turn died on, which the transcript file never gets', async () => {
     const { app, f, manager } = await boot();
     const at = Date.now() - 60_000;
