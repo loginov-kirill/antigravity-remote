@@ -216,7 +216,7 @@ function claudeStub() {
     sessionInfo: async () => undefined,
     sessionMessages: async () => [],
   } as unknown as ClaudeSdk;
-  return createClaudeModule({ sdk, detectClaude: async () => ({ found: false, path: null, version: null }) });
+  return createClaudeModule({ sdk, detectClaude: async () => ({ found: false, path: null, version: null, signedIn: null }) });
 }
 
 async function boot(bridge = new FakeBridge(), now?: () => number) {

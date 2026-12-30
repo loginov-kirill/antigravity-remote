@@ -11,17 +11,19 @@
     "apps/web"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.5.0"
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:server": "npm run dev -w @pod/server",
     "dev:web": "npm run dev -w @pod/web",
     "build": "npm run build -w @pod/web",
-    "start": "npm run start -w @pod/server",
+    "start": "node apps/server/bin/pod.mjs start",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "postinstall": "node scripts/postinstall.mjs",
-    "pair": "node apps/server/bin/pod.mjs pair"
+    "pair": "node apps/server/bin/pod.mjs pair",
+    "status": "node apps/server/bin/pod.mjs status",
+    "rotate": "node apps/server/bin/pod.mjs rotate"
   }
 }

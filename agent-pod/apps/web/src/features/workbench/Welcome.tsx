@@ -15,6 +15,8 @@ function Mark() {
   );
 }
 
+const CLAUDE_INSTALL_URL = 'https://docs.claude.com/en/docs/claude-code';
+
 const SHORTCUTS: { combo: string; label: string }[] = [
   { combo: 'mod+k', label: 'Command palette' },
   { combo: 'mod+n', label: 'New session' },
@@ -62,17 +64,31 @@ function Setup() {
             <div className="wb-step-title">Claude Code</div>
             {claude === null ? (
               <div className="wb-step-hint">Checking...</div>
-            ) : claude.found ? (
+            ) : claude.found && claude.signedIn !== false ? (
               <div className="wb-step-hint wb-step-ok">
                 <Check size={13} aria-hidden="true" />
                 <span>
                   Found{claude.version ? <span className="mono"> {claude.version}</span> : null}
                 </span>
               </div>
+            ) : claude.found ? (
+              <div className="wb-step-hint wb-step-warn">
+                <TriangleAlert size={13} aria-hidden="true" />
+                <span>
+                  Installed, but not signed in. Run <span className="mono">claude</span> once in a
+                  terminal and log in, then reload this page.
+                </span>
+              </div>
             ) : (
               <div className="wb-step-hint wb-step-warn">
                 <TriangleAlert size={13} aria-hidden="true" />
-                <span>Not found on the PATH. Install Claude Code, then restart Pod.</span>
+                <span>
+                  Not found on the PATH.{' '}
+                  <a href={CLAUDE_INSTALL_URL} target="_blank" rel="noreferrer noopener">
+                    Install Claude Code
+                  </a>
+                  , then restart Pod.
+                </span>
               </div>
             )}
           </div>
@@ -96,9 +112,14 @@ function Setup() {
 /** The main area with no session selected: the fleet at a glance, or the first-run checklist. */
 export function Welcome() {
   const hasProjects = useData((s) => Object.values(s.projects).some(isUserProject));
+  const claudeReady = useData((s) => {
+    const claude = s.host?.claude;
+    return claude == null || (claude.found && claude.signedIn !== false);
+  });
   if (hasProjects) {
     return (
       <div className="wb-welcome wb-welcome-fleet">
+        {claudeReady ? null : <Setup />}
         <Fleet />
         <Shortcuts />
       </div>

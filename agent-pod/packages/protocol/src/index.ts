@@ -809,6 +809,13 @@ export interface HostInfo {
     found: boolean;
     path: string | null;
     version: string | null;
+    /**
+     * Whether the CLI has credentials to run with. An installed but signed-out
+     * `claude` passes `--version` and then fails every session, so "found" on
+     * its own is not a prerequisite anyone can act on. `null` means the check
+     * could not tell either way.
+     */
+    signedIn: boolean | null;
   };
   /** Absent on a daemon without the Antigravity module. */
   antigravity?: AntigravityInfo;

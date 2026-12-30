@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
@@ -26,11 +27,42 @@ const log = createLogger('http');
 
 let claudeCache: { at: number; value: HostInfo['claude'] } | null = null;
 
+/**
+ * Whether Claude Code has something to authenticate with. `claude --version`
+ * succeeds on a signed-out install, so without this the setup checklist tells
+ * people the prerequisite is met and their first session then dies.
+ *
+ * Three places a login can live, and on macOS it is the Keychain rather than
+ * the credentials file, so checking only the file reports every signed-in Mac
+ * user as signed out. Returns null when none of the probes can tell.
+ */
+async function detectClaudeLogin(env: NodeJS.ProcessEnv): Promise<boolean | null> {
+  if (env.ANTHROPIC_API_KEY || env.CLAUDE_CODE_OAUTH_TOKEN) return true;
+  const home = env.HOME ?? os.homedir();
+  try {
+    if (home && fs.existsSync(path.join(home, '.claude', '.credentials.json'))) return true;
+  } catch {
+    // An unreadable home folder tells us nothing either way.
+  }
+  if (process.platform !== 'darwin') return false;
+  try {
+    // Reads only the item's metadata, so it neither unlocks the Keychain nor
+    // shows the "wants to access" prompt.
+    const found = await run('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials'], {
+      env,
+      timeoutMs: 4000,
+    });
+    return found.code === 0;
+  } catch {
+    return null;
+  }
+}
+
 /** Locate the user's installed Claude Code CLI and read its version. */
 export async function detectClaude(env: NodeJS.ProcessEnv): Promise<HostInfo['claude']> {
   const maxAge = claudeCache?.value.found ? 60_000 : 5_000;
   if (claudeCache && Date.now() - claudeCache.at < maxAge) return claudeCache.value;
-  let value: HostInfo['claude'] = { found: false, path: null, version: null };
+  let value: HostInfo['claude'] = { found: false, path: null, version: null, signedIn: null };
   const explicit = env.POD_CLAUDE_PATH;
   try {
     let found: string | null = explicit && fs.existsSync(explicit) ? explicit : null;
@@ -40,7 +72,12 @@ export async function detectClaude(env: NodeJS.ProcessEnv): Promise<HostInfo['cl
     }
     if (found) {
       const ver = await run(found, ['--version'], { env, timeoutMs: 8000 });
-      value = { found: true, path: found, version: ver.code === 0 ? ver.stdout.trim().split(' ')[0] || null : null };
+      value = {
+        found: true,
+        path: found,
+        version: ver.code === 0 ? ver.stdout.trim().split(' ')[0] || null : null,
+        signedIn: await detectClaudeLogin(env),
+      };
     }
   } catch (err) {
     log.warn('Claude Code detection failed', err);

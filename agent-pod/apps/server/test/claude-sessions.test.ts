@@ -189,7 +189,9 @@ async function boot(opts: { idleMs?: number; isGitRepo?: boolean } = {}): Promis
   const module = createClaudeModule({
     sdk,
     detectClaude: async (): Promise<HostInfo['claude']> =>
-      claude.found ? { found: true, path: '/fake/bin/claude', version: '9.9.9' } : { found: false, path: null, version: null },
+      claude.found
+        ? { found: true, path: '/fake/bin/claude', version: '9.9.9', signedIn: true }
+        : { found: false, path: null, version: null, signedIn: null },
     idleMs: opts.idleMs ?? 60_000,
     homeDir: home,
   });

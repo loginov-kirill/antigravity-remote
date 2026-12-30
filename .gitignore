@@ -1,7 +1,11 @@
 # Build & Derived Artifacts
 build/
 .build/
-bin/
+# Only the HUD's compiled bundle. A bare `bin/` also swallowed
+# agent-pod/apps/server/bin/pod.mjs, which is source: without it a fresh clone
+# has no `npm start` and no `npm run pair`, so the cockpit cannot be started
+# at all.
+antigravity-hud/bin/
 DerivedData/
 *.ipa
 *.dSYM.zip
