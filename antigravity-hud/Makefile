@@ -72,16 +72,24 @@ install: $(TARGET)
 	cp -R $(APP_BUNDLE) /Applications/
 
 restart: install
-	@# Claude Code sessions started from the phone are child processes of the HUD. Killing the
-	@# HUD orphans them mid-turn (their stdio pipes die with it), so refuse unless FORCE=1.
+	@# Claude Code sessions are spawned detached by ClaudeSessionSupervisor: own session group
+	@# (POSIX_SPAWN_SETSID), stdin on an O_RDWR FIFO and stdout on an append-only file, so they
+	@# keep running and keep writing their transcript across a HUD restart, and the fresh HUD
+	@# reattaches them on launch. A session still parented to this HUD comes from a build made
+	@# before the supervisor and would die with it, so those still block the restart unless FORCE=1.
 	@# `pgrep`/`pkill` see nothing from a sandboxed agent shell, so discover the HUD with `ps`.
 	@hud_pid=$$(ps -ax -o pid=,command= | awk '/Antigravity[H]UD\.app\/Contents\/MacOS\/AntigravityHUD/ {print $$1; exit}'); \
 	if [ -n "$$hud_pid" ] && [ "$(FORCE)" != "1" ]; then \
-		live=$$(ps -ax -o ppid=,command= | awk -v hud="$$hud_pid" '$$1 == hud && /\.local\/bin\/[c]laude/' | wc -l | tr -d ' '); \
-		if [ "$$live" != "0" ]; then \
-			echo "restart: $$live Claude Code session(s) are running under the HUD. Wait for them or run: make restart FORCE=1"; \
+		attached=$$(ps -ax -o ppid=,command= | awk -v hud="$$hud_pid" '$$1 == hud && /\.local\/bin\/[c]laude/' | wc -l | tr -d ' '); \
+		if [ "$$attached" != "0" ]; then \
+			echo "restart: $$attached Claude Code session(s) still hang off this HUD process (pre-supervisor build)."; \
+			echo "restart: restarting now would kill them mid-turn. Wait for them or run: make restart FORCE=1"; \
 			exit 1; \
 		fi; \
+	fi
+	@detached=$$(ps -ax -o ppid=,command= | awk '$$1 == 1 && /\.local\/bin\/[c]laude .*--input-format stream-json/' | wc -l | tr -d ' '); \
+	if [ "$$detached" != "0" ]; then \
+		echo "restart: $$detached supervised Claude Code session(s) keep running and get reattached on launch."; \
 	fi
 	@hud_pid=$$(ps -ax -o pid=,command= | awk '/Antigravity[H]UD\.app\/Contents\/MacOS\/AntigravityHUD/ {print $$1; exit}'); \
 	if [ -n "$$hud_pid" ]; then kill "$$hud_pid" 2>/dev/null || true; fi

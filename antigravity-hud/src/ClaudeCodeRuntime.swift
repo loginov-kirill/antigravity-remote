@@ -777,6 +777,98 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
         }
     }
 
+    // MARK: - Reattaching Detached Sessions After A HUD Restart
+
+    /// One session that was closed out because its `claude` process did not survive.
+    struct ClosedOutSession {
+        let rawSessionId: String
+        let cwd: String
+        let titleHint: String
+        let finishedAt: Date
+        let wasCutOffMidTurn: Bool
+        let errorText: String?
+    }
+
+    struct ReattachReport {
+        var revivedSessionIds: [String] = []
+        var closedOut: [ClosedOutSession] = []
+    }
+
+    /// Rediscovers every `claude` session that outlived the previous HUD process and re-presents it.
+    /// Live sessions are re-adopted with their exact turn state; dead ones are closed out honestly
+    /// and their state directory is removed so they can never come back as a ghost "running" chat.
+    func reattachDetachedSessions() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let report = self.performReattach()
+            guard !report.revivedSessionIds.isEmpty || !report.closedOut.isEmpty else { return }
+            Task { @MainActor in
+                ClaudeCodeMonitor.shared.applyReattachReport(report)
+            }
+        }
+    }
+
+    private func performReattach() -> ReattachReport {
+        let supervisor = ClaudeSessionSupervisor.shared
+        supervisor.pruneUnreadableDirectories()
+        var report = ReattachReport()
+        for meta in supervisor.loadAllMeta() {
+            // Reserve the slot before touching the process, so a message arriving from the phone in
+            // the same moment cannot spawn a second process for this session id.
+            let box = Self.makeBox(from: meta)
+            let reserved: Bool = lock.withLock {
+                if sessions[meta.sessionId] != nil { return false }
+                sessions[meta.sessionId] = box
+                return true
+            }
+            guard reserved else { continue }
+            box.restoreIdentity(from: meta)
+            if let handle = supervisor.attach(meta: meta) {
+                box.adoptDetached(handle: handle, meta: meta)
+                report.revivedSessionIds.append(meta.sessionId)
+                continue
+            }
+            report.closedOut.append(closeOutDeadSession(meta: meta, box: box, supervisor: supervisor))
+        }
+        return report
+    }
+
+    private func closeOutDeadSession(
+        meta: ClaudeSessionSupervisor.SessionMeta,
+        box: LiveProcessBox,
+        supervisor: ClaudeSessionSupervisor
+    ) -> ClosedOutSession {
+        let outcome = supervisor.readFinalOutcome(sessionId: meta.sessionId)
+        let finishedAt = outcome.lastLineAt ?? Date(timeIntervalSince1970: meta.updatedAtEpochSec)
+        var closingError: String? = outcome.errorText
+        if closingError == nil && outcome.wasInterruptedMidTurn {
+            closingError = "Stopped before it finished. The transcript holds everything it wrote."
+        }
+        box.markClosedOut(finishedAt: finishedAt, closingError: closingError)
+        supervisor.discard(sessionId: meta.sessionId)
+        return ClosedOutSession(
+            rawSessionId: meta.sessionId,
+            cwd: meta.cwd,
+            titleHint: meta.titleHint,
+            finishedAt: finishedAt,
+            wasCutOffMidTurn: outcome.wasInterruptedMidTurn,
+            errorText: closingError
+        )
+    }
+
+    private static func makeBox(from meta: ClaudeSessionSupervisor.SessionMeta) -> LiveProcessBox {
+        LiveProcessBox(
+            rawSessionId: meta.sessionId,
+            cwd: meta.cwd,
+            executablePath: meta.executablePath,
+            isResume: true,
+            modelSlug: meta.modelSlug,
+            effort: meta.effort,
+            permissionMode: meta.permissionMode,
+            titleHint: meta.titleHint.isEmpty ? "Claude Code session" : meta.titleHint
+        )
+    }
+
     func closeAndRemove(rawSessionId: String) {
         lock.lock()
         let box = sessions.removeValue(forKey: rawSessionId)
@@ -836,11 +928,14 @@ private final class LiveProcessBox: @unchecked Sendable {
     let isResume: Bool
 
     private let stateLock = NSLock()
-    private var process: Process?
-    private var stdinPipe: Pipe?
-    private var stdoutPipe: Pipe?
+    private let writeLock = NSLock()
+    private var detached: ClaudeSessionSupervisor.Handle?
+    private var childPid: Int32 = 0
+    private var childStartedAtSec: Double = 0
     private var isStarted = false
     private var isClosed = false
+    private var isReplaying = false
+    private var replayAnsweredIds = Set<String>()
     private var reqCounter: Int = 0
 
     private var modelSlug: String
@@ -857,11 +952,13 @@ private final class LiveProcessBox: @unchecked Sendable {
     private var streamingAssistantText = ""
     private var optimisticMessages: [[String: Any]] = []
     private var queuedPrompts: [ClaudeCodeRuntime.QueuedPromptItem] = []
+    /// Prompts restored from `meta.json` on reattach, merged back once the stdout replay finishes.
+    private var restoredQueue: [ClaudeCodeRuntime.QueuedPromptItem] = []
     private var pendingControl: ClaudeCodeRuntime.PendingToolControl? = nil
     private var errorText: String? = nil
     private var interruptRequestedAt: Date? = nil
     private var forcedPrompt: ClaudeCodeRuntime.QueuedPromptItem? = nil
-    private let startedAt = Date()
+    private var startedAt = Date()
     private var lastActivityAt = Date()
     private var finishedTurnAt: Date? = nil
     private var lastBroadcastAt: TimeInterval = 0
@@ -891,8 +988,18 @@ private final class LiveProcessBox: @unchecked Sendable {
 
     var isProcessAlive: Bool {
         stateLock.lock()
+        let closed = isClosed
+        let pid = childPid
+        stateLock.unlock()
+        guard !closed, pid > 0 else { return false }
+        return ClaudeSessionSupervisor.isAlive(pid: pid)
+    }
+
+    /// The pid of the detached `claude` process, for diagnostics and the restart guard.
+    var detachedPid: Int32 {
+        stateLock.lock()
         defer { stateLock.unlock() }
-        return !isClosed && (process?.isRunning == true)
+        return childPid
     }
 
     func snapshot() -> ClaudeCodeRuntime.LiveSessionSnapshot {
@@ -940,18 +1047,9 @@ private final class LiveProcessBox: @unchecked Sendable {
         }
     }
 
-    func startIfNeeded() -> (ok: Bool, error: String?) {
-        stateLock.lock()
-        if isStarted, let proc = process, proc.isRunning {
-            stateLock.unlock()
-            return (true, nil)
-        }
-        isStarted = true
-        isClosed = false
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executablePath)
-        var args = [
+    /// Builds the exact `claude` argument vector for this session's model, effort and permission mode.
+    private func buildArguments() -> [String] {
+        var args: [String] = [
             "--output-format", "stream-json",
             "--verbose",
             "--input-format", "stream-json",
@@ -974,43 +1072,157 @@ private final class LiveProcessBox: @unchecked Sendable {
         } else {
             args += ["--session-id", rawSessionId]
         }
-        proc.arguments = args
-        proc.environment = ClaudeCodeRuntime.buildChildEnvironment()
+        return args
+    }
 
+    private func resolveWorkingDirectory() -> String {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         if !cwd.isEmpty, cwd.contains("/Claude/scratch-workspaces/"), !fm.fileExists(atPath: cwd) {
             try? fm.createDirectory(atPath: cwd, withIntermediateDirectories: true)
         }
         if fm.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue {
-            proc.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
-        } else {
-            proc.currentDirectoryURL = fm.homeDirectoryForCurrentUser
+            return cwd
         }
+        return fm.homeDirectoryForCurrentUser.path
+    }
 
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardInput = inPipe
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
+    /// Snapshot of this session's identity for `meta.json`, so a fresh HUD can find it again.
+    private func currentMeta() -> ClaudeSessionSupervisor.SessionMeta {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let queued: [ClaudeSessionSupervisor.QueuedPromptRecord] = queuedPrompts.map { item in
+            ClaudeSessionSupervisor.QueuedPromptRecord(
+                id: item.id,
+                text: item.text,
+                attachmentPaths: item.attachmentPaths,
+                timestamp: item.timestamp
+            )
+        }
+        return ClaudeSessionSupervisor.SessionMeta(
+            version: ClaudeSessionSupervisor.metaVersion,
+            sessionId: rawSessionId,
+            pid: childPid,
+            processStartedAtSec: childStartedAtSec,
+            cwd: cwd,
+            executablePath: executablePath,
+            modelSlug: modelSlug,
+            effort: effort,
+            permissionMode: permissionMode,
+            titleHint: titleHint,
+            startedAtEpochSec: startedAt.timeIntervalSince1970,
+            updatedAtEpochSec: Date().timeIntervalSince1970,
+            queuedPrompts: queued
+        )
+    }
 
-        do {
-            try proc.run()
-        } catch {
-            isStarted = false
+    /// Rewrites `meta.json` so a HUD restart never loses the prompt queue or the live model choice.
+    fileprivate func persistMetaSnapshot() {
+        stateLock.lock()
+        let pid = childPid
+        let closed = isClosed
+        let replaying = isReplaying
+        stateLock.unlock()
+        guard pid > 0, !closed, !replaying else { return }
+        ClaudeSessionSupervisor.shared.persist(currentMeta())
+    }
+
+    func startIfNeeded() -> (ok: Bool, error: String?) {
+        stateLock.lock()
+        if isStarted, childPid > 0, !isClosed, ClaudeSessionSupervisor.isAlive(pid: childPid) {
             stateLock.unlock()
-            return (false, error.localizedDescription)
+            return (true, nil)
         }
-
-        self.process = proc
-        self.stdinPipe = inPipe
-        self.stdoutPipe = outPipe
+        isStarted = true
+        isClosed = false
         stateLock.unlock()
 
+        let args = buildArguments()
+        let workDir = resolveWorkingDirectory()
+        let handle: ClaudeSessionSupervisor.Handle
+        do {
+            handle = try ClaudeSessionSupervisor.shared.spawn(
+                sessionId: rawSessionId,
+                executablePath: executablePath,
+                arguments: args,
+                environment: ClaudeCodeRuntime.buildChildEnvironment(),
+                cwd: workDir
+            )
+        } catch {
+            stateLock.lock()
+            isStarted = false
+            stateLock.unlock()
+            return (false, String(describing: error))
+        }
+
+        stateLock.lock()
+        detached = handle
+        childPid = handle.pid
+        childStartedAtSec = handle.processStartedAtSec
+        stateLock.unlock()
+
+        ClaudeSessionSupervisor.shared.persist(currentMeta())
         sendControlRequest(request: ["subtype": "initialize"])
-        startStdoutReader(pipe: outPipe, errPipe: errPipe, process: proc)
+        startDetachedReader(handle: handle, replayUpTo: 0)
         return (true, nil)
+    }
+
+    /// Re-adopts a `claude` process that outlived the previous HUD: the stdout stream is replayed
+    /// to rebuild exact turn state (running, queued, waiting on a permission prompt) and then tailed.
+    func adoptDetached(handle: ClaudeSessionSupervisor.Handle, meta: ClaudeSessionSupervisor.SessionMeta) {
+        let replayBoundary = Self.fileSize(atPath: handle.stdoutPath)
+        stateLock.lock()
+        isStarted = true
+        isClosed = false
+        detached = handle
+        childPid = handle.pid
+        childStartedAtSec = handle.processStartedAtSec
+        isReplaying = replayBoundary > 0
+        replayAnsweredIds = ClaudeSessionSupervisor.shared.answeredRequestIds(sessionId: rawSessionId)
+        restoredQueue = meta.queuedPrompts.map { record in
+            ClaudeCodeRuntime.QueuedPromptItem(
+                id: record.id,
+                text: record.text,
+                attachmentPaths: record.attachmentPaths,
+                timestamp: record.timestamp
+            )
+        }
+        stateLock.unlock()
+        startDetachedReader(handle: handle, replayUpTo: replayBoundary)
+    }
+
+    static func fileSize(atPath path: String) -> UInt64 {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[FileAttributeKey.size] as? NSNumber else { return 0 }
+        return size.uint64Value
+    }
+
+    /// Closes out a session that did not survive, so its turn is reported honestly instead of
+    /// hanging on the phone as a silent "running" chat forever.
+    func markClosedOut(finishedAt: Date, closingError: String?) {
+        stateLock.lock()
+        isStarted = true
+        isClosed = true
+        isRunningTurn = false
+        pendingControl = nil
+        childPid = 0
+        detached = nil
+        finishedTurnAt = finishedAt
+        lastActivityAt = finishedAt
+        errorText = closingError
+        currentAction = closingError ?? "Turn finished"
+        stateLock.unlock()
+    }
+
+    /// Restores the identity of a session recovered from disk, so the phone sees the same card.
+    func restoreIdentity(from meta: ClaudeSessionSupervisor.SessionMeta) {
+        stateLock.lock()
+        startedAt = Date(timeIntervalSince1970: meta.startedAtEpochSec)
+        lastActivityAt = Date(timeIntervalSince1970: max(meta.updatedAtEpochSec, meta.startedAtEpochSec))
+        if !meta.titleHint.isEmpty {
+            titleHint = meta.titleHint
+        }
+        stateLock.unlock()
     }
 
     private func nextRequestId() -> String {
@@ -1026,11 +1238,16 @@ private final class LiveProcessBox: @unchecked Sendable {
               var str = String(data: data, encoding: .utf8) else { return }
         str.append("\n")
         stateLock.lock()
-        let pipe = stdinPipe
-        let alive = !isClosed && (process?.isRunning == true)
+        let fd = detached?.stdinFD ?? -1
+        let pid = childPid
+        let alive = !isClosed && pid > 0
         stateLock.unlock()
-        guard alive, let pipe else { return }
-        try? pipe.fileHandleForWriting.write(contentsOf: Data(str.utf8))
+        guard alive, fd >= 0, ClaudeSessionSupervisor.isAlive(pid: pid) else { return }
+        // One writer at a time: a FIFO only guarantees atomic writes below `PIPE_BUF`, and inline
+        // base64 image frames are far larger than that.
+        writeLock.lock()
+        _ = ClaudeSessionSupervisor.shared.write(fd: fd, bytes: Data(str.utf8))
+        writeLock.unlock()
     }
 
     private func sendControlRequest(request: [String: Any]) {
@@ -1053,6 +1270,7 @@ private final class LiveProcessBox: @unchecked Sendable {
                 "subtype": "set_model",
                 "model": clean == "default" ? NSNull() : clean
             ])
+            persistMetaSnapshot()
         }
     }
 
@@ -1068,6 +1286,7 @@ private final class LiveProcessBox: @unchecked Sendable {
                 "subtype": "set_permission_mode",
                 "mode": clean
             ])
+            persistMetaSnapshot()
         }
     }
 
@@ -1089,6 +1308,7 @@ private final class LiveProcessBox: @unchecked Sendable {
             )
             lastActivityAt = Date()
             stateLock.unlock()
+            persistMetaSnapshot()
             return
         }
         stateLock.unlock()
@@ -1189,6 +1409,9 @@ private final class LiveProcessBox: @unchecked Sendable {
             ]
         ]
         writeJSONLine(frame)
+        // The frame is on its way to `claude` before the queue is rewritten on disk: a crash in
+        // this window duplicates a prompt at worst, while the other order would silently lose one.
+        persistMetaSnapshot()
     }
 
     /// `[ede_diagnostic]` / `[session_crash]` entries are CLI-internal telemetry. The official
@@ -1249,14 +1472,18 @@ private final class LiveProcessBox: @unchecked Sendable {
     func removeQueuedMessage(matchingText text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         stateLock.lock()
-        defer { stateLock.unlock() }
+        var removed = false
         if let idx = queuedPrompts.firstIndex(where: {
             trimmed.isEmpty || $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
         }) {
             queuedPrompts.remove(at: idx)
-            return true
+            removed = true
         }
-        return false
+        stateLock.unlock()
+        if removed {
+            persistMetaSnapshot()
+        }
+        return removed
     }
 
     func promoteQueuedMessageNow(matchingText text: String) -> Bool {
@@ -1272,6 +1499,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         let busy = isRunningTurn
         if busy { forcedPrompt = item }
         stateLock.unlock()
+        persistMetaSnapshot()
 
         guard busy else {
             dispatchUserTurnNow(text: item.text, attachmentPaths: item.attachmentPaths, timestampIso: item.timestamp)
@@ -1293,8 +1521,12 @@ private final class LiveProcessBox: @unchecked Sendable {
         }
         currentAction = "Stopping..."
         stateLock.unlock()
+        if !keepQueue {
+            persistMetaSnapshot()
+        }
 
         if let pending {
+            ClaudeSessionSupervisor.shared.markAnswered(sessionId: rawSessionId, requestId: pending.requestId)
             sendControlSuccess(
                 requestId: pending.requestId,
                 payload: [
@@ -1307,19 +1539,45 @@ private final class LiveProcessBox: @unchecked Sendable {
         sendControlRequest(request: ["subtype": "interrupt"])
     }
 
+    /// Ends the session on purpose (idle reap, effort recycle, explicit close) and clears its state
+    /// directory, so a reattach on the next HUD launch can never resurrect it as a ghost chat.
     func shutdown() {
         stateLock.lock()
         isClosed = true
         isRunningTurn = false
         pendingControl = nil
-        let proc = process
-        process = nil
-        stdinPipe = nil
-        stdoutPipe = nil
+        let pid = childPid
+        let fd = detached?.stdinFD ?? -1
+        childPid = 0
+        detached = nil
         stateLock.unlock()
 
-        if let proc, proc.isRunning {
-            proc.terminate()
+        if fd >= 0 {
+            close(fd)
+        }
+        if pid > 0 {
+            ClaudeSessionSupervisor.shared.terminate(pid: pid)
+        }
+        ClaudeSessionSupervisor.shared.discard(sessionId: rawSessionId)
+    }
+
+    /// Lets go of the local file descriptor without touching the detached process: used when this
+    /// box is dropped (idle reap of an already dead session) while the session must keep running.
+    func releaseWithoutTerminating() {
+        stateLock.lock()
+        let fd = detached?.stdinFD ?? -1
+        detached = nil
+        stateLock.unlock()
+        if fd >= 0 {
+            close(fd)
+        }
+    }
+
+    deinit {
+        // The box can be dropped without a shutdown (the idle reaper drops boxes whose process is
+        // already gone), so the FIFO descriptor is closed here rather than leaked.
+        if let fd = detached?.stdinFD, fd >= 0 {
+            close(fd)
         }
     }
 
@@ -1338,6 +1596,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         currentAction = "Working..."
         lastActivityAt = Date()
         stateLock.unlock()
+        ClaudeSessionSupervisor.shared.markAnswered(sessionId: rawSessionId, requestId: pending.requestId)
 
         let isSkip = (action.lowercased() == "skip") || (answers.first?.skip == true)
 
@@ -1481,31 +1740,117 @@ private final class LiveProcessBox: @unchecked Sendable {
 
     // MARK: - Stdout Stream Reader
 
-    private func startStdoutReader(pipe: Pipe, errPipe: Pipe, process: Process) {
+    /// Tails the session's append-only `stdout.ndjson`. Bytes already on disk (`replayUpTo`) are
+    /// replayed silently to rebuild state after a HUD restart, then the stream continues live.
+    private func startDetachedReader(handle: ClaudeSessionSupervisor.Handle, replayUpTo: UInt64) {
+        let stdoutPath = handle.stdoutPath
+        let stderrPath = handle.stderrPath
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let fh = pipe.fileHandleForReading
+            guard let fh = FileHandle(forReadingAtPath: stdoutPath) else {
+                self?.finishReplayIfNeeded()
+                return
+            }
+            defer { try? fh.close() }
             var buffer = Data()
+            var consumed: UInt64 = 0
+            var sawFinalDrain = false
+            var idleTicks = 0
 
             while true {
-                let chunk = fh.availableData
+                guard let box = self else { return }
+                let chunk = (try? fh.read(upToCount: 1 << 16)) ?? Data()
                 if chunk.isEmpty {
-                    if !process.isRunning { break }
-                    Thread.sleep(forTimeInterval: 0.02)
+                    if box.isProcessAlive {
+                        box.finishReplayIfNeeded()
+                        // Tailing a file means polling, so an idle session backs off instead of
+                        // waking 50 times a second: a streaming turn never reaches the long sleeps.
+                        idleTicks += 1
+                        Thread.sleep(forTimeInterval: Self.readBackoffSeconds(idleTicks: idleTicks))
+                        continue
+                    }
+                    if sawFinalDrain { break }
+                    // The process is gone: take one more pass so the terminal `result` frame that
+                    // landed between the last read and the exit is never dropped.
+                    sawFinalDrain = true
+                    Thread.sleep(forTimeInterval: 0.05)
                     continue
                 }
+                sawFinalDrain = false
+                idleTicks = 0
+                consumed += UInt64(chunk.count)
                 buffer.append(chunk)
                 while let nl = buffer.firstIndex(of: 0x0A) {
                     let lineData = Data(buffer[..<nl])
                     buffer.removeSubrange(...nl)
                     guard !lineData.isEmpty else { continue }
-                    self?.handleStdoutLine(lineData)
+                    box.handleStdoutLine(lineData)
+                }
+                if replayUpTo > 0 && consumed >= replayUpTo {
+                    box.finishReplayIfNeeded()
                 }
             }
 
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            let errStr = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            self?.handleProcessExit(status: process.terminationStatus, stderr: errStr)
+            guard let box = self else { return }
+            box.finishReplayIfNeeded()
+            let errStr = Self.tailText(atPath: stderrPath, maxBytes: 4096)
+            box.handleProcessExit(status: box.isClosedNow ? 0 : 1, stderr: errStr)
         }
+    }
+
+    /// Leaves replay mode once the pre-existing bytes are parsed, restoring the persisted queue.
+    private func finishReplayIfNeeded() {
+        stateLock.lock()
+        guard isReplaying else {
+            stateLock.unlock()
+            return
+        }
+        isReplaying = false
+        if !restoredQueue.isEmpty {
+            let restored = restoredQueue
+            restoredQueue = []
+            queuedPrompts.append(contentsOf: restored)
+        }
+        let shouldDispatch = !isRunningTurn && pendingControl == nil && !queuedPrompts.isEmpty
+        var next: ClaudeCodeRuntime.QueuedPromptItem? = nil
+        if shouldDispatch {
+            next = queuedPrompts.removeFirst()
+        }
+        stateLock.unlock()
+
+        if let next {
+            dispatchUserTurnNow(
+                text: next.text,
+                attachmentPaths: next.attachmentPaths,
+                timestampIso: next.timestamp
+            )
+        }
+        persistMetaSnapshot()
+        ClaudeCodeRuntime.shared.notifyMonitorChanged()
+    }
+
+    /// 20 ms while the stream is warm, then 100 ms, then 250 ms once the session has been quiet
+    /// for a few seconds. A `claude` turn writes constantly, so streaming stays at 20 ms.
+    private static func readBackoffSeconds(idleTicks: Int) -> TimeInterval {
+        if idleTicks <= 25 { return 0.02 }
+        if idleTicks <= 75 { return 0.1 }
+        return 0.25
+    }
+
+    private static func tailText(atPath path: String, maxBytes: Int) -> String {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        guard size > 0 else { return "" }
+        let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
+        try? fh.seek(toOffset: start)
+        let data = (try? fh.readToEnd()) ?? Data()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isClosedNow: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return isClosed
     }
 
     private func handleStdoutLine(_ lineData: Data) {
@@ -1596,6 +1941,12 @@ private final class LiveProcessBox: @unchecked Sendable {
                   (req["subtype"] as? String) == "can_use_tool" else { break }
             let built = Self.buildPendingControl(requestId: reqId, req: req, cwd: cwd)
             stateLock.lock()
+            if isReplaying && replayAnsweredIds.contains(reqId) {
+                // The previous HUD already answered this prompt before it went away, so replaying
+                // it would ask the person a second time for a tool call that is long done.
+                stateLock.unlock()
+                break
+            }
             pendingControl = built
             currentAction = built.summaryText
             lastActivityAt = Date()
@@ -1682,11 +2033,14 @@ private final class LiveProcessBox: @unchecked Sendable {
 
         let now = Date().timeIntervalSince1970
         stateLock.lock()
+        let replaying = isReplaying
         let shouldFire = shouldNotifyImmediate || (now - lastBroadcastAt >= 0.35)
         if shouldFire { lastBroadcastAt = now }
         stateLock.unlock()
 
-        if shouldFire {
+        // A replay is rebuilding history, not producing news: broadcasting every historical frame
+        // would flood the phone with a chat that looks like it is re-running the whole turn.
+        if shouldFire && !replaying {
             ClaudeCodeRuntime.shared.notifyMonitorChanged()
         }
     }
@@ -1710,6 +2064,9 @@ private final class LiveProcessBox: @unchecked Sendable {
         }
         finishedTurnAt = Date()
         stateLock.unlock()
+        // The outcome of this session has been reported from here, so its state directory must not
+        // be reconciled a second time on the next HUD launch.
+        ClaudeSessionSupervisor.shared.discard(sessionId: rawSessionId)
         ClaudeCodeRuntime.shared.notifyMonitorChanged()
     }
 
