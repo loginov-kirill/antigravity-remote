@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python doctor test-doctor phone-status phone-ship phone-watch phone-ota
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python doctor test-doctor release phone-status phone-ship phone-watch phone-ota
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -60,6 +60,15 @@ test-python:
 	python3 -m unittest discover -s tests -p "test_*.py"
 	python3 -m unittest discover -s cloud-sync/tests
 	python3 -m unittest discover -s cloud-hetzner/tests
+
+# Bump MARKETING_VERSION, CURRENT_PROJECT_VERSION and every Info.plist in one
+# go, and turn the CHANGELOG's Unreleased section into a dated release.
+# Defaults to a dry run that prints the diff; add CONFIRM=1 to write.
+# See docs/RELEASING.md.
+release:
+	@test -n "$(VERSION)" || { echo "usage: make release VERSION=1.1.0 [CONFIRM=1]"; exit 1; }
+	CONFIRM="$(CONFIRM)" ALLOW_INCONSISTENT="$(ALLOW_INCONSISTENT)" BUILD="$(BUILD)" \
+		./scripts/agy-release.sh "$(VERSION)"
 
 doctor:
 	/usr/bin/python3 harness_doctor.py

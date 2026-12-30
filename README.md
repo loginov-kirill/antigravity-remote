@@ -6,8 +6,8 @@
 
   <p>
     <a href="https://github.com/loginov-kirill/antigravity-remote/actions"><img src="https://img.shields.io/github/actions/workflow/status/loginov-kirill/antigravity-remote/ci.yml?branch=main&label=macOS%20%2B%20iOS%20Build" alt="Build Status" /></a>
-    <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?logo=swift&logoColor=white" alt="Swift" />
-    <img src="https://img.shields.io/badge/Platforms-iOS%2017%2B%20%7C%20watchOS%2010%2B%20%7C%20macOS%2014%2B-0A84FF?logo=apple&logoColor=white" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift" />
+    <img src="https://img.shields.io/badge/Platforms-iOS%2017%2B%20%7C%20watchOS%2010%2B%20%7C%20macOS%2014%2B%20(Apple%20Silicon)-0A84FF?logo=apple&logoColor=white" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E" alt="MIT License" /></a>
   </p>
 
@@ -35,23 +35,25 @@
 
 ## Why Antigravity Remote?
 
-When you orchestrate **10+ parallel autonomous coding agents** in **Google Antigravity** (`Gemini 4 Carbon`, `Neon`, `Hydrogen`, `/goal`, and subagent swarms), your bottleneck shifts from writing code to **human-in-the-loop steering away from your desk**: answering `ask_question` prompts, reviewing diffs, unblocking terminal errors, and checking localhost dev previews on the go.
+When you orchestrate **10+ parallel autonomous coding agents** in **Google Antigravity** (`Gemini 4 Carbon`, `Neon`, `Helium`, `/goal`, and subagent swarms) and in **Claude Code**, your bottleneck shifts from writing code to **human-in-the-loop steering away from your desk**: answering `ask_question` prompts, approving tool permissions and plans, reviewing diffs, unblocking terminal errors, and checking localhost dev previews on the go.
 
 Browser-based QR remote dashboards break down in real daily mobile usage: mobile Safari tabs get evicted in the background, Cloudflare Quick Tunnel URLs rotate whenever your Mac wakes from sleep, and web wrappers lack Lock Screen Live Activities, Apple Watch haptics, iOS Share Sheet routing, and 120Hz native scrolling.
 
-**Antigravity Remote** is a **100% native Swift / SwiftUI / AppKit / WidgetKit / ActivityKit / WatchKit** companion ecosystem (~35,000 LOC, zero Electron, zero third-party SaaS servers):
+**Antigravity Remote** is a **100% native Swift / SwiftUI / AppKit / WidgetKit / ActivityKit / WatchKit** companion ecosystem (~86,000 LOC of Swift, zero Electron, no third-party relay carrying your prompts):
 
 | Capability | Web QR Remote Dashboard | **Antigravity Remote (Native Suite)** |
 | :--- | :---: | :---: |
 | **UI Runtime** | Mobile browser tab | **100% Native SwiftUI (`120Hz` ProMotion)** |
-| **Cellular Reconnect After Mac Wake** | Re-scan QR when tunnel URL rotates | **Automatic (`<500ms` `AES-256-GCM` Zero-QR Rendezvous)** |
+| **Cellular Reconnect After Mac Wake** | Re-scan QR when tunnel URL rotates | **Automatic (`AES-256-GCM` Zero-QR Rendezvous)** |
 | **Apple Watch Support** | None | **Native `watchOS` App + Wrist Haptics + Voice Reply** |
 | **Lock Screen & Dynamic Island** | None | **Live Activities (`ActivityKit`) + Interactive Widgets** |
 | **System-Wide Sharing** | Copy/paste manually | **iOS Share Extension (`AntigravityShare`) + Siri Intents** |
-| **Desktop Footprint** | Browser tab | **Notch / 4-Edge 3-Status Strip (`<0.1%` idle CPU via `kqueue`)** |
-| **Localhost Port Previews on 5G** | Manual port forwarding | **1-Tap HTTPS Dev Tunnels (`localhost:3000` on iPhone)** |
+| **Desktop Footprint** | Browser tab | **Notch / 4-Edge 3-Status Strip (kernel file-system events, no polling loop)** |
+| **Localhost Port Previews on 5G** | Manual port forwarding | **1-Tap HTTPS Dev Tunnels (any listening port, e.g. `localhost:3000`)** |
 | **Slash Commands & Force-Send** | Raw text input | **Native `/goal` `/plan` Lexical Chips + `Send Now` Flush** |
 | **Agent Crash Recovery** | Desktop-only `Retry` | **3-Tier Mobile `Retry` (resumes cascade without duplicate prompt)** |
+| **Second Agent Runtime** | None | **Claude Code CLI as a first-class engine, with 1-tap handoff** |
+| **Mac Asleep / Closed Lid** | Dashboard goes dark | **Automatic failover to your own 24/7 cloud bridge** |
 
 ---
 
@@ -60,29 +62,44 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 ### 1. `AntigravityRemote` (iOS 17+ Native App)
 - **Real-Time SSE + ETag Streaming**: Sub-second updates for running agents, recursive subagent hierarchies (`+N` badge), live thinking streams, and tool executions.
 - **1-Tap Interactive `ask_question` Approvals**: Answer single-select, multi-select, or custom write-in agent prompts straight from your phone.
-- **Protected Slash-Command Chips & Frontier Model Picker**: Native `/goal`, `/plan`, `/compact`, `/teamwork-preview`, and `/boost` chips plus instant switching across `Gemini 4 Carbon`, `Neon`, and `Hydrogen` effort tiers (`Low` / `Med` / `High` / `XHigh`).
+- **Protected Slash-Command Chips & Frontier Model Picker**: Native `/goal`, `/plan`, `/compact`, `/teamwork-preview`, and `/boost` chips (fetched live per engine, so your own installed commands show up too) plus instant switching across `Gemini 4 Carbon`, `Neon`, and `Helium` effort tiers (`Low` / `Med` / `High`, and `XHigh` on Neon and Helium).
+- **Dual Engine: Antigravity and Claude Code**: Switch the whole app between Google Antigravity and your own installed Claude Code CLI. Claude chats stream the same way and add interactive tool-permission, `AskUserQuestion`, and plan approvals, a Claude model and effort picker, a permission-mode control, and the account's 5-hour and 7-day rate-limit windows. One tap hands a conversation over to the other engine and back.
+- **Automatic Cloud Failover**: When the Mac sleeps or the lid closes, the phone moves status, streaming, new chats, sending, voice, and uploads over to your own 24/7 cloud bridge, names the Mac-only capabilities that are paused while it is there, and hands control back the moment the Mac wakes.
 - **Immediate `Send Now` Delivery & 3-Tier `Retry`**: Wake timer-paused or running agents immediately (`NEXT_INVOCATION`), or recover `ERROR_MESSAGE`-terminated cascades in one tap.
 - **Git Diff Viewer, Markdown Carousels & Swift Charts Analytics**: Inspect workspace diffs, swipe multi-slide artifact carousels with zoomable galleries, and track 7D/14D/30D token, step, and turn velocity.
-- **1-Tap Localhost Previews (`LivePreviewsHubView`)**: Discover listening dev servers on your Mac (`:3000`, `:5173`, `:8080`) and open authenticated HTTPS preview tunnels directly inside iPhone.
+- **1-Tap Localhost Previews (`LivePreviewsHubView`)**: Discover every listening dev server on your Mac (`:3000`, `:5173`, `:8080`, or whatever your stack binds) and open authenticated HTTPS preview tunnels directly inside iPhone.
+- **Action Button & Siri App Intents**: One press opens whichever agent is waiting on you, resumes a live Walk-and-Talk session, or opens the instant New Chat composer.
 
-### 2. `AntigravityWatch` (watchOS 10+ Native App)
-- Glanceable active, waiting, and completed agent cards on your wrist.
-- Haptic alerts when an agent pauses on a question, with instant voice dictation (`Whisper CLI` / `Apple Speech`) or quick-tap option replies.
+### 2. `AntigravityWatch` & `AntigravityWatchWidgets` (watchOS 10+ Native App)
+- Glanceable active, waiting, and completed agent cards on your wrist, each badged with the engine it runs on.
+- Haptic alerts when an agent pauses on a question, with instant voice dictation (on-device Parakeet `CoreML` on the Apple Neural Engine, falling back to local `Whisper` and then Apple Speech) or quick-tap option replies.
+- Watch face complications (`accessoryCircular` / `accessoryRectangular` / `accessoryInline`) with the live counters.
 
 ### 3. `AntigravityWidgets` & `AntigravityShare` (iOS Extensions)
-- **Dynamic Island & Lock Screen Live Activities**: Watch step progress and active tool calls without unlocking your iPhone.
-- **Home Screen & Lock Screen Widgets**: Live active/waiting counters, top chats, and per-model quota gauges (`Carbon` / `Neon` / `Hydrogen`) + Control Center **New Chat** widget.
+- **Dynamic Island & Lock Screen Live Activities**: Watch step progress and active tool calls without unlocking your iPhone, kept current over push tokens while the app is suspended.
+- **Home Screen & Lock Screen Widgets**: Live active/waiting counters, top chats, and per-model quota gauges + Control Center widgets for **New Chat**, **Walk & Talk**, and the smart action router.
 - **System Share Sheet**: Share screenshots, stack traces, URLs, or text from any iOS app straight into an existing or new Antigravity project conversation.
 
 ### 4. `AntigravityHUD` (macOS 14+ Notch / Menu-Bar App & Encrypted Bridge)
 - **Pixel-Locked MacBook Notch / 4-Edge 3-Status Strip**: Shows live `Running` (blue), `Waiting` (orange), and `Completed` (green) counts in the 38pt menu-bar band (`statusBar + 1`), unfolding an interactive non-activating `NSPanel` drawer on hover without stealing focus.
-- **Zero-Locking SQLite WAL Watcher (`<0.1%` Idle CPU)**: Uses kernel `kqueue` (`EVFILT_VNODE`) on `~/.gemini/antigravity/conversation_summaries.db-wal` in `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` mode.
+- **Zero-Locking, Zero-Polling SQLite WAL Watcher**: Watches `~/.gemini/antigravity/conversation_summaries.db-wal` through kernel file-system events (`O_EVTONLY` + a GCD vnode source over `kqueue`) and only ever opens the store in `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` mode, so it never takes a lock and never wakes up on a timer.
 - **Optional Desktop Sidebar Power-Ups**: Bidirectional 7-color conversation tags (`LWW` sync), collapsible `Automations (N)` grouping for scheduled sidecars, interactive list checkboxes, and per-project model/effort memory.
-- **Hands-Free Voice Summon ("Orbit")**: `⌥ Space` global hotkey and zero-CPU Apple Vocal Shortcuts integration with CoreAudio built-in mic routing (keeping AirPods in stereo A2DP) and phonetic project routing (`"in project <name> ..."`).
+- **Claude Code Engine**: Drives your own installed `claude` CLI over its official `stream-json` + stdio control protocol, so your `CLAUDE.md` files, subscription login, skills, slash commands, hooks, and MCP servers are kept as-is rather than reimplemented. The strip, counters, drawer, and voice hotkeys all follow the selected engine.
+- **Hands-Free Voice Summon ("Orbit")**: `⌥ Space` global hotkey and zero-CPU Apple Vocal Shortcuts integration with CoreAudio built-in mic routing (keeping AirPods in stereo A2DP) and phonetic project routing (`"in project <name> ..."`). Transcription runs on-device with Parakeet `CoreML` on the Apple Neural Engine by default, falling back to Apple Speech when the model is not installed.
+- **Battery-Aware Sleep Handoff**: On AC power the Mac stays reachable for your phone with the display asleep. On battery it releases the wake assertion after an idle grace window (10 minutes with a cloud fallback configured, 20 without) so a MacBook in a bag sleeps instead of draining, and the phone follows the agents to the cloud.
 - **Multi-Account Client Routing (`agy-profiles`)**: Run several Antigravity Desktop clients side by side, each signed into its own Google account, with one shared `~/.gemini/antigravity` store so projects and chat logs are identical everywhere. Every phone, watch and voice action is ranked across all clients' CDP windows (already-open chat -> same project -> sticky per-chat binding -> primary), so nothing has to be selected or switched by hand. See **[docs/MULTI_CLIENT_PROFILES.md](docs/MULTI_CLIENT_PROFILES.md)**.
 
-### 5. `harness_doctor.py` (Sub-3-Second Harness Self-Diagnostics)
-- **Zero-Dependency 360-Degree Audit (`make doctor`)**: Concurrently verifies `language_server_real` & SQLite WAL health, `<20 KB` `GEMINI.md`/`AGENTS.md` byte caps, `hooks.json` GUI `PATH` safety, local daemons (`:17389` lock-free `/api/health`, `:17420`, `:17435`, `:9222`, `:11434`), `Cognee` Kuzu lock/CPU contention, all configured stdio & remote JSON-RPC MCP servers, OAuth token refresh grants, and `LaunchAgents` in `~2.5s` (`--json`, `--offline`, `--fix-safe`).
+### 5. `cloud-hetzner` (Optional 24/7 Headless Linux Bridge)
+- Runs the official Antigravity CLI on your own headless Ubuntu server and serves the **same** REST + SSE protocol as the Mac HUD, so the unmodified iPhone, Watch, widget, and Share Extension talk to it without knowing the difference.
+- Ships a `Dockerfile`, compose files, a `Caddy` TLS config, `systemd` units, a WAL-safe migration script from the Mac, and a test suite. Zero third-party Python dependencies.
+- Entirely optional. Without it the suite works exactly as before, and the phone simply waits for the Mac.
+
+### 6. `harness_doctor.py` (Fast Harness Self-Diagnostics)
+- **Zero-Dependency 360-Degree Audit (`make doctor`)**: Concurrently verifies `language_server_real` & SQLite WAL health, `GEMINI.md`/`AGENTS.md` byte caps (20 KB soft, 24 KB hard), `hooks.json` GUI `PATH` safety, local daemons (`:17389` lock-free `/api/health`, `:17420`, `:17435`, `:9222`, `:11434`), `Cognee` Kuzu lock/CPU contention, all configured stdio & remote JSON-RPC MCP servers, OAuth token refresh grants, and `LaunchAgents` in a few seconds (`--json`, `--offline`, `--fix-safe`).
+
+### 7. Build & Release Tooling
+- **`make release VERSION=x.y.z`**: Bumps `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`, and every `Info.plist` together, and turns the `CHANGELOG.md` Unreleased section into a dated release. Dry run by default. See **[docs/RELEASING.md](docs/RELEASING.md)**.
+- **`make phone-status` / `phone-ship` / `phone-watch` / `phone-ota`**: Install a signed Release build on a physical iPhone over the USB cable, over Wi-Fi, or over the air from another network, with every build pinned to its version, build number, and git HEAD. See **[docs/PHONE_BUILD_DELIVERY.md](docs/PHONE_BUILD_DELIVERY.md)**.
 
 ---
 
@@ -90,9 +107,11 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 
 Read the full deep dive in **[docs/ARCHITECTURE_AND_ENGINEERING.md](docs/ARCHITECTURE_AND_ENGINEERING.md)** and **[SECURITY.md](SECURITY.md)**.
 
-- **Zero Third-Party Relay Servers**: Your prompts, diffs, and artifacts flow directly between your Mac (`127.0.0.1:17389`) and your iPhone/Watch over local Wi-Fi (Bonjour `_antigravity-hud._tcp`) or your own ephemeral Cloudflare Quick Tunnel (`cloudflared`).
-- **192-Bit CSPRNG Pairing Token**: Generated locally via `SecRandomCopyBytes` on first launch and stored in the iOS Keychain (`SharedBridgeStore`).
-- **`AES-256-GCM` Encrypted Zero-QR Cloud Rendezvous**: When your Mac wakes from sleep and `cloudflared` assigns a new `*.trycloudflare.com` URL, `RemoteTunnelManager` derives a 256-bit key via `HKDF-SHA256` from your pairing token and publishes an authenticated `AES-256-GCM` ciphertext beacon so your iPhone reconnects in `<500ms` without ever exposing your tunnel URL in plaintext.
+- **No Third-Party Relay Carries Your Prompts**: Your prompts, diffs, and artifacts flow between your Mac (`127.0.0.1:17389`) and your iPhone/Watch over a transport you own, tried in this order: a Tailscale WireGuard mesh address, local Wi-Fi (Bonjour `_antigravity-hud._tcp`), your own ephemeral Cloudflare Quick Tunnel (`cloudflared`), and finally your own 24/7 cloud bridge if you run one. There is no vendor-hosted dashboard or message broker in the path.
+- **Where Third Parties Do Appear**: The rendezvous beacon that tells your phone the Mac's current address is published to a public `ntfy.sh` topic and, optionally, to a private GitHub Gist. Both carry only `AES-256-GCM` ciphertext under a key your phone and Mac already share, and the topic name itself is an `HMAC-SHA256` derivative of the pairing token, but the requests themselves are visible to those services. Cloudflare terminates the quick tunnel when you enable it.
+- **192-Bit CSPRNG Pairing Token**: Generated locally via `SecRandomCopyBytes` on first launch, stored in the iOS Keychain on the phone and Watch (`SharedBridgeStore`) and in `UserDefaults` plus a `0600` identity file on the Mac.
+- **`AES-256-GCM` Encrypted Zero-QR Cloud Rendezvous**: When your Mac wakes from sleep and `cloudflared` assigns a new `*.trycloudflare.com` URL, `RemoteTunnelManager` derives a 256-bit key via `HKDF-SHA256` from your pairing token and publishes an authenticated `AES-256-GCM` ciphertext beacon, so your iPhone reconnects on its own without ever exposing your tunnel URL in plaintext and without a QR rescan.
+- **Peer-Address Authentication**: The bridge decides whether a request is local from the socket's real peer address, never from a client-supplied `Host` header, and compares bearer tokens in constant time. Anything that is not genuinely loopback must present the token.
 
 ---
 
@@ -100,7 +119,7 @@ Read the full deep dive in **[docs/ARCHITECTURE_AND_ENGINEERING.md](docs/ARCHITE
 
 ### 1. Build & Launch the macOS HUD + Bridge
 
-Requirements: macOS 14.0+ and Xcode 16+ (or Command Line Tools) + Google Antigravity installed.
+Requirements: macOS 14.0+ on Apple Silicon (the HUD is built `arm64`-only), a Swift toolchain from Xcode or the Command Line Tools, and Google Antigravity installed. Claude Code support additionally needs the `claude` CLI installed and logged in.
 
 ```bash
 git clone https://github.com/loginov-kirill/antigravity-remote.git
@@ -111,12 +130,12 @@ make install
 open /Applications/AntigravityHUD.app
 ```
 
-Click the `✦` icon in your macOS Menu Bar -> **Connect iPhone / QR Code…** (`cloudflared` is downloaded automatically if you enable Internet Access).
+Click the sparkles icon in your macOS Menu Bar (it turns into a speech bubble when an agent is waiting on you, and a check mark when everything is done) -> **Connect iPhone / QR Code...** (`cloudflared` is downloaded automatically if you enable Internet Access).
 
 ### 2. Build & Install the iOS + Apple Watch Apps
 
 1. Open `antigravity-watch/AntigravityWatch.xcodeproj` in Xcode.
-2. In **Signing & Capabilities**, select your Apple Developer / Personal Team for the `AntigravityRemote`, `AntigravityWidgets`, `AntigravityShare`, and `AntigravityWatch` targets.
+2. In **Signing & Capabilities**, select your Apple Developer / Personal Team for all five targets: `AntigravityRemote`, `AntigravityWidgets`, `AntigravityShare`, `AntigravityWatch`, and `AntigravityWatchWidgets`.
 3. Build and run `-configuration Release` onto your iPhone (and paired Apple Watch).
 4. On iPhone, either pick your Mac automatically under **Discovered Macs on Wi-Fi** (Bonjour) or scan the QR code from `AntigravityHUD` once — future cellular/Wi-Fi transitions and tunnel URL rotations reconnect automatically.
 
