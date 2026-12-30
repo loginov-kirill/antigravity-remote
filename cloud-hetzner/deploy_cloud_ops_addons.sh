@@ -381,7 +381,10 @@ fi
 
 # 7. Reload systemd, start native services, take initial Restic snapshot, and launch Docker Ops stack
 systemctl daemon-reload
-systemctl enable --now agy-webhook-hub.service
+# `enable --now` leaves an already running unit untouched, so a redeployed
+# agy_webhook_hub.py would keep serving the old code in memory. Restart it.
+systemctl enable agy-webhook-hub.service
+systemctl restart agy-webhook-hub.service
 systemctl enable --now agy-litestream.service
 systemctl enable --now agy-dagu.service
 systemctl enable --now agy-cfo-board.service

@@ -6,7 +6,7 @@ Receives first-party webhooks behind Caddy TLS (`/webhooks/*` -> `127.0.0.1:1744
   - POST /webhooks/revenuecat   (RevenueCat `Authorization: Bearer ...`)
   - POST /webhooks/appstore     (App Store Server Notifications v2 JWS `signedPayload`)
   - POST /webhooks/sentry       (Sentry error alerts -> 6h dedup + Lifelog fix task)
-  - POST /webhooks/github       (GitHub `X-Hub-Signature-256` -> main CI failure alerts)
+  - POST /webhooks/github       (GitHub `X-Hub-Signature-256` -> real main CI failure alerts)
   - POST /webhooks/uptime       (Uptime Kuma / Beszel -> outage & recovery alerts only)
   - GET  /webhooks/health       (Loopback health probe)
   - GET  /webhooks/summary      (Bearer-authenticated revenue & incident rollup)
@@ -14,6 +14,10 @@ Receives first-party webhooks behind Caddy TLS (`/webhooks/*` -> `127.0.0.1:1744
 Signal-Only Policy:
   - Routes actionable notifications exclusively to Lifelog (`/api/v1/notify`).
   - Plain ASCII text, <= 380 chars, zero HTML tags, zero em/en-dashes, zero $0 or GREEN spam.
+  - A red `workflow_run` only pages when a job really failed. Runs that GitHub
+    marks `failure` because the hosted runner pool never handed out a machine
+    (jobs end `cancelled` with no runner and no steps) stay silent, so the
+    alert keeps meaning "your code is broken".
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -51,7 +56,15 @@ GITHUB_WEBHOOK_SECRET = os.environ.get("GITHUB_WEBHOOK_SECRET", "").strip()
 SENTRY_CLIENT_SECRET = os.environ.get("SENTRY_CLIENT_SECRET", "").strip()
 APPSTORE_WEBHOOK_TOKEN = os.environ.get("APPSTORE_WEBHOOK_TOKEN", "").strip()
 
+# Read-only token used only to resolve the jobs of a red run when the hub has
+# not seen that run's `workflow_job` deliveries. Public repos work without it.
+GITHUB_API_TOKEN = (
+    os.environ.get("GITHUB_API_TOKEN") or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+).strip()
+
 DEDUP_WINDOW_SEC = 6 * 3600
+CI_JOB_RETENTION_SEC = 7 * 24 * 3600
+CI_BRANCHES = {"main", "master"}
 
 
 def sanitize_lifelog_text(text: str, limit: int = 380) -> str:
@@ -108,6 +121,19 @@ class WebhookLedgerStore:
                     last_alerted_at REAL NOT NULL,
                     occurrences INTEGER NOT NULL DEFAULT 1,
                     title TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS ci_job_outcomes (
+                    run_id TEXT NOT NULL,
+                    run_attempt INTEGER NOT NULL,
+                    job_id TEXT NOT NULL,
+                    job_name TEXT NOT NULL DEFAULT '',
+                    conclusion TEXT NOT NULL DEFAULT '',
+                    runner_name TEXT NOT NULL DEFAULT '',
+                    step_count INTEGER NOT NULL DEFAULT 0,
+                    failed_steps INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (run_id, run_attempt, job_id)
                 );
                 """
             )
@@ -206,6 +232,67 @@ class WebhookLedgerStore:
             )
             return False
 
+    def record_ci_job(self, *, run_id: str, run_attempt: int, job: dict[str, Any]) -> None:
+        """Remembers one `workflow_job.completed` outcome, keyed by run and attempt.
+
+        A re-run gets a fresh `run_attempt`, so attempt 1 job rows can never be
+        mistaken for the outcome of attempt 2.
+        """
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ci_job_outcomes
+                (run_id, run_attempt, job_id, job_name, conclusion, runner_name, step_count, failed_steps, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, run_attempt, job_id) DO UPDATE SET
+                    job_name = excluded.job_name,
+                    conclusion = excluded.conclusion,
+                    runner_name = excluded.runner_name,
+                    step_count = excluded.step_count,
+                    failed_steps = excluded.failed_steps,
+                    created_at = excluded.created_at
+                """,
+                (
+                    str(run_id),
+                    int(run_attempt),
+                    str(job.get("job_id") or ""),
+                    str(job.get("name") or ""),
+                    str(job.get("conclusion") or ""),
+                    str(job.get("runner_name") or ""),
+                    int(job.get("step_count") or 0),
+                    int(job.get("failed_steps") or 0),
+                    now,
+                ),
+            )
+            conn.execute("DELETE FROM ci_job_outcomes WHERE created_at < ?", (now - CI_JOB_RETENTION_SEC,))
+
+    def get_event_payload(self, event_uid: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM webhook_events WHERE event_uid = ?", (event_uid,)
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            parsed = json.loads(row["payload_json"])
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def get_ci_jobs(self, run_id: str, run_attempt: int) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT job_name, conclusion, runner_name, step_count, failed_steps
+                FROM ci_job_outcomes
+                WHERE run_id = ? AND run_attempt = ?
+                ORDER BY job_name
+                """,
+                (str(run_id), int(run_attempt)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_summary(self, hours: int = 24) -> dict[str, Any]:
         cutoff = time.time() - (max(1, hours) * 3600)
         with self._connect() as conn:
@@ -290,6 +377,124 @@ def verify_github_signature(raw_body: bytes, header_val: str, secret: str) -> bo
     return secrets.compare_digest(expected, provided)
 
 
+def normalize_ci_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Flattens a GitHub job object or a stored `ci_job_outcomes` row into one shape."""
+    steps = job.get("steps")
+    if isinstance(steps, list):
+        step_count = len(steps)
+        failed_steps = sum(
+            1
+            for s in steps
+            if isinstance(s, dict) and str(s.get("conclusion") or "").lower() in {"failure", "timed_out"}
+        )
+    else:
+        step_count = int(job.get("step_count") or 0)
+        failed_steps = int(job.get("failed_steps") or 0)
+    return {
+        "name": str(job.get("name") or job.get("job_name") or "job"),
+        "conclusion": str(job.get("conclusion") or "").lower(),
+        "runner_name": str(job.get("runner_name") or "").strip(),
+        "step_count": step_count,
+        "failed_steps": failed_steps,
+    }
+
+
+def ci_job_is_real_failure(job: dict[str, Any]) -> bool:
+    """True when this job actually ran something and that something broke."""
+    conclusion = job["conclusion"]
+    if conclusion == "failure":
+        return True
+    if job["failed_steps"] > 0:
+        return True
+    if conclusion == "timed_out" and (job["runner_name"] or job["step_count"] > 0):
+        return True
+    return False
+
+
+def ci_job_never_started(job: dict[str, Any]) -> bool:
+    """True when the hosted pool never handed this job a machine.
+
+    GitHub reports such a job as `cancelled` (sometimes `timed_out` or `stale`)
+    with an empty `runner_name` and zero steps, while the run as a whole lands
+    on `failure` about fifteen minutes later.
+    """
+    if job["conclusion"] not in {"cancelled", "stale", "timed_out", "skipped", ""}:
+        return False
+    return not job["runner_name"] and job["step_count"] == 0 and job["failed_steps"] == 0
+
+
+def classify_workflow_run_failure(
+    workflow_run: dict[str, Any], jobs: list[dict[str, Any]] | None
+) -> tuple[str, str]:
+    """Returns ("real" | "infrastructure" | "unknown", human readable reason).
+
+    "unknown" means the hub has no job outcomes for this run attempt yet, so
+    the caller has to resolve them out of band before deciding.
+    """
+    conclusion = str(workflow_run.get("conclusion") or "").lower()
+    if conclusion == "startup_failure":
+        return "real", "The workflow file failed to start."
+
+    normalized = [normalize_ci_job(j) for j in (jobs or []) if isinstance(j, dict)]
+    if not normalized:
+        return "unknown", "No job outcomes known for this run attempt."
+
+    broken = [j["name"] for j in normalized if ci_job_is_real_failure(j)]
+    if broken:
+        return "real", "Failing jobs: " + ", ".join(broken[:3]) + "."
+
+    stranded = [j["name"] for j in normalized if ci_job_never_started(j)]
+    if stranded:
+        return "infrastructure", "No runner was assigned to " + ", ".join(stranded[:3]) + "."
+
+    return "unknown", "Red run with no job reporting a failure."
+
+
+def extract_payload_ci_jobs(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Reads a jobs list that the sender embedded in the delivery, if any."""
+    workflow_run = payload.get("workflow_run") or {}
+    for candidate in (workflow_run.get("jobs"), payload.get("jobs")):
+        if isinstance(candidate, list) and candidate:
+            return [j for j in candidate if isinstance(j, dict)]
+    return None
+
+
+def fetch_workflow_jobs(jobs_url: str, timeout: float = 6.0) -> list[dict[str, Any]] | None:
+    """Fetches the jobs of one run. Returns None when GitHub cannot be reached.
+
+    Never called on the webhook request path: the handler answers 200 first and
+    resolves the jobs on a background worker.
+    """
+    if not jobs_url.startswith("https://api.github.com/"):
+        return None
+    req = urllib.request.Request(
+        f"{jobs_url}?per_page=100",
+        method="GET",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "agy-webhook-hub",
+        },
+    )
+    if GITHUB_API_TOKEN:
+        req.add_header("Authorization", f"Bearer {GITHUB_API_TOKEN}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            parsed = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception:
+        return None
+    jobs = parsed.get("jobs") if isinstance(parsed, dict) else None
+    return [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else None
+
+
+def run_in_background(fn: Any) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def ascii_only(text: str) -> str:
+    return "".join(ch if 32 <= ord(ch) < 127 or ch == "\n" else " " for ch in text)
+
+
 def verify_sentry_signature(raw_body: bytes, header_val: str, secret: str) -> bool:
     if not header_val or not secret:
         return False
@@ -331,9 +536,17 @@ def check_shared_bearer(headers: Any, query_params: dict[str, list[str]], extra_
 
 
 class WebhookHubApp:
-    def __init__(self, store: WebhookLedgerStore, notify_fn: Any = push_lifelog_notification) -> None:
+    def __init__(
+        self,
+        store: WebhookLedgerStore,
+        notify_fn: Any = push_lifelog_notification,
+        jobs_fetch_fn: Any = fetch_workflow_jobs,
+        defer_fn: Any = run_in_background,
+    ) -> None:
         self.store = store
         self.notify_fn = notify_fn
+        self.jobs_fetch_fn = jobs_fetch_fn
+        self.defer_fn = defer_fn
 
     def handle_paddle(self, raw_body: bytes, headers: Any, query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
         sig = headers.get("Paddle-Signature") or ""
@@ -487,24 +700,140 @@ class WebhookHubApp:
             summary=f"GitHub {gh_event} on {repo}",
             payload=payload,
         )
-        if gh_event == "workflow_run":
-            wf = payload.get("workflow_run") or {}
-            conclusion = str(wf.get("conclusion") or "").lower()
-            branch = str(wf.get("head_branch") or "")
-            wf_name = str(wf.get("name") or "CI")
-            fp = f"gh_ci:{repo}:{branch}:{wf_name}"
-            if branch in {"main", "master"} and conclusion == "failure":
-                if self.store.should_alert_incident(fingerprint=fp, source="github", new_status="down", title=wf_name):
-                    self.notify_fn(
-                        f"CI Failed ({repo})",
-                        f"Workflow {wf_name} failed on {branch}.",
-                        "ops",
-                        "warning",
-                    )
-            elif branch in {"main", "master"} and conclusion == "success":
-                if self.store.should_alert_incident(fingerprint=fp, source="github", new_status="up", title=wf_name):
-                    self.notify_fn(f"CI Recovered ({repo})", f"Workflow {wf_name} is green on {branch}.", "ops", "info")
-        return 200, {"ok": True, "inserted": inserted}
+        verdict = ""
+        if gh_event == "workflow_job":
+            self.remember_workflow_job(payload, repo)
+        elif gh_event == "workflow_run":
+            verdict = self.process_workflow_run(payload, repo)
+        resp: dict[str, Any] = {"ok": True, "inserted": inserted}
+        if verdict:
+            resp["ci"] = verdict
+        return 200, resp
+
+    def remember_workflow_job(self, payload: dict[str, Any], repo: str) -> None:
+        """Stores a finished job outcome so the later `workflow_run` needs no API call."""
+        job = payload.get("workflow_job") or {}
+        run_id = str(job.get("run_id") or "")
+        if not run_id or str(job.get("status") or "").lower() != "completed":
+            return
+        attempt = int(job.get("run_attempt") or 1)
+        flat = normalize_ci_job(job)
+        flat["job_id"] = str(job.get("id") or flat["name"])
+        self.store.record_ci_job(run_id=run_id, run_attempt=attempt, job=flat)
+
+        if not ci_job_is_real_failure(flat):
+            return
+        # Deliveries can overtake each other. If the run was already judged an
+        # infrastructure failure and a genuinely failing job only shows up now,
+        # page on this delivery instead of staying silent for good.
+        silenced = self.store.get_event_payload(f"gh_ci_silent:{repo}:{run_id}:{attempt}")
+        if silenced:
+            self.alert_ci_failure(silenced, repo, f"Failing jobs: {flat['name']}.")
+
+    def process_workflow_run(self, payload: dict[str, Any], repo: str) -> str:
+        """Decides whether a finished run is worth a push. Returns the verdict."""
+        wf = payload.get("workflow_run") or {}
+        status = str(wf.get("status") or "completed").lower()
+        if status != "completed":
+            return "pending"
+        branch = str(wf.get("head_branch") or "")
+        if branch not in CI_BRANCHES:
+            return "ignored_branch"
+
+        conclusion = str(wf.get("conclusion") or "").lower()
+        wf_name = str(wf.get("name") or "CI")
+        fingerprint = f"gh_ci:{repo}:{branch}:{wf_name}"
+
+        if conclusion == "success":
+            if self.store.should_alert_incident(
+                fingerprint=fingerprint, source="github", new_status="up", title=wf_name
+            ):
+                self.notify_fn(f"CI Recovered ({repo})", f"Workflow {wf_name} is green on {branch}.", "ops", "info")
+                return "recovered"
+            return "quiet_success"
+
+        if conclusion not in {"failure", "startup_failure", "timed_out"}:
+            return "ignored_conclusion"
+
+        run_id = str(wf.get("id") or "")
+        attempt = int(wf.get("run_attempt") or 1)
+        jobs = extract_payload_ci_jobs(payload) or self.store.get_ci_jobs(run_id, attempt) or None
+        verdict, reason = classify_workflow_run_failure(wf, jobs)
+
+        if verdict == "real":
+            self.alert_ci_failure(payload, repo, reason)
+            return "real"
+        if verdict == "infrastructure":
+            self.remember_silenced_run(payload, repo, reason)
+            return "infrastructure"
+
+        # Nothing conclusive in the delivery. Answer the webhook now and resolve
+        # the jobs on a worker, so GitHub never waits on api.github.com.
+        jobs_url = str(wf.get("jobs_url") or "")
+        self.defer_fn(lambda: self.resolve_ci_failure(payload, repo, jobs_url))
+        return "deferred"
+
+    def resolve_ci_failure(self, payload: dict[str, Any], repo: str, jobs_url: str) -> str:
+        """Background step: ask GitHub for the jobs, then decide once."""
+        wf = payload.get("workflow_run") or {}
+        try:
+            jobs = self.jobs_fetch_fn(jobs_url) if jobs_url else None
+        except Exception:
+            jobs = None
+        if jobs is None:
+            self.alert_ci_failure(payload, repo, "Job outcomes unavailable, open the run to see why.")
+            return "real"
+        verdict, reason = classify_workflow_run_failure(wf, jobs)
+        if verdict == "infrastructure":
+            self.remember_silenced_run(payload, repo, reason)
+            return "infrastructure"
+        self.alert_ci_failure(payload, repo, reason)
+        return "real"
+
+    def remember_silenced_run(self, payload: dict[str, Any], repo: str, reason: str) -> None:
+        """Keeps a silenced run around so a late failing job can still page."""
+        wf = payload.get("workflow_run") or {}
+        run_id = str(wf.get("id") or "")
+        attempt = int(wf.get("run_attempt") or 1)
+        self.store.record_event(
+            event_uid=f"gh_ci_silent:{repo}:{run_id}:{attempt}",
+            source="github",
+            event_type="ci_infrastructure_failure",
+            product_slug=repo,
+            severity="info",
+            summary=f"Silenced infrastructure failure for {repo} run {run_id}: {reason}",
+            payload=payload,
+        )
+
+    def alert_ci_failure(self, payload: dict[str, Any], repo: str, reason: str) -> bool:
+        """One push per run attempt, then one push per workflow per cooldown."""
+        wf = payload.get("workflow_run") or {}
+        branch = str(wf.get("head_branch") or "main")
+        wf_name = str(wf.get("name") or "CI")
+        run_id = str(wf.get("id") or "")
+        attempt = int(wf.get("run_attempt") or 1)
+        fingerprint = f"gh_ci:{repo}:{branch}:{wf_name}"
+
+        if not self.store.record_event(
+            event_uid=f"gh_ci_alert:{repo}:{run_id}:{attempt}",
+            source="github",
+            event_type="ci_failure_alert",
+            product_slug=repo,
+            severity="warning",
+            summary=f"CI failure alert for {repo} run {run_id} attempt {attempt}",
+            payload={"run_id": run_id, "attempt": attempt, "reason": reason},
+        ):
+            return False
+        if not self.store.should_alert_incident(
+            fingerprint=fingerprint, source="github", new_status="down", title=wf_name
+        ):
+            return False
+
+        attempt_note = f" Attempt {attempt}." if attempt > 1 else ""
+        url = str(wf.get("html_url") or "")
+        body = ascii_only(f"Workflow {wf_name} failed on {branch}.{attempt_note} {reason} {url}".strip())
+        self.notify_fn(f"CI Failed ({repo})", body, "ops", "warning")
+        return True
 
     def handle_uptime(self, raw_body: bytes, headers: Any, query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
         if not check_shared_bearer(headers, query):
