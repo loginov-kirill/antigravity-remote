@@ -190,8 +190,13 @@ class CloudOpsStackTests(unittest.TestCase):
         for dom_id in required_ids:
             self.assertIn(f'id="{dom_id}"', html)
 
-        # Theme-aware Shadow DOM HQ dock
-        dock_js = (CLOUD_DIR / "hq-hub" / "dock.js").read_text(encoding="utf-8")
+        # Theme-aware Shadow DOM HQ dock. The folder is the owner's personal board
+        # registry and is deliberately not in the repository, so a clone without it
+        # skips this rather than failing.
+        dock_path = CLOUD_DIR / "hq-hub" / "dock.js"
+        if not dock_path.exists():
+            self.skipTest("hq-hub is a local-only dashboard")
+        dock_js = dock_path.read_text(encoding="utf-8")
         for token in (
             "#181b21",
             "#111317",

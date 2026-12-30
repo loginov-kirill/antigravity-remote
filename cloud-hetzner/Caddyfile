@@ -5,7 +5,10 @@
 # - Disables buffering (`flush_interval -1`) for real-time SSE (`/api/stream`, `/api/events`)
 # - Proxies `/lifelog/*` to `lifelog_daemon.py` on `127.0.0.1:17420`
 # - Serves private Tailscale-only `hq.solotounicorn.com` & `*.hq.solotounicorn.com`
-#   with real Let's Encrypt DNS-01 wildcard TLS bound strictly to `{$HQ_BIND_ADDR}`
+#   with real Let's Encrypt DNS-01 wildcard TLS bound strictly to this host's
+#   Tailscale address. Set HQ_BIND_ADDR (the 100.x address) and HQ_TAILNET_HOST
+#   (the MagicDNS name) in Caddy's environment: a tailnet address and machine
+#   name are a map of a private network and do not belong in a public file.
 # ==============================================================================
 
 (hq_private_tls) {

@@ -12,5 +12,7 @@ All user-facing text, comments, docstrings, and documentation across every targe
 - Keep `LazyVStack` as the direct root child of `ScrollView` on iOS with section- and phase-namespaced `Equatable` row IDs.
 - Always consult `LESSONS_LEARNED.md` at the start of every session and append concrete root-cause learnings whenever fixing bugs or subtle platform edge cases.
 
-## 4. Keep `hq.solotounicorn.com` Integrations Registry Up to Date
-- Whenever a new active third-party service or SaaS integration is connected to Kirill's founder stack, add its dashboard entry (name, URL, category, description, and connected projects — zero secrets or PII) to `cloud-hetzner/hq-hub/index.html` (`INTEGRATIONS`) and sync it live to `agy-cloud:/srv/hq-boards/hq/index.html`.
+## 4. Nothing That Describes the Owner's Private Life Goes in This Repository
+- This repository is public. The rules above cover tokens, IDs and home paths, and those have held. Prose is the gap: a description can expose as much as a secret.
+- Never commit anything that names or describes where the owner lives or is moving to, his finances, taxes, health, fitness, contact network, job search, prices, vendor accounts, personal projects, scheduled personal jobs, or any other person by name. The private board registry lives in `cloud-hetzner/hq-hub/`, which is untracked on purpose; keep it there and sync it to the server from the local copy.
+- Never commit a device UDID, a Tailscale address, a tailnet or machine name, or a hostname that points at a personal machine. Use an environment placeholder and an untracked local file, the way `scripts/agy-phone-install.sh` reads `~/.config/agy/phone.env`.

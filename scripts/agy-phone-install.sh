@@ -32,6 +32,15 @@ BUNDLE_ID="com.solotounicorn.AntigravityRemote"
 PIN_ROOT="$REPO_ROOT/antigravity-watch/build/phone-pins"
 OTA_ROOT="${AGY_OTA_ROOT:-$HOME/.agy-ota}"
 OTA_PORT="${AGY_OTA_PORT:-8443}"
+
+# A device UDID is a permanent hardware identifier that cannot be rotated, so it
+# does not belong in a public repository. It lives in an untracked local file,
+# or in the environment.
+PHONE_ENV_FILE="${AGY_PHONE_ENV:-$HOME/.config/agy/phone.env}"
+if [ -z "${AGY_PHONE_UDID:-}" ] && [ -f "$PHONE_ENV_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$PHONE_ENV_FILE"
+fi
 PHONE_UDID="${AGY_PHONE_UDID:-}"
 TS_BIN="${AGY_TAILSCALE_BIN:-/Applications/Tailscale.app/Contents/MacOS/Tailscale}"
 LIFELOG_API="${LIFELOG_API_URL:-http://127.0.0.1:17420}"
@@ -48,8 +57,20 @@ ts() { TAILSCALE_BE_CLI=1 "$TS_BIN" "$@"; }
 
 # ---------------------------------------------------------------- device state
 
+# Every device operation needs the UDID, and an empty one fails deep inside
+# devicectl with nothing a reader can act on.
+require_udid() {
+  [ -n "$PHONE_UDID" ] && return 0
+  log "ERROR: no device UDID."
+  log "Find it with: xcrun devicectl list devices"
+  log "Then save it:  mkdir -p ~/.config/agy && echo AGY_PHONE_UDID=<udid> > ~/.config/agy/phone.env"
+  log "Or pass it in: AGY_PHONE_UDID=<udid> $0 <command>"
+  exit 2
+}
+
 # Prints "transport tunnel name" for the phone, or "absent - -".
 device_state() {
+  [ -z "$PHONE_UDID" ] && { echo "absent - -"; return 0; }
   local json
   json="$(mktemp -t agydev)" || return 1
   if ! xcrun devicectl list devices --json-output "$json" >/dev/null 2>&1; then
@@ -154,6 +175,7 @@ cmd_install() {
     log "phone is not reachable (transport=$transport). Try '$0 watch' or '$0 ota'."
     return 2
   fi
+  require_udid
   log "installing $(basename "$pin") over $transport"
   xcrun devicectl device install app --device "$PHONE_UDID" "$pin/$APP_NAME" || {
     log "install failed over $transport"
@@ -344,7 +366,7 @@ cmd_status() {
   transport="$(echo "$state" | awk '{print $1}')"
   tunnel="$(echo "$state" | awk '{print $2}')"
 
-  echo "phone $PHONE_UDID"
+  echo "phone ${PHONE_UDID:-not set, see ~/.config/agy/phone.env}"
   echo "  CoreDevice transport : $transport (tunnel $tunnel)"
 
   local wifi_adv=no
