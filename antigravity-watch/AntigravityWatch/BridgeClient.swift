@@ -76,6 +76,13 @@ final class BridgeClient: NSObject, ObservableObject {
         }
     }
 
+    /// `true` when no Mac has ever been stored here, either typed in or mirrored from the iPhone.
+    /// Reading it must not write: every credential setter persists to UserDefaults and the widget store.
+    var isUnpaired: Bool {
+        let stored = [hostAddress, tailscaleAddress, remoteURL, cloudFallbackURL, authToken]
+        return stored.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     @Published var isUsingInternet = false
     @Published var isUsingCloudFallback = false
     @Published var isConnected = false
@@ -437,7 +444,7 @@ final class BridgeClient: NSObject, ObservableObject {
         guard !candidates.isEmpty else {
             isConnected = false
             isUsingCloudFallback = false
-            lastError = "No Mac address set"
+            lastError = "No Mac paired yet"
             return
         }
 

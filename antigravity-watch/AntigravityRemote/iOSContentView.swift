@@ -1226,6 +1226,7 @@ struct iOSContentView: View {
     @State private var showLivePreviewsHub = false
     @State private var showSettings = false
     @State private var showQRScanner = false
+    @State private var showPairingSheet = false
     @State private var newChatRequest: NewChatSheetRequest? = nil
     @AppStorage("isPinnedSectionExpanded") private var isPinnedSectionExpanded: Bool = true
     @AppStorage("isAutomationsSectionExpanded") private var isAutomationsSectionExpanded: Bool = false
@@ -1624,590 +1625,570 @@ struct iOSContentView: View {
         filteredProjects.filter { $0.isAutomation }
     }
 
-    var body: some View {
-        NavigationStack(path: $navPath) {
-            ZStack {
-                AGYTheme.bg
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if showSearch {
-                            closeSearch()
+    private var homeContentStack: some View {
+        ZStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                // Pairing confirmation toast
+                if let notice = client.pairingNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "qrcode")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                        Text(notice)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AGYTheme.textPrimary)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(Color.green.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                }
+
+                // Offline diagnostic banner, branched so "never paired" never reads as
+                // "waiting for a Mac" (there is no Mac to wait for).
+                if !client.isConnected {
+                    if client.isUnpaired {
+                        notPairedBanner
+                            .padding(.horizontal, 14)
+                            .padding(.top, 10)
+                    } else {
+                        unreachableMacBanner
+                            .padding(.horizontal, 14)
+                            .padding(.top, 10)
+                    }
+                } else if client.isUsingCloudFallback {
+                    CloudFallbackBannerView()
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                }
+
+                if selectedTab == .active {
+                    activeLabelFilterStrip
+
+                    if activeLabelFilter != .all {
+                        activeLabeledSectionContentView
+                    } else {
+                        savedDraftNotesSectionView
+
+                        let liveChats = filteredLiveChats
+                        let completedChats = filteredCompletedChats
+
+                        // Active running / waiting / background agents
+                        if !liveChats.isEmpty || completedChats.isEmpty {
+                        Text(liveChats.isEmpty ? "Active" : "Active (\(liveChats.count))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .padding(.bottom, 4)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if showSearch { closeSearch() }
+                            }
+
+                        if liveChats.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption)
+                                    .foregroundStyle(AGYTheme.textMuted)
+                                Text(client.isConnected ? "No active agents" : disconnectedListPlaceholder)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(AGYTheme.textMuted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if showSearch { closeSearch() }
+                            }
+                        } else {
+                            let liveEntries = liveChats.map { SectionedChatRowItem(section: "live", chat: $0) }
+                            ForEach(liveEntries) { entry in
+                                let chat = entry.chat
+                                SwipeableChatRow(
+                                    onTap: { openChat(chat) },
+                                    onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
+                                    onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
+                                    pinTitle: chat.pinned ? "Unpin" : "Pin",
+                                    pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
+                                ) {
+                                    flatChatRow(chat: chat, showProject: true)
+                                }
+
+                                Rectangle()
+                                    .fill(AGYTheme.divider)
+                                    .frame(height: 1)
+                                    .padding(.leading, 16)
+                            }
                         }
                     }
 
-                VStack(spacing: 0) {
-                    // Custom sleek top header bar matching Antigravity mobile
-                    topHeaderBar
-
-                    // Sleek matte-dark 3-tab switcher: Active | Projects | Analytics (tap + Apple-style press & slide)
-                    DraggableBrowseTabSwitcher(
-                        selectedTab: $selectedTab,
-                        activeCount: client.activeCount,
-                        waitingCount: client.waitingCount,
-                        completedCount: client.completedCount,
-                        onTouchEnd: { didChange in
-                            if showSearch {
-                                if searchText.isEmpty || !didChange {
-                                    closeSearch()
-                                } else {
-                                    isSearchFocused = false
-                                    dismissKeyboard()
-                                }
-                            }
-                        }
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 8)
-
-                    WalkAndTalkLiveBannerContainer()
-
-                    if showSearch {
+                    // Unread completed agents (green)
+                    if !completedChats.isEmpty {
                         HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(AGYTheme.textSecondary)
-                            TextField("Search chats, projects and messages...", text: $searchText)
-                                .font(.subheadline)
-                                .foregroundStyle(AGYTheme.textPrimary)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .focused($isSearchFocused)
-                                .submitLabel(.search)
-                                .onSubmit {
-                                    isSearchFocused = false
-                                    let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard trimmed.count >= 2 else { return }
-                                    let eng = activeEngineFilter
-                                    Task { await client.searchChats(query: trimmed, engine: eng) }
-                                }
-                            if !searchText.isEmpty {
+                            Text("Completed (\(completedChats.count))")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.green.opacity(0.9))
+                            Spacer()
+                            if searchText.isEmpty {
                                 Button {
-                                    searchText = ""
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        client.markAllCompletedAsReadLocally()
+                                    }
                                 } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
+                                    Text("Mark all read")
+                                        .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(AGYTheme.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(AGYTheme.surface)
+                                        .clipShape(Capsule())
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(AGYTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal, 16)
+                        .padding(.top, liveChats.isEmpty ? 12 : 14)
+                        .padding(.bottom, 4)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            isSearchFocused = true
+                            if showSearch { closeSearch() }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+
+                        let completedEntries = completedChats.map { SectionedChatRowItem(section: "completed", chat: $0) }
+                        ForEach(completedEntries) { entry in
+                            let chat = entry.chat
+                            SwipeableChatRow(
+                                onTap: { openChat(chat) },
+                                onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
+                                onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
+                                pinTitle: chat.pinned ? "Unpin" : "Pin",
+                                pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
+                            ) {
+                                flatChatRow(chat: chat, showProject: true)
+                            }
+
+                            Rectangle()
+                                .fill(AGYTheme.divider)
+                                .frame(height: 1)
+                                .padding(.leading, 16)
+                        }
                     }
 
-                    Rectangle()
-                        .fill(AGYTheme.divider)
-                        .frame(height: 1)
+                    // Recent chats (infinite scroll down to the very first chat)
+                    let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isSearchingRecent = !trimmedSearch.isEmpty
+                    let scopedEngine = activeEngineFilter
+                    let recentList = filteredRecentChats
+                    let scopedTotal = max(client.recentChatsTotal(for: scopedEngine), recentList.count)
+                    let hasMoreScopedEngineRecent = (scopedEngine != nil)
+                        ? (client.hasMoreEngineRecentChats || (client.engineRecentChats.isEmpty && scopedTotal > recentList.count))
+                        : client.hasMoreRecentChats
+                    let isLoadingScopedRecent = (scopedEngine != nil)
+                        ? client.isLoadingEngineRecentChats
+                        : client.isLoadingMoreRecentChats
+                    if !recentList.isEmpty
+                        || (isSearchingRecent && client.isLoadingSearchedRecentChats)
+                        || (!isSearchingRecent && (isLoadingScopedRecent || hasMoreScopedEngineRecent)) {
+                        let recentHeaderText: String = {
+                            if isSearchingRecent {
+                                let total = max(client.searchedRecentTotal, recentList.count)
+                                return total > 0 ? "Recent (\(total))" : "Recent"
+                            }
+                            return scopedTotal > 0 ? "Recent (\(scopedTotal))" : "Recent"
+                        }()
+                        Text(recentHeaderText)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if showSearch { closeSearch() }
+                            }
 
-                    // Scrollable flat projects & chats tree (LazyVStack MUST be direct child of ScrollView for true lazy virtualization & infinite scroll)
-                    ZStack {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                            // Pairing confirmation toast
-                            if let notice = client.pairingNotice {
+                        let prefetchThresholdIndex = max(0, recentList.count - 10)
+                        let recentEntries = recentList.enumerated().map {
+                            SectionedChatRowItem(section: "recent", index: $0.offset, chat: $0.element)
+                        }
+
+                        ForEach(recentEntries) { entry in
+                            let chat = entry.chat
+                            SwipeableChatRow(
+                                onTap: { openChat(chat) },
+                                onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
+                                onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
+                                pinTitle: chat.pinned ? "Unpin" : "Pin",
+                                pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
+                            ) {
+                                flatChatRow(chat: chat, showProject: true)
+                            }
+                            .onAppear {
+                                guard entry.index >= prefetchThresholdIndex else { return }
+                                if isSearchingRecent {
+                                    if client.hasMoreSearchedRecentChats && !client.isLoadingSearchedRecentChats {
+                                        let q = trimmedSearch
+                                        let eng = scopedEngine
+                                        Task { await client.searchRecentChats(query: q, engine: eng, reset: false) }
+                                    }
+                                } else if let eng = scopedEngine {
+                                    if hasMoreScopedEngineRecent && !client.isLoadingEngineRecentChats {
+                                        let reset = client.engineRecentChats.isEmpty
+                                        Task { await client.loadEngineRecentChats(engine: eng, reset: reset) }
+                                    }
+                                } else if client.hasMoreRecentChats {
+                                    Task { _ = await client.loadMoreRecentChats() }
+                                }
+                            }
+
+                            Rectangle()
+                                .fill(AGYTheme.divider)
+                                .frame(height: 1)
+                                .padding(.leading, 16)
+                        }
+
+                        if isSearchingRecent {
+                            if client.isLoadingSearchedRecentChats || client.hasMoreSearchedRecentChats {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "qrcode")
+                                    Spacer()
+                                    ProgressView()
+                                        .tint(AGYTheme.textSecondary)
+                                        .scaleEffect(0.85)
+                                    Text("Searching chats...")
                                         .font(.caption)
-                                        .foregroundStyle(.green)
-                                    Text(notice)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(AGYTheme.textPrimary)
-                                    Spacer()
-                                }
-                                .padding(10)
-                                .background(Color.green.opacity(0.14))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .padding(.horizontal, 14)
-                                .padding(.top, 8)
-                            }
-
-                            // Offline diagnostic banner (auto-attaches without QR)
-                            if !client.isConnected {
-                                HStack(spacing: 8) {
-                                    if client.isAutoDiscovering {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    } else {
-                                        Image(systemName: "wifi.exclamationmark")
-                                            .font(.caption)
-                                            .foregroundStyle(.orange)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(client.isAutoDiscovering ? "Auto-discovering Mac tunnel..." : (client.lastError ?? "Waiting for Mac..."))
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(AGYTheme.textPrimary)
-                                        Text(
-                                            client.cloudBaseURLString.isEmpty
-                                                ? (client.remoteURL.isEmpty ? "Add Cloud Fallback URL in Settings for 24/7 offline runs" : client.remoteURL)
-                                                : "Probing Mac & 24/7 Cloud Fallback..."
-                                        )
-                                            .font(.caption2)
-                                            .foregroundStyle(AGYTheme.textSecondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                    Spacer()
-                                    Button("Reconnect") {
-                                        Task { await client.forceReconnectNow() }
-                                    }
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(AGYTheme.accent.opacity(0.2))
-                                    .foregroundStyle(AGYTheme.accent)
-                                    .clipShape(Capsule())
-                                }
-                                .padding(12)
-                                .background(AGYTheme.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .padding(.horizontal, 14)
-                                .padding(.top, 10)
-                            } else if client.isUsingCloudFallback {
-                                CloudFallbackBannerView()
-                                    .padding(.horizontal, 14)
-                                    .padding(.top, 10)
-                            }
-
-                            if selectedTab == .active {
-                                activeLabelFilterStrip
-
-                                if activeLabelFilter != .all {
-                                    activeLabeledSectionContentView
-                                } else {
-                                    savedDraftNotesSectionView
-
-                                    let liveChats = filteredLiveChats
-                                    let completedChats = filteredCompletedChats
-
-                                    // Active running / waiting / background agents
-                                    if !liveChats.isEmpty || completedChats.isEmpty {
-                                    Text(liveChats.isEmpty ? "Active" : "Active (\(liveChats.count))")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(AGYTheme.textSecondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .padding(.top, 12)
-                                        .padding(.bottom, 4)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            if showSearch { closeSearch() }
-                                        }
-
-                                    if liveChats.isEmpty {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: "sparkles")
-                                                .font(.caption)
-                                                .foregroundStyle(AGYTheme.textMuted)
-                                            Text(client.isConnected ? "No active agents" : "Connecting to Mac...")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(AGYTheme.textMuted)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 10)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            if showSearch { closeSearch() }
-                                        }
-                                    } else {
-                                        let liveEntries = liveChats.map { SectionedChatRowItem(section: "live", chat: $0) }
-                                        ForEach(liveEntries) { entry in
-                                            let chat = entry.chat
-                                            SwipeableChatRow(
-                                                onTap: { openChat(chat) },
-                                                onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
-                                                onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
-                                                pinTitle: chat.pinned ? "Unpin" : "Pin",
-                                                pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
-                                            ) {
-                                                flatChatRow(chat: chat, showProject: true)
-                                            }
-
-                                            Rectangle()
-                                                .fill(AGYTheme.divider)
-                                                .frame(height: 1)
-                                                .padding(.leading, 16)
-                                        }
-                                    }
-                                }
-
-                                // Unread completed agents (green)
-                                if !completedChats.isEmpty {
-                                    HStack(spacing: 8) {
-                                        Text("Completed (\(completedChats.count))")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Color.green.opacity(0.9))
-                                        Spacer()
-                                        if searchText.isEmpty {
-                                            Button {
-                                                withAnimation(.easeOut(duration: 0.18)) {
-                                                    client.markAllCompletedAsReadLocally()
-                                                }
-                                            } label: {
-                                                Text("Mark all read")
-                                                    .font(.system(size: 11, weight: .medium))
-                                                    .foregroundStyle(AGYTheme.textSecondary)
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 3)
-                                                    .background(AGYTheme.surface)
-                                                    .clipShape(Capsule())
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.top, liveChats.isEmpty ? 12 : 14)
-                                    .padding(.bottom, 4)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        if showSearch { closeSearch() }
-                                    }
-
-                                    let completedEntries = completedChats.map { SectionedChatRowItem(section: "completed", chat: $0) }
-                                    ForEach(completedEntries) { entry in
-                                        let chat = entry.chat
-                                        SwipeableChatRow(
-                                            onTap: { openChat(chat) },
-                                            onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
-                                            onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
-                                            pinTitle: chat.pinned ? "Unpin" : "Pin",
-                                            pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
-                                        ) {
-                                            flatChatRow(chat: chat, showProject: true)
-                                        }
-
-                                        Rectangle()
-                                            .fill(AGYTheme.divider)
-                                            .frame(height: 1)
-                                            .padding(.leading, 16)
-                                    }
-                                }
-
-                                // Recent chats (infinite scroll down to the very first chat)
-                                let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let isSearchingRecent = !trimmedSearch.isEmpty
-                                let scopedEngine = activeEngineFilter
-                                let recentList = filteredRecentChats
-                                let scopedTotal = max(client.recentChatsTotal(for: scopedEngine), recentList.count)
-                                let hasMoreScopedEngineRecent = (scopedEngine != nil)
-                                    ? (client.hasMoreEngineRecentChats || (client.engineRecentChats.isEmpty && scopedTotal > recentList.count))
-                                    : client.hasMoreRecentChats
-                                let isLoadingScopedRecent = (scopedEngine != nil)
-                                    ? client.isLoadingEngineRecentChats
-                                    : client.isLoadingMoreRecentChats
-                                if !recentList.isEmpty
-                                    || (isSearchingRecent && client.isLoadingSearchedRecentChats)
-                                    || (!isSearchingRecent && (isLoadingScopedRecent || hasMoreScopedEngineRecent)) {
-                                    let recentHeaderText: String = {
-                                        if isSearchingRecent {
-                                            let total = max(client.searchedRecentTotal, recentList.count)
-                                            return total > 0 ? "Recent (\(total))" : "Recent"
-                                        }
-                                        return scopedTotal > 0 ? "Recent (\(scopedTotal))" : "Recent"
-                                    }()
-                                    Text(recentHeaderText)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(AGYTheme.textSecondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .padding(.top, 14)
-                                        .padding(.bottom, 4)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            if showSearch { closeSearch() }
-                                        }
-
-                                    let prefetchThresholdIndex = max(0, recentList.count - 10)
-                                    let recentEntries = recentList.enumerated().map {
-                                        SectionedChatRowItem(section: "recent", index: $0.offset, chat: $0.element)
-                                    }
-
-                                    ForEach(recentEntries) { entry in
-                                        let chat = entry.chat
-                                        SwipeableChatRow(
-                                            onTap: { openChat(chat) },
-                                            onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
-                                            onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
-                                            pinTitle: chat.pinned ? "Unpin" : "Pin",
-                                            pinIcon: chat.pinned ? "pin.slash.fill" : "pin.fill"
-                                        ) {
-                                            flatChatRow(chat: chat, showProject: true)
-                                        }
-                                        .onAppear {
-                                            guard entry.index >= prefetchThresholdIndex else { return }
-                                            if isSearchingRecent {
-                                                if client.hasMoreSearchedRecentChats && !client.isLoadingSearchedRecentChats {
-                                                    let q = trimmedSearch
-                                                    let eng = scopedEngine
-                                                    Task { await client.searchRecentChats(query: q, engine: eng, reset: false) }
-                                                }
-                                            } else if let eng = scopedEngine {
-                                                if hasMoreScopedEngineRecent && !client.isLoadingEngineRecentChats {
-                                                    let reset = client.engineRecentChats.isEmpty
-                                                    Task { await client.loadEngineRecentChats(engine: eng, reset: reset) }
-                                                }
-                                            } else if client.hasMoreRecentChats {
-                                                Task { _ = await client.loadMoreRecentChats() }
-                                            }
-                                        }
-
-                                        Rectangle()
-                                            .fill(AGYTheme.divider)
-                                            .frame(height: 1)
-                                            .padding(.leading, 16)
-                                    }
-
-                                    if isSearchingRecent {
-                                        if client.isLoadingSearchedRecentChats || client.hasMoreSearchedRecentChats {
-                                            HStack(spacing: 8) {
-                                                Spacer()
-                                                ProgressView()
-                                                    .tint(AGYTheme.textSecondary)
-                                                    .scaleEffect(0.85)
-                                                Text("Searching chats...")
-                                                    .font(.caption)
-                                                    .foregroundStyle(AGYTheme.textMuted)
-                                                Spacer()
-                                            }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 14)
-                                            .task(id: "\(trimmedSearch)-\(scopedEngine?.rawValue ?? "all")-\(recentList.count)") {
-                                                if client.hasMoreSearchedRecentChats && !client.isLoadingSearchedRecentChats {
-                                                    await client.searchRecentChats(query: trimmedSearch, engine: scopedEngine, reset: false)
-                                                }
-                                            }
-                                        }
-                                    } else if let eng = scopedEngine {
-                                        if hasMoreScopedEngineRecent || client.isLoadingEngineRecentChats {
-                                            HStack(spacing: 8) {
-                                                Spacer()
-                                                ProgressView()
-                                                    .tint(AGYTheme.textSecondary)
-                                                    .scaleEffect(0.85)
-                                                Text("Loading \(eng.shortLabel) chats...")
-                                                    .font(.caption)
-                                                    .foregroundStyle(AGYTheme.textMuted)
-                                                Spacer()
-                                            }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 14)
-                                            .task(id: "\(client.isConnected)-\(eng.rawValue)-\(recentList.count)") {
-                                                if !client.isLoadingEngineRecentChats {
-                                                    let reset = client.engineRecentChats.isEmpty
-                                                    await client.loadEngineRecentChats(engine: eng, reset: reset)
-                                                }
-                                            }
-                                        } else if recentList.count > 20 {
-                                            Text("All chats loaded (\(recentList.count))")
-                                                .font(.caption2)
-                                                .foregroundStyle(AGYTheme.textMuted)
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 12)
-                                        }
-                                    } else if client.hasMoreRecentChats {
-                                        HStack(spacing: 8) {
-                                            Spacer()
-                                            if client.lastRecentLoadFailed && !client.isLoadingMoreRecentChats {
-                                                Button {
-                                                    client.triggerRecentPaginationRetry()
-                                                } label: {
-                                                    HStack(spacing: 6) {
-                                                        Image(systemName: "arrow.clockwise")
-                                                            .font(.caption2.weight(.semibold))
-                                                        Text("Load more chats")
-                                                            .font(.caption.weight(.medium))
-                                                    }
-                                                    .foregroundStyle(AGYTheme.accent)
-                                                    .padding(.horizontal, 12)
-                                                    .padding(.vertical, 6)
-                                                    .background(AGYTheme.surface)
-                                                    .clipShape(Capsule())
-                                                }
-                                                .buttonStyle(.plain)
-                                            } else {
-                                                ProgressView()
-                                                    .tint(AGYTheme.textSecondary)
-                                                    .scaleEffect(0.85)
-                                                Text("Loading chats...")
-                                                    .font(.caption)
-                                                    .foregroundStyle(AGYTheme.textMuted)
-                                            }
-                                            Spacer()
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 14)
-                                        .task(id: "\(client.isConnected)-\(recentList.count)-\(client.recentPaginationRetryTick)") {
-                                            var backoffNs: UInt64 = 1_500_000_000
-                                            while !Task.isCancelled && client.hasMoreRecentChats {
-                                                let countBefore = client.recentChats.count
-                                                let ok = await client.loadMoreRecentChats()
-                                                if Task.isCancelled || !client.hasMoreRecentChats {
-                                                    break
-                                                }
-                                                if ok && client.recentChats.count > countBefore {
-                                                    break
-                                                }
-                                                try? await Task.sleep(nanoseconds: backoffNs)
-                                                backoffNs = min(backoffNs * 2, 6_000_000_000)
-                                            }
-                                        }
-                                    } else if recentList.count > 20 {
-                                        Text("All chats loaded (\(recentList.count))")
-                                            .font(.caption2)
-                                            .foregroundStyle(AGYTheme.textMuted)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 12)
-                                    }
-                                }
-                                }
-                            } else if selectedTab == .projects {
-                                projectsEngineFilterStrip
-
-                                // Projects tab: collapsible Pinned section + collapsible project folders
-                                if !filteredPinnedChats.isEmpty {
-                                    pinnedSectionView
-                                }
-
-                                if filteredProjects.isEmpty && filteredPinnedChats.isEmpty {
-                                    Text(client.isConnected ? "No projects found" : "Connecting to Mac...")
-                                        .font(.footnote)
                                         .foregroundStyle(AGYTheme.textMuted)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 16)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            if showSearch { closeSearch() }
-                                        }
-                                } else {
-                                    ForEach(filteredRegularProjects) { project in
-                                        projectSectionView(project)
-                                    }
-                                    if !filteredAutomationProjects.isEmpty {
-                                        automationsSectionView(filteredAutomationProjects)
-                                    }
+                                    Spacer()
                                 }
-                            } else {
-                                // Analytics tab
-                                iOSAnalyticsView { chatId in
-                                    if let existing = client.chat(byId: chatId) {
-                                        openChat(existing)
-                                    } else if let top = client.analytics?.topChats.first(where: { $0.id == chatId }) {
-                                        let stub = WatchChatItem(
-                                            id: top.id,
-                                            title: top.title,
-                                            projectName: top.projectName,
-                                            projectId: "",
-                                            stepCount: top.steps,
-                                            activeSubagents: 0,
-                                            currentAction: "",
-                                            actionIcon: "bubble.left",
-                                            phase: "idle",
-                                            startedAt: top.lastModifiedAt,
-                                            lastModifiedAt: top.lastModifiedAt,
-                                            pendingQuestionText: nil
-                                        )
-                                        openChat(stub)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .task(id: "\(trimmedSearch)-\(scopedEngine?.rawValue ?? "all")-\(recentList.count)") {
+                                    if client.hasMoreSearchedRecentChats && !client.isLoadingSearchedRecentChats {
+                                        await client.searchRecentChats(query: trimmedSearch, engine: scopedEngine, reset: false)
                                     }
                                 }
                             }
-
-                            // Server-side full-text matches, always under the local hits
-                            // and identical on the Active and Projects tabs.
-                            if selectedTab != .analytics {
-                                allHistorySectionView
-                            }
-                        }
-                        .padding(.bottom, 24)
-                        }
-                        .background {
-                            if showSearch {
-                                Color.clear
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        closeSearch()
-                                    }
-                            }
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                        .refreshable {
-                            if selectedTab == .analytics {
-                                await client.fetchAnalytics(days: client.analyticsRangeDays, forceRefresh: true)
-                            } else {
-                                await client.refreshStatus()
-                            }
-                        }
-
-                        if showSearch && searchText.isEmpty {
-                            Color.black.opacity(0.22)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    closeSearch()
+                        } else if let eng = scopedEngine {
+                            if hasMoreScopedEngineRecent || client.isLoadingEngineRecentChats {
+                                HStack(spacing: 8) {
+                                    Spacer()
+                                    ProgressView()
+                                        .tint(AGYTheme.textSecondary)
+                                        .scaleEffect(0.85)
+                                    Text("Loading \(eng.shortLabel) chats...")
+                                        .font(.caption)
+                                        .foregroundStyle(AGYTheme.textMuted)
+                                    Spacer()
                                 }
-                                .simultaneousGesture(
-                                    DragGesture(minimumDistance: 10)
-                                        .onChanged { _ in
-                                            closeSearch()
-                                        }
-                                )
-                                .transition(.opacity)
-                        }
-
-                        if let notice = undoDoneNotice {
-                            VStack {
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .task(id: "\(client.isConnected)-\(eng.rawValue)-\(recentList.count)") {
+                                    if !client.isLoadingEngineRecentChats {
+                                        let reset = client.engineRecentChats.isEmpty
+                                        await client.loadEngineRecentChats(engine: eng, reset: reset)
+                                    }
+                                }
+                            } else if recentList.count > 20 {
+                                Text("All chats loaded (\(recentList.count))")
+                                    .font(.caption2)
+                                    .foregroundStyle(AGYTheme.textMuted)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                        } else if client.hasMoreRecentChats {
+                            HStack(spacing: 8) {
                                 Spacer()
-                                HStack(spacing: 10) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(Color.green)
-                                    Text("Marked Done")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(AGYTheme.textPrimary)
-                                    Text("· \(notice.title)")
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(AGYTheme.textSecondary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
+                                if client.lastRecentLoadFailed && !client.isLoadingMoreRecentChats {
                                     Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        withAnimation(.easeOut(duration: 0.18)) {
-                                            undoDoneNotice = nil
-                                        }
-                                        Task { _ = await client.setChatDone(chatId: notice.chatId, done: false) }
+                                        client.triggerRecentPaginationRetry()
                                     } label: {
-                                        Text("Undo")
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(.black)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(AGYTheme.accent)
-                                            .clipShape(Capsule())
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "arrow.clockwise")
+                                                .font(.caption2.weight(.semibold))
+                                            Text("Load more chats")
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .foregroundStyle(AGYTheme.accent)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(AGYTheme.surface)
+                                        .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
+                                } else {
+                                    ProgressView()
+                                        .tint(AGYTheme.textSecondary)
+                                        .scaleEffect(0.85)
+                                    Text("Loading chats...")
+                                        .font(.caption)
+                                        .foregroundStyle(AGYTheme.textMuted)
                                 }
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 9)
-                                .background(AGYTheme.surfaceElevated)
-                                .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
-                                .clipShape(Capsule())
-                                .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 12)
+                                Spacer()
                             }
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .task(id: "\(client.isConnected)-\(recentList.count)-\(client.recentPaginationRetryTick)") {
+                                var backoffNs: UInt64 = 1_500_000_000
+                                while !Task.isCancelled && client.hasMoreRecentChats {
+                                    let countBefore = client.recentChats.count
+                                    let ok = await client.loadMoreRecentChats()
+                                    if Task.isCancelled || !client.hasMoreRecentChats {
+                                        break
+                                    }
+                                    if ok && client.recentChats.count > countBefore {
+                                        break
+                                    }
+                                    try? await Task.sleep(nanoseconds: backoffNs)
+                                    backoffNs = min(backoffNs * 2, 6_000_000_000)
+                                }
+                            }
+                        } else if recentList.count > 20 {
+                            Text("All chats loaded (\(recentList.count))")
+                                .font(.caption2)
+                                .foregroundStyle(AGYTheme.textMuted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                    }
+                    }
+                } else if selectedTab == .projects {
+                    projectsEngineFilterStrip
+
+                    // Projects tab: collapsible Pinned section + collapsible project folders
+                    if !filteredPinnedChats.isEmpty {
+                        pinnedSectionView
+                    }
+
+                    if filteredProjects.isEmpty && filteredPinnedChats.isEmpty {
+                        Text(client.isConnected ? "No projects found" : disconnectedListPlaceholder)
+                            .font(.footnote)
+                            .foregroundStyle(AGYTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 16)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if showSearch { closeSearch() }
+                            }
+                    } else {
+                        ForEach(filteredRegularProjects) { project in
+                            projectSectionView(project)
+                        }
+                        if !filteredAutomationProjects.isEmpty {
+                            automationsSectionView(filteredAutomationProjects)
+                        }
+                    }
+                } else {
+                    // Analytics tab
+                    iOSAnalyticsView { chatId in
+                        if let existing = client.chat(byId: chatId) {
+                            openChat(existing)
+                        } else if let top = client.analytics?.topChats.first(where: { $0.id == chatId }) {
+                            let stub = WatchChatItem(
+                                id: top.id,
+                                title: top.title,
+                                projectName: top.projectName,
+                                projectId: "",
+                                stepCount: top.steps,
+                                activeSubagents: 0,
+                                currentAction: "",
+                                actionIcon: "bubble.left",
+                                phase: "idle",
+                                startedAt: top.lastModifiedAt,
+                                lastModifiedAt: top.lastModifiedAt,
+                                pendingQuestionText: nil
+                            )
+                            openChat(stub)
                         }
                     }
                 }
+
+                // Server-side full-text matches, always under the local hits
+                // and identical on the Active and Projects tabs.
+                if selectedTab != .analytics {
+                    allHistorySectionView
+                }
             }
+            .padding(.bottom, 24)
+            }
+            .background {
+                if showSearch {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            closeSearch()
+                        }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                if selectedTab == .analytics {
+                    await client.fetchAnalytics(days: client.analyticsRangeDays, forceRefresh: true)
+                } else {
+                    await client.refreshStatus()
+                }
+            }
+
+            if showSearch && searchText.isEmpty {
+                Color.black.opacity(0.22)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        closeSearch()
+                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 10)
+                            .onChanged { _ in
+                                closeSearch()
+                            }
+                    )
+                    .transition(.opacity)
+            }
+
+            if let notice = undoDoneNotice {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.green)
+                        Text("Marked Done")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AGYTheme.textPrimary)
+                        Text("· \(notice.title)")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(AGYTheme.textSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                undoDoneNotice = nil
+                            }
+                            Task { _ = await client.setChatDone(chatId: notice.chatId, done: false) }
+                        } label: {
+                            Text("Undo")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(AGYTheme.accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(AGYTheme.surfaceElevated)
+                    .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+                    .clipShape(Capsule())
+                    .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    private var homeRootStack: some View {
+        ZStack {
+            AGYTheme.bg
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if showSearch {
+                        closeSearch()
+                    }
+                }
+
+            VStack(spacing: 0) {
+                // Custom sleek top header bar matching Antigravity mobile
+                topHeaderBar
+
+                // Sleek matte-dark 3-tab switcher: Active | Projects | Analytics (tap + Apple-style press & slide)
+                DraggableBrowseTabSwitcher(
+                    selectedTab: $selectedTab,
+                    activeCount: client.activeCount,
+                    waitingCount: client.waitingCount,
+                    completedCount: client.completedCount,
+                    onTouchEnd: { didChange in
+                        if showSearch {
+                            if searchText.isEmpty || !didChange {
+                                closeSearch()
+                            } else {
+                                isSearchFocused = false
+                                dismissKeyboard()
+                            }
+                        }
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+
+                WalkAndTalkLiveBannerContainer()
+
+                if showSearch {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(AGYTheme.textSecondary)
+                        TextField("Search chats, projects and messages...", text: $searchText)
+                            .font(.subheadline)
+                            .foregroundStyle(AGYTheme.textPrimary)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($isSearchFocused)
+                            .submitLabel(.search)
+                            .onSubmit {
+                                isSearchFocused = false
+                                let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard trimmed.count >= 2 else { return }
+                                let eng = activeEngineFilter
+                                Task { await client.searchChats(query: trimmed, engine: eng) }
+                            }
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(AGYTheme.textSecondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(AGYTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        isSearchFocused = true
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                Rectangle()
+                    .fill(AGYTheme.divider)
+                    .frame(height: 1)
+
+                // Scrollable flat projects & chats tree (LazyVStack MUST be direct child of ScrollView for true lazy virtualization & infinite scroll)
+                homeContentStack
+            }
+        }
+    }
+
+    // Staged so no single expression carries the whole home modifier list:
+    // Xcode 16 cannot type-check the full chain as one expression.
+    private var homeStackWithSearchSync: some View {
+        homeRootStack
             .onChange(of: searchText) { _, newValue in
                 recentSearchDebounceTask?.cancel()
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2246,6 +2227,10 @@ struct iOSContentView: View {
                     iOSArchivedChatsView(navPath: $navPath)
                 }
             }
+    }
+
+    private var homeStackWithSheets: some View {
+        homeStackWithSearchSync
             .onChange(of: navPath) { oldPath, newPath in
                 if let pendingId = client.pendingDeepLinkChatId,
                    !pendingId.isEmpty,
@@ -2277,6 +2262,9 @@ struct iOSContentView: View {
                     _ = client.applyPairingString(scanned)
                 }
             }
+            .sheet(isPresented: $showPairingSheet) {
+                iOSPairingView(isSheet: true)
+            }
             .sheet(item: $newChatRequest) { request in
                 iOSNewChatSheet(
                     initialProjectId: request.projectId,
@@ -2286,6 +2274,10 @@ struct iOSContentView: View {
                     client.pendingSharedPrompt = nil
                 }
             }
+    }
+
+    private var homeStackWithDeepLinks: some View {
+        homeStackWithSheets
             .onChange(of: client.pendingDeepLinkChatId) { _, targetId in
                 guard let targetId, !targetId.isEmpty else { return }
                 openDeepLinkedChat(chatId: targetId)
@@ -2325,6 +2317,10 @@ struct iOSContentView: View {
                     }
                 }
             }
+    }
+
+    private var homeStackWithLifecycle: some View {
+        homeStackWithDeepLinks
             .onChange(of: client.pendingGoHome) { _, shouldGoHome in
                 if shouldGoHome {
                     handlePendingGoHome()
@@ -2355,6 +2351,11 @@ struct iOSContentView: View {
                     showLivePreviewsHub = true
                 }
             }
+    }
+
+    var body: some View {
+        NavigationStack(path: $navPath) {
+            homeStackWithLifecycle
         }
     }
 
@@ -2490,12 +2491,111 @@ struct iOSContentView: View {
         }
     }
 
+    /// Shown on a fresh install, where there is no address to connect to at all.
+    private var notPairedBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "laptopcomputer.slash")
+                .font(.system(size: 14))
+                .foregroundStyle(AGYTheme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("No Mac paired yet")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AGYTheme.textPrimary)
+                Text("Connect the Mac running Antigravity HUD to see and steer its agents.")
+                    .font(.caption2)
+                    .foregroundStyle(AGYTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("Connect") {
+                showPairingSheet = true
+            }
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(AGYTheme.accent.opacity(0.2))
+            .foregroundStyle(AGYTheme.accent)
+            .clipShape(Capsule())
+        }
+        .padding(12)
+        .background(AGYTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// Second line of the unreachable banner: the endpoint being tried, or what is missing.
+    private var unreachableMacDetail: String {
+        if !client.cloudBaseURLString.isEmpty {
+            return "Probing Mac & 24/7 Cloud Fallback..."
+        }
+        if !client.remoteURL.isEmpty {
+            return client.remoteURL
+        }
+        return "Add Cloud Fallback URL in Settings for 24/7 offline runs"
+    }
+
+    /// Shown when a Mac is paired but is asleep, off, or out of reach right now.
+    private var unreachableMacBanner: some View {
+        HStack(spacing: 8) {
+            if client.isAutoDiscovering {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(client.isAutoDiscovering ? "Auto-discovering Mac tunnel..." : (client.lastError ?? "Waiting for Mac..."))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AGYTheme.textPrimary)
+                Text(unreachableMacDetail)
+                    .font(.caption2)
+                    .foregroundStyle(AGYTheme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button("Reconnect") {
+                Task { await client.forceReconnectNow() }
+            }
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(AGYTheme.accent.opacity(0.2))
+            .foregroundStyle(AGYTheme.accent)
+            .clipShape(Capsule())
+        }
+        .padding(12)
+        .background(AGYTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// Placeholder for the empty Active and Projects lists. Claiming to be connecting is only true
+    /// once an address exists.
+    private var disconnectedListPlaceholder: String {
+        client.isUnpaired ? "No Mac paired yet" : "Connecting to Mac..."
+    }
+
+    /// Header pill caption. A bare "offline" tells a new user nothing, so before the first pairing
+    /// the pill says what tapping it is for.
+    private var headerPillLabel: String {
+        if client.isConnected {
+            return client.isUsingCloudFallback ? "Cloud · \(client.hostName)" : client.hostName
+        }
+        return client.isUnpaired ? "Connect a Mac" : "offline"
+    }
+
     private var topHeaderBar: some View {
         HStack(spacing: 10) {
             // Host connection pill
             Button {
                 if showSearch { closeSearch() }
-                showSettings = true
+                // Before the first pairing, Settings is the wrong destination: the pairing screen is.
+                if client.isUnpaired {
+                    showPairingSheet = true
+                } else {
+                    showSettings = true
+                }
             } label: {
                 HStack(spacing: 7) {
                     Circle()
@@ -2510,11 +2610,7 @@ struct iOSContentView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(AGYTheme.accent)
                     }
-                    Text(
-                        client.isConnected
-                            ? (client.isUsingCloudFallback ? "Cloud · \(client.hostName)" : client.hostName)
-                            : "offline"
-                    )
+                    Text(headerPillLabel)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(AGYTheme.textPrimary)
                         .lineLimit(1)
@@ -3902,37 +3998,41 @@ struct iOSNewChatSheet: View {
         return list
     }
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AGYTheme.bg.ignoresSafeArea()
+    private var newChatRootStack: some View {
+        ZStack {
+            AGYTheme.bg.ignoresSafeArea()
 
-                VStack(alignment: .leading, spacing: 12) {
-                    // 1-Tap Runtime Engine Switcher (Antigravity <-> Claude Code)
-                    engineSwitcherBar
+            VStack(alignment: .leading, spacing: 12) {
+                // 1-Tap Runtime Engine Switcher (Antigravity <-> Claude Code)
+                engineSwitcherBar
 
-                    projectPickerSection
+                projectPickerSection
 
-                    newChatComposerToolbar
+                newChatComposerToolbar
 
-                    newChatAttachmentsStrip
+                newChatAttachmentsStrip
 
-                    newChatSlashCommandPopup
+                newChatSlashCommandPopup
 
-                    newChatSelectedCommandChip
+                newChatSelectedCommandChip
 
-                    cloudRuntimeNotice
+                cloudRuntimeNotice
 
-                    promptTextField
+                promptTextField
 
-                    errorTextLine
+                errorTextLine
 
-                    Spacer()
+                Spacer()
 
-                    submitChatButton
-                }
-                .padding(.top, 12)
+                submitChatButton
             }
+            .padding(.top, 12)
+        }
+    }
+
+    // Staged so no single expression carries the whole new-chat modifier list.
+    private var newChatWithChrome: some View {
+        newChatRootStack
             .navigationTitle("New Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3975,6 +4075,10 @@ struct iOSNewChatSheet: View {
                     }
                 }
             }
+    }
+
+    private var newChatWithDraftSync: some View {
+        newChatWithChrome
             .onChange(of: client.quickNewChatFocusTrigger) { _, _ in
                 if isInstantLaunch {
                     isInputFocused = true
@@ -4056,6 +4160,10 @@ struct iOSNewChatSheet: View {
                 )
                 Task { await client.fetchSlashCommands(projectId: newPid, engine: selectedEngine) }
             }
+    }
+
+    private var newChatWithPickers: some View {
+        newChatWithDraftSync
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
             .onChange(of: selectedPhotoItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
@@ -4074,6 +4182,11 @@ struct iOSNewChatSheet: View {
                 }
                 .ignoresSafeArea()
             }
+    }
+
+    var body: some View {
+        NavigationStack {
+            newChatWithPickers
         }
         .alert("Microphone Access Required", isPresented: $showMicPermissionAlert) {
             Button("Open Settings") {
@@ -5071,7 +5184,7 @@ struct iOSChatDetailView: View {
         }
     }
 
-    var body: some View {
+    private var chatBodyCore: some View {
         ZStack {
             AGYTheme.bg.ignoresSafeArea()
 
@@ -5105,330 +5218,365 @@ struct iOSChatDetailView: View {
                 composerCard
             }
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
-        .onChange(of: selectedPhotoItems) { _, newItems in
-            guard !newItems.isEmpty else { return }
-            Task { await loadPickedPhotos(newItems) }
-        }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            handleImportedFiles(result)
-        }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraCaptureView { image in
-                if let image {
-                    Task.detached(priority: .userInitiated) {
-                        guard let jpeg = image.jpegData(compressionQuality: 0.85) else { return }
-                        let thumb = makeDownsampledThumbnail(from: jpeg, maxPixelSize: 180) ?? image
-                        let name = "camera_\(Int(Date().timeIntervalSince1970)).jpg"
-                        await MainActor.run {
-                            pendingAttachments.append(PendingAttachment(name: name, data: jpeg, thumbnail: thumb))
-                            statusBanner = nil
-                        }
-                    }
-                }
-            }
-            .ignoresSafeArea()
-        }
-        .fullScreenCover(item: $previewMedia) { media in
-            AGYFullScreenImageSheet(media: media, gallery: previewGallery)
-        }
-        .sheet(isPresented: $showArtifactsDiffSheet, onDismiss: {
-            artifactsSheetTargetChatId = nil
-            artifactsSheetInitialName = nil
-        }) {
-            AGYArtifactsAndDiffSheet(
-                chatId: artifactsSheetTargetChatId ?? liveChat.id,
-                projectId: liveChat.projectId,
-                projectName: liveChat.projectName,
-                initialArtifactName: artifactsSheetInitialName,
-                onAddSelectedItemsToChat: { addedItems in
-                    for item in addedItems where !selectedListItems.contains(where: { $0.key == item.key }) {
-                        selectedListItems.append(item)
-                    }
-                    persistCurrentChatDraftState(immediate: true)
-                    bannerIsError = false
-                    let n = addedItems.count
-                    let msg = "Added \(n) item\(n == 1 ? "" : "s") to chat"
-                    statusBanner = msg
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                        if statusBanner == msg { statusBanner = nil }
-                    }
-                }
-            )
-        }
-        .sheet(isPresented: $showLivePreviewsHub) {
-            LivePreviewsHubSheet(sourceChatId: liveChat.id, sourceProjectId: liveChat.projectId)
-        }
-        .navigationTitle(liveChat.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    let targetEng = liveChat.resolvedEngine.opposite
-                    Button {
-                        Task { await performEngineHandoff() }
-                    } label: {
-                        Label(
-                            "Continue in \(targetEng.label)",
-                            systemImage: targetEng == .claudeCode ? "terminal.fill" : "sparkles"
-                        )
-                    }
-                    Divider()
-                    Button {
-                        Task {
-                            await client.openOnMac(chatId: liveChat.id, projectId: liveChat.projectId)
-                        }
-                    } label: {
-                        Label("Open on Mac", systemImage: "laptopcomputer")
-                    }
-                } label: {
-                    if isHandingOff {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(liveChat.isClaudeCode ? AGYTheme.accent : claudeBrandAccent)
-                    }
-                }
-                .disabled(isHandingOff)
-                .accessibilityLabel("Switch runtime engine")
-                Menu {
-                    ForEach(ChatColorTag.allCases) { tag in
-                        Button {
-                            let next = (liveChat.resolvedColorTag == tag) ? nil : tag.rawValue
-                            Task {
-                                let res = await client.setChatColor(chatId: liveChat.id, color: next)
-                                bannerIsError = !res.ok
-                                let msg = res.ok
-                                    ? (res.color != nil ? "Tagged \(tag.label)" : "Color cleared")
-                                    : (res.error ?? "Failed to update color")
-                                statusBanner = msg
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                                    if statusBanner == msg { statusBanner = nil }
-                                }
-                            }
-                        } label: {
-                            Label {
-                                Text(liveChat.resolvedColorTag == tag ? "\(tag.label) ✓" : tag.label)
-                            } icon: {
-                                Image(uiImage: tag.menuDotImage())
-                            }
-                        }
-                    }
-                    if liveChat.resolvedColorTag != nil {
-                        Divider()
-                        Button(role: .destructive) {
-                            Task {
-                                let res = await client.setChatColor(chatId: liveChat.id, color: nil)
-                                bannerIsError = !res.ok
-                                let msg = res.ok ? "Color cleared" : (res.error ?? "Failed to clear color")
-                                statusBanner = msg
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                                    if statusBanner == msg { statusBanner = nil }
-                                }
-                            }
-                        } label: {
-                            Label("Clear Color", systemImage: "xmark.circle")
-                        }
-                    }
-                } label: {
-                    if let tag = liveChat.resolvedColorTag {
-                        Image(systemName: "circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(tag.color)
-                    } else {
-                        Image(systemName: "tag")
-                            .font(.system(size: 14))
-                            .foregroundStyle(AGYTheme.textPrimary)
-                    }
-                }
-                .accessibilityLabel("Color tag")
+    }
+
+    @ToolbarContentBuilder
+    private var chatToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Menu {
+                let targetEng = liveChat.resolvedEngine.opposite
                 Button {
-                    Task {
-                        let res = await client.pinChat(chatId: liveChat.id, pinned: !liveChat.pinned)
-                        bannerIsError = !res.ok
-                        let msg = res.ok ? (res.pinned ? "Pinned" : "Unpinned") : (res.error ?? "Failed to update pin")
-                        statusBanner = msg
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                            if statusBanner == msg { statusBanner = nil }
-                        }
-                    }
+                    Task { await performEngineHandoff() }
                 } label: {
-                    Image(systemName: liveChat.pinned ? "pin.fill" : "pin")
-                        .font(.system(size: 14))
-                        .foregroundStyle(liveChat.pinned ? Color(red: 0.95, green: 0.62, blue: 0.16) : AGYTheme.textPrimary)
+                    Label(
+                        "Continue in \(targetEng.label)",
+                        systemImage: targetEng == .claudeCode ? "terminal.fill" : "sparkles"
+                    )
                 }
-                .accessibilityLabel(liveChat.pinned ? "Unpin chat" : "Pin chat")
-                Button {
-                    isComposerFocused = false
-                    dismissKeyboard()
-                    showLivePreviewsHub = true
-                } label: {
-                    Image(systemName: "network")
-                        .font(.system(size: 14))
-                        .foregroundStyle(client.localPortsCount > 0 ? Color(red: 0.24, green: 0.84, blue: 0.54) : AGYTheme.textPrimary)
-                }
-                .accessibilityLabel("Live Previews")
-                Button {
-                    isComposerFocused = false
-                    dismissKeyboard()
-                    artifactsSheetTargetChatId = nil
-                    artifactsSheetInitialName = nil
-                    showArtifactsDiffSheet = true
-                } label: {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 14))
-                }
+                Divider()
                 Button {
                     Task {
                         await client.openOnMac(chatId: liveChat.id, projectId: liveChat.projectId)
                     }
                 } label: {
-                    Image(systemName: "laptopcomputer")
-                        .font(.system(size: 14))
+                    Label("Open on Mac", systemImage: "laptopcomputer")
                 }
+            } label: {
+                if isHandingOff {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(liveChat.isClaudeCode ? AGYTheme.accent : claudeBrandAccent)
+                }
+            }
+            .disabled(isHandingOff)
+            .accessibilityLabel("Switch runtime engine")
+            Menu {
+                ForEach(ChatColorTag.allCases) { tag in
+                    Button {
+                        let next = (liveChat.resolvedColorTag == tag) ? nil : tag.rawValue
+                        Task {
+                            let res = await client.setChatColor(chatId: liveChat.id, color: next)
+                            bannerIsError = !res.ok
+                            let msg = res.ok
+                                ? (res.color != nil ? "Tagged \(tag.label)" : "Color cleared")
+                                : (res.error ?? "Failed to update color")
+                            statusBanner = msg
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                                if statusBanner == msg { statusBanner = nil }
+                            }
+                        }
+                    } label: {
+                        Label {
+                            Text(liveChat.resolvedColorTag == tag ? "\(tag.label) ✓" : tag.label)
+                        } icon: {
+                            Image(uiImage: tag.menuDotImage())
+                        }
+                    }
+                }
+                if liveChat.resolvedColorTag != nil {
+                    Divider()
+                    Button(role: .destructive) {
+                        Task {
+                            let res = await client.setChatColor(chatId: liveChat.id, color: nil)
+                            bannerIsError = !res.ok
+                            let msg = res.ok ? "Color cleared" : (res.error ?? "Failed to clear color")
+                            statusBanner = msg
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                                if statusBanner == msg { statusBanner = nil }
+                            }
+                        }
+                    } label: {
+                        Label("Clear Color", systemImage: "xmark.circle")
+                    }
+                }
+            } label: {
+                if let tag = liveChat.resolvedColorTag {
+                    Image(systemName: "circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(tag.color)
+                } else {
+                    Image(systemName: "tag")
+                        .font(.system(size: 14))
+                        .foregroundStyle(AGYTheme.textPrimary)
+                }
+            }
+            .accessibilityLabel("Color tag")
+            Button {
+                Task {
+                    let res = await client.pinChat(chatId: liveChat.id, pinned: !liveChat.pinned)
+                    bannerIsError = !res.ok
+                    let msg = res.ok ? (res.pinned ? "Pinned" : "Unpinned") : (res.error ?? "Failed to update pin")
+                    statusBanner = msg
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                        if statusBanner == msg { statusBanner = nil }
+                    }
+                }
+            } label: {
+                Image(systemName: liveChat.pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 14))
+                    .foregroundStyle(liveChat.pinned ? Color(red: 0.95, green: 0.62, blue: 0.16) : AGYTheme.textPrimary)
+            }
+            .accessibilityLabel(liveChat.pinned ? "Unpin chat" : "Pin chat")
+            Button {
+                isComposerFocused = false
+                dismissKeyboard()
+                showLivePreviewsHub = true
+            } label: {
+                Image(systemName: "network")
+                    .font(.system(size: 14))
+                    .foregroundStyle(client.localPortsCount > 0 ? Color(red: 0.24, green: 0.84, blue: 0.54) : AGYTheme.textPrimary)
+            }
+            .accessibilityLabel("Live Previews")
+            Button {
+                isComposerFocused = false
+                dismissKeyboard()
+                artifactsSheetTargetChatId = nil
+                artifactsSheetInitialName = nil
+                showArtifactsDiffSheet = true
+            } label: {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 14))
+            }
+            Button {
+                Task {
+                    await client.openOnMac(chatId: liveChat.id, projectId: liveChat.projectId)
+                }
+            } label: {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 14))
             }
         }
-        .onAppear {
-            client.currentlyViewedChatId = chat.id
-            client.confirmDeepLinkChatOpened(chat.id)
-            client.markCompletedAsSeenLocally(chatId: chat.id)
-            restoreSavedChatStateIfNeeded()
-            Task {
-                await client.fetchSlashCommands(projectId: liveChat.projectId, engine: liveChat.resolvedEngine)
-                if selectedSlashCommand == nil,
-                   let savedCmdName = client.chatDrafts[chat.id]?.slashCommandName {
-                    selectedSlashCommand = activeSlashCommands.first(where: { $0.name == savedCmdName })
-                }
+    }
+
+    // Staged so no single expression carries the whole chat detail modifier list:
+    // Xcode 16 cannot type-check the full 28-modifier chain as one expression.
+    private var chatBodyWithPickers: some View {
+        chatBodyCore
+            .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
+            .onChange(of: selectedPhotoItems) { _, newItems in
+                guard !newItems.isEmpty else { return }
+                Task { await loadPickedPhotos(newItems) }
             }
-            if messages.isEmpty {
-                if let inMem = client.cachedChatStream(for: chat.id) {
-                    messages = inMem.messages
-                    if liveChat.isWorking {
-                        liveThinking = inMem.liveThinking ?? ""
-                        liveTools = inMem.liveTools ?? []
-                    }
-                    queuedMessages = inMem.queuedMessages ?? []
-                    if liveChat.isWaiting {
-                        pendingQuestions = inMem.pendingQuestions ?? []
-                    }
-                    if !liveChat.isWorking {
-                        agentError = inMem.agentError
-                    }
-                    isLoading = inMem.messages.isEmpty && pendingQuestions.isEmpty && agentError == nil
-                } else {
-                    Task {
-                        if let diskStream = await client.loadCachedChatStreamAsync(for: chat.id),
-                           self.messages.isEmpty {
-                            self.messages = diskStream.messages
-                            if self.liveChat.isWorking {
-                                self.liveThinking = diskStream.liveThinking ?? ""
-                                self.liveTools = diskStream.liveTools ?? []
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                handleImportedFiles(result)
+            }
+            .fullScreenCover(isPresented: $showCamera) {
+                CameraCaptureView { image in
+                    if let image {
+                        Task.detached(priority: .userInitiated) {
+                            guard let jpeg = image.jpegData(compressionQuality: 0.85) else { return }
+                            let thumb = makeDownsampledThumbnail(from: jpeg, maxPixelSize: 180) ?? image
+                            let name = "camera_\(Int(Date().timeIntervalSince1970)).jpg"
+                            await MainActor.run {
+                                pendingAttachments.append(PendingAttachment(name: name, data: jpeg, thumbnail: thumb))
+                                statusBanner = nil
                             }
-                            self.queuedMessages = diskStream.queuedMessages ?? []
-                            if self.liveChat.isWaiting && self.pendingQuestions.isEmpty {
-                                self.pendingQuestions = diskStream.pendingQuestions ?? []
-                            }
-                            if !self.liveChat.isWorking && self.agentError == nil {
-                                self.agentError = diskStream.agentError
-                            }
-                            if !diskStream.messages.isEmpty || !self.pendingQuestions.isEmpty || self.agentError != nil {
-                                self.isLoading = false
+                        }
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            .fullScreenCover(item: $previewMedia) { media in
+                AGYFullScreenImageSheet(media: media, gallery: previewGallery)
+            }
+    }
+
+    private var chatBodyWithSheets: some View {
+        chatBodyWithPickers
+            .sheet(isPresented: $showArtifactsDiffSheet, onDismiss: {
+                artifactsSheetTargetChatId = nil
+                artifactsSheetInitialName = nil
+            }) {
+                AGYArtifactsAndDiffSheet(
+                    chatId: artifactsSheetTargetChatId ?? liveChat.id,
+                    projectId: liveChat.projectId,
+                    projectName: liveChat.projectName,
+                    initialArtifactName: artifactsSheetInitialName,
+                    onAddSelectedItemsToChat: { addedItems in
+                        for item in addedItems where !selectedListItems.contains(where: { $0.key == item.key }) {
+                            selectedListItems.append(item)
+                        }
+                        persistCurrentChatDraftState(immediate: true)
+                        bannerIsError = false
+                        let n = addedItems.count
+                        let msg = "Added \(n) item\(n == 1 ? "" : "s") to chat"
+                        statusBanner = msg
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                            if statusBanner == msg { statusBanner = nil }
+                        }
+                    }
+                )
+            }
+            .sheet(isPresented: $showLivePreviewsHub) {
+                LivePreviewsHubSheet(sourceChatId: liveChat.id, sourceProjectId: liveChat.projectId)
+            }
+    }
+
+    private var chatBodyWithChrome: some View {
+        chatBodyWithSheets
+            .navigationTitle(liveChat.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                chatToolbar
+            }
+    }
+
+    private var chatBodyWithLifecycle: some View {
+        chatBodyWithChrome
+            .onAppear {
+                client.currentlyViewedChatId = chat.id
+                client.confirmDeepLinkChatOpened(chat.id)
+                client.markCompletedAsSeenLocally(chatId: chat.id)
+                restoreSavedChatStateIfNeeded()
+                Task {
+                    await client.fetchSlashCommands(projectId: liveChat.projectId, engine: liveChat.resolvedEngine)
+                    if selectedSlashCommand == nil,
+                       let savedCmdName = client.chatDrafts[chat.id]?.slashCommandName {
+                        selectedSlashCommand = activeSlashCommands.first(where: { $0.name == savedCmdName })
+                    }
+                }
+                if messages.isEmpty {
+                    if let inMem = client.cachedChatStream(for: chat.id) {
+                        messages = inMem.messages
+                        if liveChat.isWorking {
+                            liveThinking = inMem.liveThinking ?? ""
+                            liveTools = inMem.liveTools ?? []
+                        }
+                        queuedMessages = inMem.queuedMessages ?? []
+                        if liveChat.isWaiting {
+                            pendingQuestions = inMem.pendingQuestions ?? []
+                        }
+                        if !liveChat.isWorking {
+                            agentError = inMem.agentError
+                        }
+                        isLoading = inMem.messages.isEmpty && pendingQuestions.isEmpty && agentError == nil
+                    } else {
+                        Task {
+                            if let diskStream = await client.loadCachedChatStreamAsync(for: chat.id),
+                               self.messages.isEmpty {
+                                self.messages = diskStream.messages
+                                if self.liveChat.isWorking {
+                                    self.liveThinking = diskStream.liveThinking ?? ""
+                                    self.liveTools = diskStream.liveTools ?? []
+                                }
+                                self.queuedMessages = diskStream.queuedMessages ?? []
+                                if self.liveChat.isWaiting && self.pendingQuestions.isEmpty {
+                                    self.pendingQuestions = diskStream.pendingQuestions ?? []
+                                }
+                                if !self.liveChat.isWorking && self.agentError == nil {
+                                    self.agentError = diskStream.agentError
+                                }
+                                if !diskStream.messages.isEmpty || !self.pendingQuestions.isEmpty || self.agentError != nil {
+                                    self.isLoading = false
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        .onChange(of: client.didRestoreDrafts) { _, restored in
-            if restored {
-                restoreSavedChatStateIfNeeded()
+            .onChange(of: client.didRestoreDrafts) { _, restored in
+                if restored {
+                    restoreSavedChatStateIfNeeded()
+                }
             }
-        }
-        .alert("Microphone Access Required", isPresented: $showMicPermissionAlert) {
-            Button("Open Settings") {
-                voiceRecorder.openAppSettings()
+            .alert("Microphone Access Required", isPresented: $showMicPermissionAlert) {
+                Button("Open Settings") {
+                    voiceRecorder.openAppSettings()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Enable microphone access in iPhone Settings to record voice messages.")
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Enable microphone access in iPhone Settings to record voice messages.")
-        }
-        .onChange(of: liveChat.phase) { _, newPhase in
-            if newPhase == "completed" {
-                client.markCompletedAsSeenLocally(chatId: chat.id)
+            .onChange(of: liveChat.phase) { _, newPhase in
+                if newPhase == "completed" {
+                    client.markCompletedAsSeenLocally(chatId: chat.id)
+                }
             }
-        }
-        .onChange(of: client.sceneActivationTick) { _, _ in
-            client.currentlyViewedChatId = chat.id
-            client.confirmDeepLinkChatOpened(chat.id)
-        }
-        .onChange(of: client.deepLinkNavigationRevision) { _, _ in
-            showLivePreviewsHub = false
-            showArtifactsDiffSheet = false
-            previewMedia = nil
-            showPhotoPicker = false
-            showCamera = false
-            showFileImporter = false
-            client.confirmDeepLinkChatOpened(chat.id)
-            Task {
-                await loadMessages(forceFresh: true)
+            .onChange(of: client.sceneActivationTick) { _, _ in
+                client.currentlyViewedChatId = chat.id
+                client.confirmDeepLinkChatOpened(chat.id)
             }
-        }
-        .onChange(of: draftText) { _, newValue in
-            if selectedSlashCommand == nil,
-               let promoted = extractTypedSlashCommand(from: newValue, commands: activeSlashCommands, requireTrailingWhitespace: true) {
-                selectedSlashCommand = promoted.command
-                draftText = promoted.remainder
-                return
+            .onChange(of: client.deepLinkNavigationRevision) { _, _ in
+                showLivePreviewsHub = false
+                showArtifactsDiffSheet = false
+                previewMedia = nil
+                showPhotoPicker = false
+                showCamera = false
+                showFileImporter = false
+                client.confirmDeepLinkChatOpened(chat.id)
+                Task {
+                    await loadMessages(forceFresh: true)
+                }
             }
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onChange(of: selectedSlashCommand) { _, _ in
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onChange(of: pendingAttachments) { _, _ in
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onChange(of: selectedListItems) { _, _ in
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onChange(of: selectingMessageIds) { _, _ in
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onChange(of: selectedOptionsByQ) { _, _ in
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onChange(of: writeInByQ) { _, _ in
-            persistCurrentChatDraftState(immediate: false)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            persistCurrentChatDraftState(immediate: true)
-        }
-        .onDisappear {
-            if voiceRecorder.isRecording {
-                voiceRecorder.cancelRecording()
+    }
+
+    private var chatBodyWithDraftSync: some View {
+        chatBodyWithLifecycle
+            .onChange(of: draftText) { _, newValue in
+                if selectedSlashCommand == nil,
+                   let promoted = extractTypedSlashCommand(from: newValue, commands: activeSlashCommands, requireTrailingWhitespace: true) {
+                    selectedSlashCommand = promoted.command
+                    draftText = promoted.remainder
+                    return
+                }
+                persistCurrentChatDraftState(immediate: false)
             }
-            persistCurrentChatDraftState(immediate: true)
-            if liveChat.isCompleted {
-                client.markCompletedAsSeenLocally(chatId: chat.id)
+            .onChange(of: selectedSlashCommand) { _, _ in
+                persistCurrentChatDraftState(immediate: false)
             }
-            if client.currentlyViewedChatId == chat.id {
-                client.currentlyViewedChatId = nil
+            .onChange(of: pendingAttachments) { _, _ in
+                persistCurrentChatDraftState(immediate: false)
             }
-        }
-        .task {
-            let needsFullFetch = messages.isEmpty || liveChat.isWorking || liveChat.isWaiting
-            await loadMessages(forceFresh: needsFullFetch)
-            Task { await client.refreshStatus() }
-            while !Task.isCancelled {
-                let isActive = liveChat.isWorking || liveChat.isWaiting || isOptimisticallyThinking || !liveThinking.isEmpty
-                let sleepNanos: UInt64 = isActive ? 850_000_000 : 2_500_000_000
-                try? await Task.sleep(nanoseconds: sleepNanos)
-                if Task.isCancelled { break }
-                await loadMessages(forceFresh: false)
+            .onChange(of: selectedListItems) { _, _ in
+                persistCurrentChatDraftState(immediate: false)
             }
-        }
+            .onChange(of: selectingMessageIds) { _, _ in
+                persistCurrentChatDraftState(immediate: false)
+            }
+            .onChange(of: selectedOptionsByQ) { _, _ in
+                persistCurrentChatDraftState(immediate: false)
+            }
+            .onChange(of: writeInByQ) { _, _ in
+                persistCurrentChatDraftState(immediate: false)
+            }
+    }
+
+    private var chatBodyWithTeardown: some View {
+        chatBodyWithDraftSync
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                persistCurrentChatDraftState(immediate: true)
+            }
+            .onDisappear {
+                if voiceRecorder.isRecording {
+                    voiceRecorder.cancelRecording()
+                }
+                persistCurrentChatDraftState(immediate: true)
+                if liveChat.isCompleted {
+                    client.markCompletedAsSeenLocally(chatId: chat.id)
+                }
+                if client.currentlyViewedChatId == chat.id {
+                    client.currentlyViewedChatId = nil
+                }
+            }
+            .task {
+                let needsFullFetch = messages.isEmpty || liveChat.isWorking || liveChat.isWaiting
+                await loadMessages(forceFresh: needsFullFetch)
+                Task { await client.refreshStatus() }
+                while !Task.isCancelled {
+                    let isActive = liveChat.isWorking || liveChat.isWaiting || isOptimisticallyThinking || !liveThinking.isEmpty
+                    let sleepNanos: UInt64 = isActive ? 850_000_000 : 2_500_000_000
+                    try? await Task.sleep(nanoseconds: sleepNanos)
+                    if Task.isCancelled { break }
+                    await loadMessages(forceFresh: false)
+                }
+            }
+    }
+
+    var body: some View {
+        chatBodyWithTeardown
     }
 
     @ViewBuilder
@@ -5708,87 +5856,93 @@ struct iOSChatDetailView: View {
         }
     }
 
-    private var messagesScroller: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 24)
-                    } else if messages.isEmpty {
-                        Text("No messages yet")
-                            .font(.caption)
-                            .foregroundStyle(AGYTheme.textMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 24)
-                    } else {
-                        if canLoadEarlierMessages {
-                            loadEarlierMessagesButton(proxy: proxy)
-                        }
-                        let lastAssistantMsgId = messages.last(where: {
-                            !$0.isUser && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        })?.id
-                        ForEach(messages) { msg in
-                            if msg.isUser {
-                                // Understated matte-dark user bubble (+ attached photos/files)
-                                userMessageRow(msg)
-                            } else {
-                                // Full-width flat editorial Markdown response (no bubble, just like Antigravity!)
-                                assistantMessageRow(msg, lastAssistantMsgId: lastAssistantMsgId)
-                            }
+    private func messagesScrollCore(proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if isLoading {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                } else if messages.isEmpty {
+                    Text("No messages yet")
+                        .font(.caption)
+                        .foregroundStyle(AGYTheme.textMuted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                } else {
+                    if canLoadEarlierMessages {
+                        loadEarlierMessagesButton(proxy: proxy)
+                    }
+                    let lastAssistantMsgId = messages.last(where: {
+                        !$0.isUser && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    })?.id
+                    ForEach(messages) { msg in
+                        if msg.isUser {
+                            // Understated matte-dark user bubble (+ attached photos/files)
+                            userMessageRow(msg)
+                        } else {
+                            // Full-width flat editorial Markdown response (no bubble, just like Antigravity!)
+                            assistantMessageRow(msg, lastAssistantMsgId: lastAssistantMsgId)
                         }
                     }
-
-                    // Live agent reasoning + active tools
-                    if shouldShowThinkingCard && !shouldShowThinkingAfterOutbox {
-                        liveThinkingCard
-                            .id("live-thinking")
-                    }
-
-                    // Interactive Pending Questions card (choose answer directly on iPhone!)
-                    if !pendingQuestions.isEmpty {
-                        pendingQuestionsCard
-                            .id("pending-questions-card")
-                    }
-
-                    // Agent Terminated Due to Error card + Retry button
-                    if let errInfo = effectiveAgentError {
-                        agentErrorRetryCard(errInfo)
-                            .id("agent-error-card")
-                    }
-
-                    // Queued messages
-                    if !queuedMessages.isEmpty {
-                        ForEach(queuedMessages) { q in
-                            queuedMessageBubble(q)
-                        }
-                    }
-
-                    // Local Outbox (sending / unsent messages preserved across disconnects)
-                    if !chatOutbox.isEmpty {
-                        ForEach(chatOutbox) { outMsg in
-                            outboxBubbleView(outMsg)
-                                .id("outbox-\(outMsg.id.uuidString)")
-                        }
-                    }
-
-                    // Optimistic Thinking card immediately below newly sent message
-                    if shouldShowThinkingAfterOutbox {
-                        liveThinkingCard
-                            .id("live-thinking")
-                    }
-
-                    // Zero-height tail target for the jump-to-bottom button
-                    Color.clear
-                        .frame(height: 1)
-                        .id(AGYChatBottomAnchorID)
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 14)
-                .padding(.vertical, 10)
-                .background(AGYScrollViewIntrospector(controller: scrollController))
+
+                // Live agent reasoning + active tools
+                if shouldShowThinkingCard && !shouldShowThinkingAfterOutbox {
+                    liveThinkingCard
+                        .id("live-thinking")
+                }
+
+                // Interactive Pending Questions card (choose answer directly on iPhone!)
+                if !pendingQuestions.isEmpty {
+                    pendingQuestionsCard
+                        .id("pending-questions-card")
+                }
+
+                // Agent Terminated Due to Error card + Retry button
+                if let errInfo = effectiveAgentError {
+                    agentErrorRetryCard(errInfo)
+                        .id("agent-error-card")
+                }
+
+                // Queued messages
+                if !queuedMessages.isEmpty {
+                    ForEach(queuedMessages) { q in
+                        queuedMessageBubble(q)
+                    }
+                }
+
+                // Local Outbox (sending / unsent messages preserved across disconnects)
+                if !chatOutbox.isEmpty {
+                    ForEach(chatOutbox) { outMsg in
+                        outboxBubbleView(outMsg)
+                            .id("outbox-\(outMsg.id.uuidString)")
+                    }
+                }
+
+                // Optimistic Thinking card immediately below newly sent message
+                if shouldShowThinkingAfterOutbox {
+                    liveThinkingCard
+                        .id("live-thinking")
+                }
+
+                // Zero-height tail target for the jump-to-bottom button
+                Color.clear
+                    .frame(height: 1)
+                    .id(AGYChatBottomAnchorID)
             }
+            .padding(.leading, 12)
+            .padding(.trailing, 14)
+            .padding(.vertical, 10)
+            .background(AGYScrollViewIntrospector(controller: scrollController))
+        }
+    }
+
+    // Staged like the chat body: the scroller chain plus its tree is one
+    // expression Xcode 16 cannot solve, and the stages need `proxy`, so these
+    // are functions rather than computed properties.
+    private func messagesScrollWithGestures(proxy: ScrollViewProxy) -> some View {
+        messagesScrollCore(proxy: proxy)
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
             .simultaneousGesture(
@@ -5803,6 +5957,10 @@ struct iOSChatDetailView: View {
             .overlay(alignment: .bottomTrailing) {
                 jumpToBottomButton(proxy: proxy)
             }
+    }
+
+    private func messagesScrollWithScrollSync(proxy: ScrollViewProxy) -> some View {
+        messagesScrollWithGestures(proxy: proxy)
             .onAppear {
                 performInitialScrollPositionIfNeeded(proxy: proxy)
             }
@@ -5827,6 +5985,11 @@ struct iOSChatDetailView: View {
                     clearOptimisticThinking()
                 }
             }
+    }
+
+    private var messagesScroller: some View {
+        ScrollViewReader { proxy in
+            messagesScrollWithScrollSync(proxy: proxy)
         }
     }
 
@@ -11027,280 +11190,26 @@ struct iOSSettingsView: View {
     @State private var scanFeedbackIsError = false
     @State private var cloudSaveFeedback: String?
 
-    var body: some View {
-        NavigationStack {
-            Form {
-                accountSection
-                quotaLimitsSection
-                modelQuotasSection
-                planAndCreditsSection
+    private var settingsFormCore: some View {
+        Form {
+            macConnectionSection
+            discoveredMacsSection
+            internetAccessSection
+            localNetworkSection
+            accountSection
+            quotaLimitsSection
+            modelQuotasSection
+            planAndCreditsSection
+            cloudFallbackSection
+            notificationsSection
+            statusSection
+            desktopClientsSection
+        }
+    }
 
-                Section {
-                    Button {
-                        Task {
-                            await client.forceReconnectNow()
-                            draftHost = client.hostAddress
-                            draftRemoteURL = client.remoteURL
-                            draftToken = client.authToken
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "bolt.horizontal.icloud.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.green)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Auto-Attach to Mac")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(client.isAutoDiscovering ? "Syncing encrypted tunnel..." : "Automatic over Internet & Wi-Fi (no QR required)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if client.isAutoDiscovering {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AGYTheme.accent)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    Button {
-                        showScanner = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "qrcode.viewfinder")
-                                .font(.title3)
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(AGYTheme.accent.opacity(0.75))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Scan QR Code (Optional)")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Text("Only needed to switch to another Mac")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    if let feedback = scanFeedback {
-                        Text(feedback)
-                            .font(.caption)
-                            .foregroundStyle(scanFeedbackIsError ? .orange : .green)
-                    }
-                } header: {
-                    Text("Mac Connection")
-                } footer: {
-                    Text("Your iPhone automatically discovers fresh HTTPS tunnel URLs whenever your MacBook is running and online.")
-                }
-
-                Section {
-                    Picker("Routing Mode", selection: Binding(
-                        get: { client.cloudFallbackMode },
-                        set: { nextMode in
-                            client.cloudFallbackMode = nextMode
-                            Task { await client.refreshStatus() }
-                        }
-                    )) {
-                        ForEach(CloudFallbackMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-
-                    TextField("https://cloud.yourdomain.com", text: $draftCloudURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-
-                    SecureField("Cloud Access Token (optional, uses Mac token if empty)", text: $draftCloudToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    HStack {
-                        Button("Save Cloud Fallback") {
-                            client.cloudFallbackURL = draftCloudURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                            client.cloudAuthToken = draftCloudToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                            cloudSaveFeedback = client.cloudBaseURLString.isEmpty ? "Cloud fallback cleared" : "Cloud fallback saved"
-                            Task {
-                                await client.refreshStatus()
-                            }
-                        }
-                        Spacer()
-                        if client.isUsingCloudFallback {
-                            Button(client.isCheckingMacWake ? "Checking Mac..." : "Check Mac Now") {
-                                Task {
-                                    let switched = await client.checkMacAndSwitchBackIfOnline()
-                                    cloudSaveFeedback = switched ? "Switched back to Mac" : "Mac is still asleep"
-                                }
-                            }
-                            .disabled(client.isCheckingMacWake)
-                            .font(.caption.weight(.semibold))
-                        }
-                    }
-
-                    if let cloudMsg = cloudSaveFeedback {
-                        Text(cloudMsg)
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
-                } header: {
-                    Text("24/7 Cloud Fallback Runtime")
-                } footer: {
-                    Text("While your MacBook is awake, iPhone drives Mac directly with 100% of local tools. When Mac sleeps or turns off, chats and agent launches route automatically to your 24/7 Cloud server (pausing Social Chrome :9222, Xcode/USB, Mac CoreAudio & Keychain until Mac wakes).")
-                }
-
-                Section {
-                    Toggle("Agent waiting for reply", isOn: $client.notifyOnWaiting)
-                    Toggle("Agent finished task", isOn: $client.notifyOnComplete)
-                    if !client.notificationsAuthorized {
-                        Button("Enable Notifications") {
-                            client.requestNotificationPermission()
-                        }
-                        .foregroundStyle(.orange)
-                    } else {
-                        Button("Test Notification (iPhone + Watch)") {
-                            client.sendTestNotification()
-                        }
-                    }
-                } header: {
-                    Text("Notifications (iPhone & Apple Watch)")
-                } footer: {
-                    Text("Notifications are automatically mirrored to Apple Watch when your iPhone screen is locked.")
-                }
-
-                Section("Internet Access (HTTPS)") {
-                    TextField("https://xxxx.trycloudflare.com", text: $draftRemoteURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-
-                    SecureField("Access Token", text: $draftToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Section("Local Network (Wi-Fi)") {
-                    TextField("mac.local:17389", text: $draftHost)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-
-                    Button("Save & Connect") {
-                        client.hostAddress = draftHost.trimmingCharacters(in: .whitespacesAndNewlines)
-                        client.remoteURL = draftRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        client.authToken = draftToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                        client.cloudFallbackURL = draftCloudURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        client.cloudAuthToken = draftCloudToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task {
-                            await client.refreshStatus()
-                            if client.isConnected { dismiss() }
-                        }
-                    }
-                }
-
-                if !client.discoveredMacs.isEmpty {
-                    Section("Discovered Macs on Wi-Fi") {
-                        ForEach(client.discoveredMacs) { mac in
-                            Button {
-                                draftHost = mac.endpoint
-                                client.hostAddress = mac.endpoint
-                                Task {
-                                    await client.refreshStatus()
-                                    if client.isConnected { dismiss() }
-                                }
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(mac.name)
-                                    Text(mac.endpoint)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Status") {
-                    HStack {
-                        Circle()
-                            .fill(client.isConnected ? (client.isUsingCloudFallback ? AGYTheme.accent : Color.green) : Color.red)
-                            .frame(width: 8, height: 8)
-                        Text(
-                            client.isConnected
-                                ? (client.isUsingCloudFallback ? "Connected (Cloud Fallback): \(client.hostName)" : "Connected: \(client.hostName)")
-                                : (client.lastError ?? "Offline")
-                        )
-                    }
-                    if client.isConnected {
-                        HStack {
-                            Image(systemName: client.activeTransport.iconName)
-                                .foregroundStyle(AGYTheme.accent)
-                            Text("Channel: \(client.activeTransport.label)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if client.isUsingCloudFallback {
-                            Text("Paused until Mac wakes: \(client.activeUnavailableMacToolsSummary)")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-                    let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-                    Text("Version: \(ver) (\(bld))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if !client.desktopClients.isEmpty {
-                    Section {
-                        ForEach(client.desktopClients) { desktopClient in
-                            HStack(spacing: 10) {
-                                Circle()
-                                    .fill(desktopClient.isRunning == true ? Color.green : Color.secondary.opacity(0.4))
-                                    .frame(width: 8, height: 8)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(desktopClient.label)
-                                    Text(desktopClient.accountLabel)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if desktopClient.isRunning == true {
-                                    Text(desktopClient.isFrontmost == true ? "Active" : "Online")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Button("Wake") {
-                                        Task { await client.launchDesktopClient(id: desktopClient.id) }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("Antigravity Clients")
-                    } footer: {
-                        Text("All clients share the same projects and chat logs. Replies, approvals and new chats go to whichever client already has the chat open, so nothing needs to be switched here.")
-                    }
-                }
-            }
+    // Staged so no single expression carries the whole settings modifier list.
+    private var settingsFormWithChrome: some View {
+        settingsFormCore
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -11334,6 +11243,10 @@ struct iOSSettingsView: View {
                     }
                 }
             }
+    }
+
+    private var settingsFormWithStateSync: some View {
+        settingsFormWithChrome
             .onChange(of: client.hostAddress) { _, newValue in
                 draftHost = newValue
             }
@@ -11349,6 +11262,10 @@ struct iOSSettingsView: View {
             .onChange(of: client.cloudAuthToken) { _, newValue in
                 draftCloudToken = newValue
             }
+    }
+
+    private var settingsFormWithLifecycle: some View {
+        settingsFormWithStateSync
             .onAppear {
                 draftHost = client.hostAddress
                 draftRemoteURL = client.remoteURL
@@ -11361,6 +11278,415 @@ struct iOSSettingsView: View {
             }
             .refreshable {
                 await client.fetchAccountStatus(forceRefresh: true)
+            }
+    }
+
+    var body: some View {
+        NavigationStack {
+            settingsFormWithLifecycle
+        }
+    }
+
+    // MARK: - Mac Connection
+    //
+    // Kept first in the Form: on a fresh install every account and quota section below it is empty,
+    // which pushed the only way to pair a Mac off the bottom of the screen.
+
+    @ViewBuilder
+    private var macConnectionSection: some View {
+        Section {
+            autoAttachRow
+            scanQRRow
+            if let feedback = scanFeedback {
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(scanFeedbackIsError ? .orange : .green)
+            }
+        } header: {
+            Text("Mac Connection")
+        } footer: {
+            Text(macConnectionFooter)
+        }
+    }
+
+    private var macConnectionFooter: String {
+        if client.isUnpaired {
+            return "Antigravity HUD has to be installed and running on the Mac. Open it there, pick Connect iPhone, and scan the QR code it shows."
+        }
+        return "Your iPhone automatically discovers fresh HTTPS tunnel URLs whenever your MacBook is running and online."
+    }
+
+    private var autoAttachSubtitle: String {
+        if client.isAutoDiscovering {
+            return "Syncing encrypted tunnel..."
+        }
+        if !client.canAutoAttach {
+            return "Needs a pairing token first. Scan the QR code below."
+        }
+        return "Automatic over Internet & Wi-Fi (no QR required)"
+    }
+
+    /// Auto-attach resolves the endpoint from the pairing token, so with no token there is nothing to
+    /// resolve. It used to spin for a frame and silently do nothing.
+    private var autoAttachRow: some View {
+        Button {
+            Task {
+                await client.forceReconnectNow()
+                draftHost = client.hostAddress
+                draftRemoteURL = client.remoteURL
+                draftToken = client.authToken
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "bolt.horizontal.icloud.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(client.canAutoAttach ? Color.green : Color.secondary.opacity(0.4))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Auto-Attach to Mac")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(autoAttachSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if client.isAutoDiscovering {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(client.canAutoAttach ? AGYTheme.accent : Color.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .disabled(!client.canAutoAttach)
+    }
+
+    private var scanQRTitle: String {
+        client.isUnpaired ? "Scan QR Code from Antigravity HUD" : "Scan QR Code"
+    }
+
+    private var scanQRSubtitle: String {
+        client.isUnpaired ? "Pairs this iPhone with your Mac" : "Use this to switch to another Mac"
+    }
+
+    private var scanQRRow: some View {
+        Button {
+            showScanner = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(AGYTheme.accent.opacity(0.75))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(scanQRTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text(scanQRSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: - Macs On This Wi-Fi
+    //
+    // Always rendered. Hiding the whole section while the list was empty meant a new user whose HUD
+    // was not running saw no sign that the app was even looking.
+
+    @ViewBuilder
+    private var discoveredMacsSection: some View {
+        Section("Macs on this Wi-Fi") {
+            if !client.discoveredMacs.isEmpty {
+                ForEach(client.discoveredMacs) { mac in
+                    discoveredMacRow(mac)
+                }
+            } else if let issue = client.discoveryIssue {
+                discoveryIssueRow(issue)
+            } else {
+                discoveredMacsEmptyRow
+            }
+        }
+    }
+
+    private var discoveredMacsEmptyRow: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Searching for Macs running Antigravity HUD on this Wi-Fi")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func discoveryIssueRow(_ issue: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(issue)
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Button("Open iPhone Settings") {
+                client.openSystemSettings()
+            }
+            .font(.caption.weight(.semibold))
+        }
+    }
+
+    private func discoveredMacRow(_ mac: DiscoveredMac) -> some View {
+        Button {
+            draftHost = mac.endpoint
+            client.hostAddress = mac.endpoint
+            Task {
+                await client.refreshStatus()
+                if client.isConnected { dismiss() }
+            }
+        } label: {
+            VStack(alignment: .leading) {
+                Text(mac.name)
+                Text(mac.endpoint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: - Manual Addresses
+
+    private var internetAccessSection: some View {
+        Section("Internet Access (HTTPS)") {
+            TextField("https://xxxx.trycloudflare.com", text: $draftRemoteURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+
+            SecureField("Access Token", text: $draftToken)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+    }
+
+    private var localNetworkSection: some View {
+        Section {
+            TextField("mac.local:17389", text: $draftHost)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+
+            Button("Save & Connect") {
+                client.hostAddress = draftHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                client.remoteURL = draftRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                client.authToken = draftToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                client.cloudFallbackURL = draftCloudURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                client.cloudAuthToken = draftCloudToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    await client.refreshStatus()
+                    if client.isConnected { dismiss() }
+                }
+            }
+        } header: {
+            Text("Local Network (Wi-Fi)")
+        } footer: {
+            Text("Antigravity HUD prints this address on the Mac next to Connect iPhone. It looks like macbook.local:17389.")
+        }
+    }
+
+    // MARK: - Cloud Fallback
+
+    @ViewBuilder
+    private var cloudFallbackSection: some View {
+        Section {
+            Picker("Routing Mode", selection: Binding(
+                get: { client.cloudFallbackMode },
+                set: { nextMode in
+                    client.cloudFallbackMode = nextMode
+                    Task { await client.refreshStatus() }
+                }
+            )) {
+                ForEach(CloudFallbackMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+
+            TextField("https://cloud.yourdomain.com", text: $draftCloudURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+
+            SecureField("Cloud Access Token (optional, uses Mac token if empty)", text: $draftCloudToken)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            HStack {
+                Button("Save Cloud Fallback") {
+                    client.cloudFallbackURL = draftCloudURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    client.cloudAuthToken = draftCloudToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    cloudSaveFeedback = client.cloudBaseURLString.isEmpty ? "Cloud fallback cleared" : "Cloud fallback saved"
+                    Task {
+                        await client.refreshStatus()
+                    }
+                }
+                Spacer()
+                if client.isUsingCloudFallback {
+                    Button(client.isCheckingMacWake ? "Checking Mac..." : "Check Mac Now") {
+                        Task {
+                            let switched = await client.checkMacAndSwitchBackIfOnline()
+                            cloudSaveFeedback = switched ? "Switched back to Mac" : "Mac is still asleep"
+                        }
+                    }
+                    .disabled(client.isCheckingMacWake)
+                    .font(.caption.weight(.semibold))
+                }
+            }
+
+            if let cloudMsg = cloudSaveFeedback {
+                Text(cloudMsg)
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
+        } header: {
+            Text("24/7 Cloud Fallback Runtime")
+        } footer: {
+            Text("While your MacBook is awake, iPhone drives Mac directly with 100% of local tools. When Mac sleeps or turns off, chats and agent launches route automatically to your 24/7 Cloud server (pausing Social Chrome :9222, Xcode/USB, Mac CoreAudio & Keychain until Mac wakes).")
+        }
+    }
+
+    // MARK: - Notifications
+
+    private var notificationsFooter: String {
+        if client.notificationsDenied {
+            return "Notifications are turned off for Antigravity. iPhone will not ask again, so they have to be switched back on in Settings."
+        }
+        return "Notifications are automatically mirrored to Apple Watch when your iPhone screen is locked."
+    }
+
+    @ViewBuilder
+    private var notificationsSection: some View {
+        Section {
+            Toggle("Agent waiting for reply", isOn: $client.notifyOnWaiting)
+            Toggle("Agent finished task", isOn: $client.notifyOnComplete)
+            if client.notificationsDenied {
+                // Asking again after a refusal returns false without showing anything, so the button
+                // would never do more than nothing.
+                Button("Open iPhone Settings") {
+                    client.openSystemSettings()
+                }
+                .foregroundStyle(.orange)
+            } else if !client.notificationsAuthorized {
+                Button("Enable Notifications") {
+                    client.requestNotificationPermission()
+                }
+                .foregroundStyle(.orange)
+            } else {
+                Button("Test Notification (iPhone + Watch)") {
+                    client.sendTestNotification()
+                }
+            }
+        } header: {
+            Text("Notifications (iPhone & Apple Watch)")
+        } footer: {
+            Text(notificationsFooter)
+        }
+    }
+
+    // MARK: - Status
+
+    private var statusLine: String {
+        if client.isConnected {
+            return client.isUsingCloudFallback ? "Connected (Cloud Fallback): \(client.hostName)" : "Connected: \(client.hostName)"
+        }
+        if client.isUnpaired {
+            return "No Mac paired yet"
+        }
+        return client.lastError ?? "Offline"
+    }
+
+    @ViewBuilder
+    private var statusSection: some View {
+        Section("Status") {
+            HStack {
+                Circle()
+                    .fill(client.isConnected ? (client.isUsingCloudFallback ? AGYTheme.accent : Color.green) : Color.red)
+                    .frame(width: 8, height: 8)
+                Text(statusLine)
+            }
+            if client.isConnected {
+                HStack {
+                    Image(systemName: client.activeTransport.iconName)
+                        .foregroundStyle(AGYTheme.accent)
+                    Text("Channel: \(client.activeTransport.label)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if client.isUsingCloudFallback {
+                    Text("Paused until Mac wakes: \(client.activeUnavailableMacToolsSummary)")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            }
+            Text(appVersionLine)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var appVersionLine: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "Version: \(ver) (\(bld))"
+    }
+
+    // MARK: - Antigravity Desktop Clients
+
+    @ViewBuilder
+    private var desktopClientsSection: some View {
+        if !client.desktopClients.isEmpty {
+            Section {
+                ForEach(client.desktopClients) { desktopClient in
+                    desktopClientRow(desktopClient)
+                }
+            } header: {
+                Text("Antigravity Clients")
+            } footer: {
+                Text("All clients share the same projects and chat logs. Replies, approvals and new chats go to whichever client already has the chat open, so nothing needs to be switched here.")
+            }
+        }
+    }
+
+    private func desktopClientRow(_ desktopClient: DesktopClientInfo) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(desktopClient.isRunning == true ? Color.green : Color.secondary.opacity(0.4))
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(desktopClient.label)
+                Text(desktopClient.accountLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if desktopClient.isRunning == true {
+                Text(desktopClient.isFrontmost == true ? "Active" : "Online")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Wake") {
+                    Task { await client.launchDesktopClient(id: desktopClient.id) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
     }
@@ -11702,6 +12028,326 @@ struct iOSSettingsView: View {
 
 // MARK: - Native AVFoundation QR Scanner
 
+// MARK: - First-Run Pairing
+
+/// Shown in place of the agent list while nothing has ever been paired. Without an address the
+/// normal list has nothing to poll, so it used to sit there claiming to be connecting forever.
+/// Once a Mac answers, the root view swaps this out and this screen is never built again.
+struct iOSPairingView: View {
+    /// `true` when presented over the paired UI from the header pill or the offline banner.
+    var isSheet = false
+    /// Called when the user wants into the app without pairing a Mac first.
+    var onSkip: () -> Void = {}
+
+    @ObservedObject private var client = iOSBridgeClient.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var showScanner = false
+    @State private var pastedLink = ""
+    @State private var feedback: String?
+    @State private var feedbackIsError = false
+    @State private var isConnecting = false
+
+    var body: some View {
+        ZStack {
+            AGYTheme.bg
+                .ignoresSafeArea()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    introBlock
+                    requirementsBlock
+                    discoveredMacsBlock
+                    scanBlock
+                    pasteLinkBlock
+                    feedbackBlock
+                    escapeHatchBlock
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, isSheet ? 20 : 34)
+                .padding(.bottom, 36)
+            }
+        }
+        .sheet(isPresented: $showScanner) {
+            QRScannerSheet { scanned in
+                applyPairingText(scanned)
+            }
+        }
+        .onAppear {
+            client.startBonjourDiscovery()
+        }
+    }
+
+    // MARK: Blocks
+
+    private var introBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: "laptopcomputer.and.iphone")
+                .font(.system(size: 30, weight: .regular))
+                .foregroundStyle(AGYTheme.accent)
+            Text("Connect a Mac")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(AGYTheme.textPrimary)
+            Text("This app steers the coding agents that run on your Mac. It shows what they are doing, and lets you reply, approve and start new work from your phone. The agents stay on the Mac, so a Mac has to be connected first.")
+                .font(.system(size: 14))
+                .foregroundStyle(AGYTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var requirementsBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("On the Mac")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AGYTheme.textSecondary)
+            requirementRow(index: 1, text: "Install Antigravity HUD and launch it.")
+            requirementRow(index: 2, text: "Leave it running. It is what this phone talks to.")
+            requirementRow(index: 3, text: "Put both devices on the same Wi-Fi for the quickest setup.")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AGYTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AGYTheme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func requirementRow(index: Int, text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(index)")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(AGYTheme.accent)
+                .frame(width: 18, height: 18)
+                .background(AGYTheme.accent.opacity(0.16))
+                .clipShape(Circle())
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(AGYTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var discoveredMacsBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Macs on this Wi-Fi")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AGYTheme.textSecondary)
+            if !client.discoveredMacs.isEmpty {
+                ForEach(client.discoveredMacs) { mac in
+                    discoveredMacRow(mac)
+                }
+            } else if let issue = client.discoveryIssue {
+                discoveryIssueRow(issue)
+            } else {
+                searchingRow
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AGYTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AGYTheme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var searchingRow: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Searching for Macs running Antigravity HUD on this Wi-Fi")
+                .font(.system(size: 12))
+                .foregroundStyle(AGYTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func discoveryIssueRow(_ issue: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(issue)
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Open iPhone Settings") {
+                client.openSystemSettings()
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(AGYTheme.accent)
+        }
+    }
+
+    private func discoveredMacRow(_ mac: DiscoveredMac) -> some View {
+        Button {
+            connect(to: mac.endpoint)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 14))
+                    .foregroundStyle(AGYTheme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mac.name)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(AGYTheme.textPrimary)
+                    Text(mac.endpoint)
+                        .font(.system(size: 11))
+                        .foregroundStyle(AGYTheme.textMuted)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AGYTheme.textMuted)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isConnecting)
+    }
+
+    private var scanBlock: some View {
+        Button {
+            showScanner = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Scan the QR code")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("In Antigravity HUD on the Mac, pick Connect iPhone")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AGYTheme.accent)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var pasteLinkBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Or paste a pairing link")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AGYTheme.textSecondary)
+            TextField("antigravity-remote://pair?... or mac.local:17389", text: $pastedLink)
+                .font(.system(size: 13))
+                .foregroundStyle(AGYTheme.textPrimary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(AGYTheme.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            Button("Connect") {
+                applyPairingText(pastedLink)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(AGYTheme.accent)
+            .disabled(isConnecting || pastedLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AGYTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(AGYTheme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private var feedbackBlock: some View {
+        if isConnecting {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Connecting...")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AGYTheme.textSecondary)
+            }
+        } else if let feedback {
+            Text(feedback)
+                .font(.system(size: 12))
+                .foregroundStyle(feedbackIsError ? .orange : Color.green)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var escapeHatchBlock: some View {
+        Button {
+            if isSheet {
+                dismiss()
+            } else {
+                onSkip()
+            }
+        } label: {
+            Text(isSheet ? "Close" : "Look around without a Mac")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(AGYTheme.textSecondary)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 4)
+    }
+
+    // MARK: Actions
+
+    /// Stores a Mac the user picked from the Wi-Fi list and checks whether it answers.
+    private func connect(to endpoint: String) {
+        guard !isConnecting else { return }
+        isConnecting = true
+        feedback = nil
+        client.hostAddress = endpoint
+        Task {
+            await client.refreshStatus()
+            isConnecting = false
+            if client.isConnected {
+                client.requestNotificationPermissionAfterPairing()
+                if isSheet { dismiss() }
+            } else {
+                feedbackIsError = true
+                feedback = client.lastError ?? "That Mac did not answer. Check that Antigravity HUD is running on it."
+            }
+        }
+    }
+
+    /// Applies a scanned QR payload or a pasted pairing link, then reports whether the Mac answered.
+    private func applyPairingText(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isConnecting else { return }
+        let result = client.applyPairingString(trimmed)
+        feedbackIsError = !result.ok
+        feedback = result.message
+        guard result.ok else { return }
+        pastedLink = ""
+        isConnecting = true
+        Task {
+            await client.refreshStatus()
+            isConnecting = false
+            if client.isConnected {
+                client.requestNotificationPermissionAfterPairing()
+                if isSheet { dismiss() }
+            } else {
+                feedbackIsError = true
+                feedback = client.lastError ?? "Saved, but the Mac has not answered yet."
+            }
+        }
+    }
+}
+
 struct QRScannerSheet: View {
     let onCodeScanned: (String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -11727,6 +12373,17 @@ struct QRScannerSheet: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
+                        // Matches the microphone path: explaining the refusal without offering the
+                        // one way to undo it leaves the user stuck on this screen.
+                        Button("Open Settings") {
+                            iOSBridgeClient.shared.openSystemSettings()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(AGYTheme.accent)
+                        .clipShape(Capsule())
                     }
                 } else {
                     QRCameraPreviewView(torchOn: $torchOn, onScanned: { code in

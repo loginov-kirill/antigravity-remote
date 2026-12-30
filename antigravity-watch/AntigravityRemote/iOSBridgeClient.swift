@@ -412,6 +412,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private static let hostNameKey = "bridgeHostNameV1"
     private static let lastWorkingTransportKey = "bridgeLastWorkingTransportV1"
     private static let analyticsRangeDaysKey = "analyticsRangeDaysV1"
+    private static let didAskForNotificationsKey = "didAskForNotificationsV1"
     private static let notifyCompleteKey = "notifyOnComplete"
     private static let notifyWaitingKey = "notifyOnWaiting"
     private static let savedPhasesKey = "savedChatPhasesV1"
@@ -488,6 +489,26 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     @Published var isCheckingMacWake = false
     @Published var isAutoDiscovering = false
 
+    /// `true` when this install has never been pointed at a Mac: no LAN host, no HTTPS tunnel, no
+    /// Tailscale address, no cloud runtime and no token. Reading it must never cause a write, because
+    /// every credential setter persists to UserDefaults, to the shared Keychain group, to the Watch
+    /// and to the widgets.
+    var isUnpaired: Bool {
+        let stored = [hostAddress, tailscaleAddress, remoteURL, cloudFallbackURL, authToken]
+        return stored.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Observable mirror of `isUnpaired`. The credential properties publish in `willSet`, so a view
+    /// that recomputed `isUnpaired` from their publishers would read the value they are replacing.
+    /// This one is refreshed in `syncCredentialsToSharedStore()`, which every setter calls in `didSet`.
+    @Published private(set) var isUnpairedPublished = true
+
+    /// Rendezvous auto-discovery derives the endpoint from the pairing token, so with no token there
+    /// is nothing to look up and the attempt would finish instantly without changing anything.
+    var canAutoAttach: Bool {
+        authToken.trimmingCharacters(in: .whitespacesAndNewlines).count >= 16
+    }
+
     @Published var activeTransport: BridgeTransport = .offline
     @Published var isConnected = false
     @Published var hostName = "Mac" {
@@ -560,6 +581,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     @Published var slashCommands: [WatchSlashCommand] = WatchSlashCommand.defaultBuiltIns
     @Published var pairingNotice: String?
     @Published var notificationsAuthorized = false
+    /// `true` once iOS has recorded a refusal. Asking again returns `false` without showing a prompt,
+    /// so the only way forward from here is the Settings app.
+    @Published var notificationsDenied = false
+    /// Why Bonjour is not listing anything, when the browser itself could not start. Local Network
+    /// access is the usual reason, and without this the failure is completely invisible.
+    @Published var discoveryIssue: String?
     @Published var notifyOnComplete: Bool {
         didSet { UserDefaults.standard.set(notifyOnComplete, forKey: Self.notifyCompleteKey) }
     }
@@ -1078,7 +1105,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         restoreExtendedAndMigrateCacheAsync()
         restoreOutboxAndDraftsAsync()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.requestNotificationPermission()
+            self?.refreshNotificationAuthStatus()
+            self?.requestNotificationPermissionAfterPairing()
             self?.activateWatchConnectivity()
         }
     }
@@ -1753,7 +1781,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                         guard self.connectionGeneration == expectedGen else { return }
                         if self.isConnected {
                             self.restartSSEStream()
-                            self.pairingNotice = "✓ Connected (\(self.activeTransport.label))"
+                            self.requestNotificationPermissionAfterPairing()
+                            self.pairingNotice = "Connected (\(self.activeTransport.label))"
                             try? await Task.sleep(nanoseconds: 2_500_000_000)
                             if self.connectionGeneration == expectedGen {
                                 self.pairingNotice = nil
@@ -1774,7 +1803,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             if comps.scheme?.lowercased() == "https" || comps.scheme?.lowercased() == "http" {
                 guard Self.isValidPairingString(trimmed) else {
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
-                    return (false, "Not an Antigravity QR code. Open Antigravity HUD on Mac → Connect iPhone.")
+                    return (false, "Not an Antigravity QR code. Open Antigravity HUD on the Mac and use Connect iPhone.")
                 }
 
                 let items = comps.queryItems ?? []
@@ -1809,7 +1838,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         // 3. Raw IP:port fallback
         guard Self.isValidPairingString(trimmed) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, "Not an Antigravity QR code. Open Antigravity HUD on Mac → Connect iPhone.")
+            return (false, "Not an Antigravity QR code. Open Antigravity HUD on the Mac and use Connect iPhone.")
         }
 
         self.connectionGeneration &+= 1
@@ -2184,6 +2213,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             cloudFallbackMode: cloudFallbackMode
         )
         SharedBridgeStore.saveCredentials(creds)
+        let unpaired = isUnpaired
+        if isUnpairedPublished != unpaired { isUnpairedPublished = unpaired }
     }
 
     func triggerSmartActionRouter() {
@@ -3788,8 +3819,34 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         }
 
-        browser.start(queue: DispatchQueue(label: "com.solotounicorn.AntigravityRemote.Bonjour"))
+        // Without this the browser can die silently: when Local Network access is refused, NWBrowser
+        // goes straight to .failed and `browseResultsChangedHandler` is simply never called again, so
+        // the Macs section would sit there searching forever with nothing to find.
+        browser.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                switch state {
+                case .failed:
+                    self.discoveryIssue = "Wi-Fi search stopped. If Antigravity has no Local Network access, turn it on in iPhone Settings."
+                    // A failed browser never recovers. Dropping it lets the next foreground start a
+                    // fresh one, which is what a user who just granted the permission expects.
+                    self.browser = nil
+                case .waiting:
+                    self.discoveryIssue = "Waiting on the network. Check Wi-Fi, and Local Network access for Antigravity in iPhone Settings."
+                case .ready:
+                    self.discoveryIssue = nil
+                case .cancelled:
+                    self.browser = nil
+                default:
+                    break
+                }
+            }
+        }
+
+        // Stored before start, so a state update that lands immediately can never be overwritten by
+        // this assignment and strand a dead browser behind the `browser == nil` guard above.
         self.browser = browser
+        browser.start(queue: DispatchQueue(label: "com.solotounicorn.AntigravityRemote.Bonjour"))
     }
 
     private func resolveAndSwitchIfReachable(result: NWBrowser.Result) {
@@ -4055,7 +4112,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             guard gen == self.connectionGeneration else { return }
             if isConnected { isConnected = false }
             if activeTransport != .offline { activeTransport = .offline }
-            let nextErr = "Waiting for Mac to come online..."
+            // A brand new install lands here too, and telling it to wait for a Mac it was never
+            // pointed at is a lie that never resolves.
+            let nextErr = isUnpaired ? "No Mac paired yet" : "Waiting for Mac to come online..."
             if lastError != nextErr { lastError = nextErr }
             startOfflineRendezvousStreamIfNeeded()
             return
@@ -7544,17 +7603,41 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             Task { @MainActor in
                 self.notificationsAuthorized = granted
+                if !granted {
+                    self.refreshNotificationAuthStatus()
+                }
             }
         }
     }
 
+    /// Asks for notifications only once a Mac has actually been paired, and only once per install.
+    /// On a brand new launch there is nothing to notify about yet, so the system alert would land on
+    /// an empty offline list with no explanation of what the app even does.
+    func requestNotificationPermissionAfterPairing() {
+        guard !isUnpaired else { return }
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.didAskForNotificationsKey) else { return }
+        defaults.set(true, forKey: Self.didAskForNotificationsKey)
+        requestNotificationPermission()
+    }
+
     func refreshNotificationAuthStatus() {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
-            let ok = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            let status = settings.authorizationStatus
+            let ok = status == .authorized || status == .provisional
+            let denied = status == .denied
             Task { @MainActor in
                 self.notificationsAuthorized = ok
+                self.notificationsDenied = denied
             }
         }
+    }
+
+    /// Sends the user to this app's page in Settings, the only place a refused permission can be
+    /// turned back on.
+    func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     func sendTestNotification() {
@@ -7691,12 +7774,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.refreshNotificationAuthStatus()
+                self.requestNotificationPermissionAfterPairing()
                 self.startPolling()
             }
             deferredBecomeActiveWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         } else {
             refreshNotificationAuthStatus()
+            requestNotificationPermissionAfterPairing()
             startPolling()
         }
     }

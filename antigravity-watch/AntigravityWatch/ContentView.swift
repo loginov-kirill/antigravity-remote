@@ -46,13 +46,21 @@ struct ContentView: View {
                     Button {
                         showSettings = true
                     } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(Color.red)
-                                .frame(width: 6, height: 6)
-                            Text(client.lastError ?? "Cannot reach Mac")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Color.red)
+                                    .frame(width: 6, height: 6)
+                                Text(client.lastError ?? "Cannot reach Mac")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            // Never-paired is its own problem and needs its own instruction.
+                            if client.isUnpaired {
+                                Text("Open Antigravity on iPhone and connect a Mac")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .listRowInsets(tightRowInsets)

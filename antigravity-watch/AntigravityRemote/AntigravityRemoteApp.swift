@@ -145,8 +145,35 @@ private struct RootContainerView: View {
     @State private var devPreviewSession: DevPreviewSession? = iOSBridgeClient.shared.activeDevPreviewSession
     @State private var devPreviewStatus: String? = iOSBridgeClient.shared.devPreviewStatus
     @State private var devPreviewError: String? = iOSBridgeClient.shared.devPreviewError
+    /// First launch only. Once a Mac has ever been stored this starts false and stays false, so the
+    /// paired path never pays for any of it.
+    @State private var showsPairing = iOSBridgeClient.shared.isUnpaired
 
     var body: some View {
+        Group {
+            if showsPairing {
+                iOSPairingView(onSkip: {
+                    showsPairing = false
+                })
+            } else {
+                pairedRootStack
+            }
+        }
+        // A Mac that actually answers is the only signal worth leaving the pairing screen on. Stored
+        // credentials alone are not: a wrong address would drop the user back onto a dead list.
+        .onReceive(iOSBridgeClient.shared.$isConnected.removeDuplicates()) { connected in
+            if connected && showsPairing {
+                showsPairing = false
+            }
+        }
+        .onReceive(iOSBridgeClient.shared.$isUnpairedPublished.removeDuplicates()) { unpaired in
+            if unpaired && !showsPairing {
+                showsPairing = true
+            }
+        }
+    }
+
+    private var pairedRootStack: some View {
         ZStack {
             iOSContentView()
                 .allowsHitTesting(!isInstantNewChatPresented)
