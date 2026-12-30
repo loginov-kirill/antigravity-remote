@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Antigravity Remote: steer your coding agents from your phone</title>
-<meta name="description" content="A native Swift companion suite for Google Antigravity and Claude Code. Answer an agent's question, approve a tool call or read a diff from your iPhone, Apple Watch, the MacBook notch, or a local web cockpit. Your Mac talks to your phone directly, with no vendor relay in the middle.">
+<meta name="description" content="A native Swift companion suite for Google Antigravity and Claude Code. Answer an agent's question, approve a tool call or read a diff from your iPhone, Apple Watch, the MacBook notch, or a web cockpit that also installs on Android. Your Mac talks to your phone directly, with no vendor relay in the middle.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0E0F12">
 <link rel="icon" href="assets/app-icon.png" type="image/png">
@@ -167,6 +167,9 @@
         Claude Code terminal, or roll a worktree back to a checkpoint.</li>
       <li>The daemon binds loopback and, if you want, this Mac's Tailscale address, so the phone
         opens the identical interface with nothing in between.</li>
+      <li>This is the Android answer. Put Tailscale's HTTPS front end in front of the daemon and an
+        Android phone installs the cockpit from Chrome as a real app, with push notifications when
+        an agent stops and waits, while the app is closed.</li>
     </ul>
     <p class="surface-note">The cockpit screenshots in this repo are full captures of a real machine
       and carry private project and chat names, so they are not published here.</p>
@@ -353,6 +356,16 @@
       No. The iPhone app is the main surface and works alone. The watch app is a separate Xcode
       target you can leave unselected. What you give up is the haptic tap on your wrist when an
       agent stops and waits.
+    </p>
+
+    <h3>I have an Android phone. Is there anything for me?</h3>
+    <p>
+      Yes, though not the native app. The iPhone and Apple Watch apps are Swift and there is no
+      Android build of them. What works on Android is the web cockpit: run
+      <code>tailscale serve</code> on the Mac and Chrome will install it as a standalone app with
+      its own icon and real push notifications. You get the session list, live output, question and
+      permission approvals, diff review, the file browser and a terminal. You do not get the watch
+      app, Live Activities or home screen widgets, because those have to be native.
     </p>
 
     <h3>Does it work on cellular?</h3>
