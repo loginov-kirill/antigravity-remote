@@ -31,6 +31,9 @@ DEFAULT_REPOS="loginov-kirill/antigravity-remote loginov-kirill/lifelog loginov-
 
 MODE=""
 REPOS_ARG=""
+# Kept because the parsing loop below consumes "$@", and the vault re-exec
+# further down has to hand this script its original arguments again.
+ORIGINAL_ARGS=("$@")
 
 log()  { printf '%s\n' "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 2; }
@@ -78,7 +81,7 @@ if [ -z "${GITHUB_WEBHOOK_SECRET:-}" ] && [ -z "${AGY_CI_VAULT_REENTRY:-}" ] && 
   if "$VAULT_BIN" check "$VAULT_SCOPE" "$SECRET_KEY" >/dev/null 2>&1; then
     log "Loading $SECRET_KEY from the vault scope '$VAULT_SCOPE'."
     export AGY_CI_VAULT_REENTRY=1
-    exec "$VAULT_BIN" run --scope "$VAULT_SCOPE" -- "$0" "$@"
+    exec "$VAULT_BIN" run --scope "$VAULT_SCOPE" -- "$0" "${ORIGINAL_ARGS[@]}"
   fi
 fi
 
@@ -164,11 +167,11 @@ PY
 
 # Builds the hook request body on stdout, reading the secret from the
 # environment so it never becomes a command line argument.
-#   hook_body real      -> the body that actually goes to GitHub, on stdin
-#   hook_body redacted  -> the same body with a placeholder, safe to print
+#   hook_body real POST      -> the body that actually goes to GitHub, on stdin
+#   hook_body redacted PATCH -> the same body with a placeholder, safe to print
 hook_body() {
-  local secret_mode="$1"
-  HOOK_URL="$HOOK_URL" HOOK_EVENTS="$HOOK_EVENTS" SECRET_MODE="$secret_mode" python3 <<'PY'
+  local secret_mode="$1" method="${2:-POST}"
+  HOOK_URL="$HOOK_URL" HOOK_EVENTS="$HOOK_EVENTS" SECRET_MODE="$secret_mode" METHOD="$method" python3 <<'PY'
 import json
 import os
 
@@ -182,11 +185,13 @@ if os.environ.get("SECRET_MODE") == "real":
 else:
     config["secret"] = "<from the vault, never printed>"
 body = {
-    "name": "web",
     "active": True,
     "events": os.environ["HOOK_EVENTS"].split(),
     "config": config,
 }
+if os.environ.get("METHOD") == "POST":
+    # Only the create endpoint takes a name, and "web" is its only valid value.
+    body = {"name": "web", **body}
 print(json.dumps(body, separators=(",", ":")))
 PY
 }
@@ -231,10 +236,10 @@ for repo in $REPOS; do
         ;;
       dry-run)
         printf '   action     : gh api repos/%s/hooks --method POST --input -\n' "$repo"
-        printf '   body       : %s\n' "$(hook_body redacted)"
+        printf '   body       : %s\n' "$(hook_body redacted POST)"
         ;;
       apply)
-        if hook_body real | gh api "repos/$repo/hooks" --method POST --input - >/dev/null 2>&1; then
+        if hook_body real POST | gh api "repos/$repo/hooks" --method POST --input - >/dev/null 2>&1; then
           printf '   action     : created\n'
         else
           printf '   action     : FAILED to create (admin rights on the repo required)\n'
@@ -268,10 +273,10 @@ for repo in $REPOS; do
       ;;
     dry-run)
       printf '   action     : gh api repos/%s/hooks/%s --method PATCH --input -\n' "$repo" "$hook_id"
-      printf '   body       : %s\n' "$(hook_body redacted)"
+      printf '   body       : %s\n' "$(hook_body redacted PATCH)"
       ;;
     apply)
-      if hook_body real | gh api "repos/$repo/hooks/$hook_id" --method PATCH --input - >/dev/null 2>&1; then
+      if hook_body real PATCH | gh api "repos/$repo/hooks/$hook_id" --method PATCH --input - >/dev/null 2>&1; then
         printf '   action     : updated, secret reapplied\n'
       else
         printf '   action     : FAILED to update\n'
