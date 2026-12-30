@@ -1335,6 +1335,103 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_internal_cli_diagnostic("  [session_crash] boom"))
         self.assertFalse(is_internal_cli_diagnostic("Credit balance is too low"))
 
+    def test_hook_feedback_never_poses_as_a_persons_message(self) -> None:
+        """A Stop hook pushing the answer back must not render as Kirill's own last message."""
+        mgr = self.bridge.claude
+        sid = "11111111-2222-3333-4444-555555555555"
+        proj = self.claude_dir / "projects" / "demo"
+        proj.mkdir(parents=True, exist_ok=True)
+        path = proj / f"{sid}.jsonl"
+        records = [
+            {
+                "type": "user",
+                "parentUuid": None,
+                "uuid": "u1",
+                "timestamp": "2026-12-30T01:00:00.000Z",
+                "cwd": str(self.projects_root / "demo"),
+                "message": {"role": "user", "content": [{"type": "text", "text": "polish the storefronts"}]},
+            },
+            {
+                "type": "assistant",
+                "parentUuid": "u1",
+                "uuid": "a1",
+                "timestamp": "2026-12-30T01:01:00.000Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "First pass is up."},
+                        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                    ],
+                },
+            },
+            {
+                "type": "user",
+                "parentUuid": "a1",
+                "uuid": "u2",
+                "isMeta": True,
+                "hookText": True,
+                "timestamp": "2026-12-30T01:02:00.000Z",
+                "message": {"role": "user", "content": "Stop hook feedback:\n[the condition is not met yet]"},
+            },
+        ]
+        path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+        stream = mgr.read_transcript_stream(mgr.make_chat_id(sid))
+        texts = [m["text"] for m in stream["messages"]]
+        self.assertEqual(texts, ["polish the storefronts", "First pass is up."])
+
+        st = path.stat()
+        mgr._disk_transcript_cache.pop(str(path), None)
+        summary = mgr._parse_transcript_summary(path, st.st_mtime_ns, st.st_size) or {}
+        # The hook text must not become the chat's title either
+        self.assertEqual(summary.get("title"), "polish the storefronts")
+        # ...and the hook sending the answer back means the turn is still running
+        self.assertGreater(float(summary.get("turn_open_ts") or 0.0), 0.0)
+        self.assertEqual(summary.get("current_action_hint"), "Running a command...")
+
+    def test_turn_in_flight_is_read_from_the_transcript(self) -> None:
+        """A transcript recording work past its last reply is the only running signal a terminal chat has."""
+        mgr = self.bridge.claude
+
+        def summarize(name: str, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+            path = self.root / f"{name}.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            st = path.stat()
+            mgr._disk_transcript_cache.pop(str(path), None)
+            return mgr._parse_transcript_summary(path, st.st_mtime_ns, st.st_size) or {}
+
+        prompt = {
+            "type": "user",
+            "parentUuid": None,
+            "uuid": "u1",
+            "timestamp": "2026-12-30T01:00:00.000Z",
+            "cwd": str(self.projects_root / "demo"),
+            "message": {"role": "user", "content": [{"type": "text", "text": "rebuild the Collabstr page"}]},
+        }
+        reply = {
+            "type": "assistant",
+            "parentUuid": "u1",
+            "uuid": "a1",
+            "timestamp": "2026-12-30T01:05:00.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "Done, screenshots sent."}]},
+        }
+        interrupt = {
+            "type": "user",
+            "parentUuid": "a1",
+            "uuid": "u2",
+            "timestamp": "2026-12-30T01:06:00.000Z",
+            "message": {"role": "user", "content": "[Request interrupted by user for tool use]"},
+        }
+
+        # A prompt with no answer yet is a turn in flight
+        self.assertGreater(float(summarize("open_chat", [prompt]).get("turn_open_ts") or 0.0), 0.0)
+        # The reply closes it
+        self.assertEqual(float(summarize("done_chat", [prompt, reply]).get("turn_open_ts") or 0.0), 0.0)
+        # Pressing stop is not work in progress either
+        self.assertEqual(
+            float(summarize("stopped_chat", [prompt, reply, interrupt]).get("turn_open_ts") or 0.0), 0.0
+        )
+
     def test_background_task_report_keeps_the_chat_human(self) -> None:
         mgr = self.bridge.claude
 

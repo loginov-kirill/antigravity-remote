@@ -50,6 +50,9 @@ final class ClaudeCodeMonitor: ObservableObject {
     private static let waitingMaxAge: TimeInterval = 48 * 3600
     private static let completedMaxAge: TimeInterval = 24 * 3600
     private static let staleTurnAge: TimeInterval = 30 * 60
+    /// How long a transcript-inferred open turn stays `running` without a new record. Long enough to
+    /// cover a slow build or a long web fetch, short enough that a killed turn stops posing as live.
+    private static let transcriptTurnStaleAge: TimeInterval = 10 * 60
 
     private var pollTimer: Timer?
     private let ioQueue = DispatchQueue(label: "com.solotounicorn.AntigravityHUD.ClaudeCodeMonitor", qos: .utility)
@@ -86,6 +89,10 @@ final class ClaudeCodeMonitor: ObservableObject {
         var lastFocusedAtMs: Double
         var lastTurnEdgeAtMs: Double
         var turnOpenAtMs: Double?
+        /// Set when the transcript itself still shows an open turn: records kept arriving after the
+        /// last assistant reply. It is the only running signal a session the HUD never spawned has.
+        var transcriptTurnOpenAtMs: Double?
+        var transcriptActionHint: String?
         var interruptedAwaitingPerson: Bool
         var summaryCategory: String?
         var summaryText: String?
@@ -230,6 +237,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                 lastFocusedAtMs: 0,
                 lastTurnEdgeAtMs: tr.lastModifiedAt.timeIntervalSince1970 * 1000.0,
                 turnOpenAtMs: nil,
+                transcriptTurnOpenAtMs: tr.turnOpenedAt.map { $0.timeIntervalSince1970 * 1000.0 },
+                transcriptActionHint: tr.currentActionHint,
                 interruptedAwaitingPerson: false,
                 summaryCategory: nil,
                 summaryText: tr.summaryText,
@@ -302,6 +311,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                     lastFocusedAtMs: rec.lastFocusedAt,
                     lastTurnEdgeAtMs: rec.lastTurnEdgeAt,
                     turnOpenAtMs: rec.turnOpenAt,
+                    transcriptTurnOpenAtMs: nil,
+                    transcriptActionHint: nil,
                     interruptedAwaitingPerson: rec.interruptedAwaitingPerson,
                     summaryCategory: rec.summaryCategory,
                     summaryText: desktopDetail.isEmpty ? nil : desktopDetail,
@@ -343,6 +354,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                     lastFocusedAtMs: 0,
                     lastTurnEdgeAtMs: (liveSnap.finishedTurnAt ?? liveSnap.lastActivityAt).timeIntervalSince1970 * 1000.0,
                     turnOpenAtMs: liveSnap.isRunningTurn ? liveSnap.startedAt.timeIntervalSince1970 * 1000.0 : nil,
+                    transcriptTurnOpenAtMs: nil,
+                    transcriptActionHint: nil,
                     interruptedAwaitingPerson: liveSnap.isWaitingForUser,
                     summaryCategory: nil,
                     summaryText: nil,
@@ -464,6 +477,16 @@ final class ClaudeCodeMonitor: ObservableObject {
             return .running
         }
 
+        // Terminal sessions, phone sessions the HUD lost the child of, and any turn a Stop hook
+        // sent back for another pass have no Desktop record and no live runtime, so nothing above
+        // ever calls them running: the chat sat in Recent looking finished while it was mid-answer.
+        // The transcript still tells the truth, it keeps growing past the last reply, so trust it
+        // for as long as records keep landing.
+        if rec.transcriptTurnOpenAtMs != nil, liveStatus != "idle",
+           now.timeIntervalSince(lastActivity) < Self.transcriptTurnStaleAge {
+            return .running
+        }
+
         let category = (rec.summaryCategory ?? "").lowercased()
         if category == "blocked" || category.contains("need") || category.contains("wait") {
             if !focusedAfterEdge && !seenLocally && !supersededByNewerTurn
@@ -558,7 +581,7 @@ final class ClaudeCodeMonitor: ObservableObject {
         } else {
             switch phase {
             case .running, .backgroundTask:
-                action = liveRuntime?.currentAction ?? "Working..."
+                action = liveRuntime?.currentAction ?? rec.transcriptActionHint ?? "Working..."
                 icon = "sparkles"
             case .waitingForUser:
                 action = needsAction.isEmpty ? "Needs your input" : needsAction
@@ -1343,6 +1366,11 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         /// `false` when the whole transcript holds tool calls only: a run that was cut off
         /// (guard denial, stop, crash) before it ever wrote a word back.
         let producedVisibleOutput: Bool
+        /// When the still-unanswered stretch began: the transcript kept recording work after the
+        /// last assistant reply, so a turn is open. `nil` once the newest record is that reply.
+        let turnOpenedAt: Date?
+        /// What the newest tool call was doing, so a running chat says more than "Working...".
+        let currentActionHint: String?
     }
 
     struct LiveProcess {
@@ -1381,7 +1409,12 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         "<bash-stderr>",
         "[Image: original ",
         "[Request interrupted by user",
-        "Caveat: The messages below were generated by the user while running local commands"
+        "Caveat: The messages below were generated by the user while running local commands",
+        // Hook and compaction text the harness relays back into the turn. Newer CLI builds flag
+        // these records (see `isHarnessAuthoredUserRecord`); the strings cover older transcripts.
+        "Stop hook feedback:",
+        "A session-scoped Stop hook is now active with condition:",
+        "This session is being continued from a previous conversation"
     ]
 
     init() {
@@ -1514,6 +1547,12 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         var stepCount = 0
         var lastAssistantText: String? = nil
         var hasRealConversationTurn = false
+        // Turn-in-flight tracking: a turn is open while records keep landing after the newest
+        // assistant reply. `openedAt` marks where that unanswered stretch starts.
+        var lastReplyAt: Date? = nil
+        var lastPromptAt: Date? = nil
+        var lastInterruptAt: Date? = nil
+        var lastToolName: String? = nil
 
         let isoBasic = ISO8601DateFormatter()
         isoBasic.formatOptions = [.withInternetDateTime]
@@ -1587,8 +1626,19 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                             }
                         }
                     }
+                    let harnessAuthored = Self.isHarnessAuthoredUserRecord(obj)
+                    let userRecordAt = parseTs(obj["timestamp"])
+                    if let ts = userRecordAt, ts > (lastPromptAt ?? .distantPast) {
+                        // Every user record reopens the turn, the person's and the harness's alike:
+                        // a Stop hook that sends the answer back for another pass is still work.
+                        lastPromptAt = ts
+                    }
                     if let msg = obj["message"] {
                         let rawContent = (msg as? [String: Any])?["content"]
+                        if let str = rawContent as? String, str.hasPrefix("[Request interrupted by user"),
+                           let ts = userRecordAt, ts > (lastInterruptAt ?? .distantPast) {
+                            lastInterruptAt = ts
+                        }
                         if opensSession {
                             if let str = rawContent as? String, str.contains("<scheduled-task ") {
                                 isAutomation = true
@@ -1597,7 +1647,7 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                                 isAutomation = true
                             }
                         }
-                        if let clean = Self.extractCleanUserText(from: msg) {
+                        if let clean = Self.extractCleanUserText(from: msg), !harnessAuthored {
                             hasRealConversationTurn = true
                             let candidateTitle = ClaudeCodeRuntime.deriveShortTitle(from: clean)
                             if firstUserTitle == nil {
@@ -1620,10 +1670,20 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
                 } else if type == "assistant" {
                     hasRealConversationTurn = true
                     stepCount += 1
-                    if let msg = obj["message"] as? [String: Any],
-                       let txt = Self.extractAssistantVisibleText(from: msg),
-                       !txt.isEmpty {
-                        lastAssistantText = txt
+                    if let msg = obj["message"] as? [String: Any] {
+                        if let txt = Self.extractAssistantVisibleText(from: msg), !txt.isEmpty {
+                            lastAssistantText = txt
+                            if let ts = parseTs(obj["timestamp"]), ts > (lastReplyAt ?? .distantPast) {
+                                lastReplyAt = ts
+                            }
+                        }
+                        if let blocks = msg["content"] as? [[String: Any]] {
+                            for b in blocks where (b["type"] as? String) == "tool_use" {
+                                if let name = b["name"] as? String, !name.isEmpty {
+                                    lastToolName = name
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1678,6 +1738,17 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
         let resolvedTitle = customTitle ?? firstUserTitle ?? cleanAiTitle ?? fallbackAttachmentTitle ?? aiTitle ?? "Claude Code session"
         let (tldr, actionNeeded) = Self.extractOutcomeCallouts(from: lastAssistantText)
 
+        // A turn is still open while the transcript keeps recording work past the newest reply:
+        // a prompt with no answer yet, tool calls after the last paragraph, a Stop hook pushing the
+        // answer back for another pass. When the newest record *is* that reply, the turn is done.
+        let turnOpenedAt: Date? = {
+            guard let newest = lastTurnAt else { return nil }
+            if let reply = lastReplyAt, newest.timeIntervalSince(reply) <= 1.0 { return nil }
+            // The person pressed stop: the silence that follows is not work in progress.
+            if let stopped = lastInterruptAt, newest.timeIntervalSince(stopped) <= 1.0 { return nil }
+            return lastPromptAt ?? lastReplyAt ?? startedAt ?? newest
+        }()
+
         return TranscriptSummary(
             sessionId: sessionId,
             path: path,
@@ -1691,8 +1762,31 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             summaryText: tldr,
             actionNeededText: actionNeeded,
             producedVisibleOutput: !(lastAssistantText ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            turnOpenedAt: turnOpenedAt,
+            currentActionHint: turnOpenedAt == nil ? nil : Self.actionHint(forTool: lastToolName)
         )
+    }
+
+    /// Turns the newest tool call into the one line a running chat shows on the phone, so a chat the
+    /// HUD never spawned still says what it is busy with instead of a bare "Working...".
+    static func actionHint(forTool name: String?) -> String? {
+        guard let raw = name?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("mcp__") {
+            let parts = raw.components(separatedBy: "__")
+            if parts.count >= 3 { return "Calling \(parts[1])/\(parts[2])..." }
+            return "Calling an MCP tool..."
+        }
+        switch raw {
+        case "Bash", "BashOutput", "KillShell": return "Running a command..."
+        case "Edit", "Write", "NotebookEdit": return "Editing files..."
+        case "Read", "Grep", "Glob", "ListMcpResourcesTool", "ReadMcpResourceTool": return "Reading the code..."
+        case "WebFetch", "WebSearch": return "Reading the web..."
+        case "Agent", "Task", "Workflow": return "Delegating to a subagent..."
+        case "TodoWrite", "ExitPlanMode", "EnterPlanMode": return "Planning the work..."
+        case "AskUserQuestion": return "Waiting for your reply"
+        default: return "Running \(raw)..."
+        }
     }
 
     /// Distinguishes sessions a program opened (scheduled runs, Lifelog deferred-task executors,
@@ -1754,6 +1848,18 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             }
         }
         return ""
+    }
+
+    /// `true` when the harness wrote this `user` record rather than the person: Stop-hook feedback
+    /// pushed back into the turn, a compaction continuation, a skill preamble, the `[Image: ...]`
+    /// note that rides along a photo. Rendering those as the person's own bubble made the phone show
+    /// a wall of machine text as Kirill's last message, with no sign the agent was still answering.
+    static func isHarnessAuthoredUserRecord(_ obj: [String: Any]) -> Bool {
+        if (obj["isMeta"] as? Bool) == true { return true }
+        if (obj["hookText"] as? Bool) == true { return true }
+        if (obj["isCompactSummary"] as? Bool) == true { return true }
+        if (obj["isVisibleInTranscriptOnly"] as? Bool) == true { return true }
+        return false
     }
 
     static func isSyntheticUserString(_ text: String) -> Bool {
@@ -1937,6 +2043,10 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             let ts = (obj["timestamp"] as? String) ?? isoNow
 
             if type == "user", let msg = obj["message"] {
+                // Hook feedback, compaction continuations and skill preambles are the harness
+                // talking to the model. Shown as a chat bubble they read as Kirill's own last
+                // message, which is what made a working chat look stalled on his phone.
+                if isHarnessAuthoredUserRecord(obj) { continue }
                 guard let clean = extractCleanUserText(from: msg), !clean.isEmpty else { continue }
                 out.append(TailMessage(
                     role: "user",
