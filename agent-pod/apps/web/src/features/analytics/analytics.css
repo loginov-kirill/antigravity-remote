@@ -1,0 +1,613 @@
+/* Analytics: tiles, the daily chart, the hour strip and the ranked tables. Every class starts with an-. */
+
+.an-view {
+  /* One hue per measure. The pair holds up for color-blind readers in both themes. */
+  --an-series: var(--sb-accent);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--sb-bg);
+}
+.an-view[data-measure='cost'] {
+  --an-series: var(--sb-emerald);
+}
+
+/* ---- Top bar and controls --------------------------------------------- */
+
+.an-top {
+  flex-shrink: 0;
+  min-height: var(--topbar-height);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 0 10px;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+}
+/* Sidebar hidden inside the native shell: the window buttons float over this corner. */
+.pod-desktop .an-top-edge {
+  padding-left: max(10px, var(--traffic-light-inset));
+}
+.an-back {
+  padding: 0 8px;
+}
+.an-title {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.an-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.an-seg > button {
+  padding: 0 11px;
+}
+.an-seg-num > button {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.an-refresh .spinner {
+  width: 13px;
+  height: 13px;
+}
+.an-phone-bar {
+  flex-shrink: 0;
+  padding: 2px 14px 10px;
+  border-bottom: 1px solid var(--sb-border);
+}
+.an-phone-bar .an-controls {
+  justify-content: space-between;
+}
+
+/* ---- Body ------------------------------------------------------------- */
+
+.an-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.an-body {
+  width: 100%;
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 18px 20px calc(36px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.an-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  transition: opacity 140ms ease;
+}
+/* A reload keeps the previous numbers in place instead of flashing empty. */
+.an-stale {
+  opacity: 0.55;
+}
+
+.an-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 56px 20px;
+  color: var(--sb-ink-muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+.an-state svg {
+  width: 22px;
+  height: 22px;
+  opacity: 0.7;
+}
+.an-state-title {
+  color: var(--sb-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.an-error {
+  --tint: var(--pod-error);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  color: var(--sb-ink);
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) 24%, transparent);
+  box-shadow: inset 3px 0 0 var(--tint);
+}
+
+/* ---- Stat tiles ------------------------------------------------------- */
+
+.an-tiles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.an-tile {
+  min-width: 0;
+  padding: 10px 12px 9px;
+  border-radius: var(--radius);
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+}
+.an-tile-label {
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.an-tile-value {
+  margin-top: 1px;
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--sb-ink);
+  white-space: nowrap;
+}
+.an-tile-suffix {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 450;
+  letter-spacing: 0;
+  color: var(--sb-ink-muted);
+}
+
+.an-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+.an-note svg {
+  flex-shrink: 0;
+}
+
+/* ---- Cards ------------------------------------------------------------ */
+
+.an-card {
+  min-width: 0;
+  padding: 11px 13px 12px;
+}
+.an-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  margin-bottom: 8px;
+}
+.an-card-title {
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+}
+.an-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.an-none {
+  padding: 10px 0 4px;
+  font-size: 12.5px;
+  color: var(--sb-ink-muted);
+}
+
+/* ---- Daily chart ------------------------------------------------------ */
+
+.an-chart {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.an-chart-svg {
+  display: block;
+  overflow: visible;
+}
+.an-grid {
+  stroke: var(--sb-border);
+  stroke-width: 1;
+}
+.an-axis-base {
+  stroke: var(--sb-border-strong);
+  stroke-width: 1;
+}
+.an-tick {
+  fill: var(--sb-ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.an-tick-on {
+  fill: var(--sb-ink);
+}
+.an-band {
+  fill: var(--sb-surface-elevated);
+}
+.an-bar {
+  fill: var(--an-series);
+  transition: opacity 110ms ease;
+}
+.an-bar-dim {
+  opacity: 0.45;
+}
+.an-hit {
+  fill: transparent;
+  cursor: crosshair;
+  /* Vertical swipes still scroll the page. Horizontal ones scrub through the days. */
+  touch-action: pan-y;
+}
+
+.an-tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  pointer-events: none;
+  min-width: 132px;
+  padding: 7px 10px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--pod-popover);
+  border: 1px solid var(--sb-border-strong);
+  box-shadow: var(--sb-popover-shadow);
+  white-space: nowrap;
+}
+.an-tip-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sb-ink);
+}
+.an-key {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--an-series);
+}
+.an-tip-unit {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--sb-ink-muted);
+}
+.an-tip-date {
+  font-size: 11px;
+  color: var(--sb-ink-secondary);
+}
+.an-tip-rows {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 1px 14px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--sb-border);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.an-tip-rows b {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--sb-ink);
+  text-align: right;
+}
+
+/* ---- Table view of the chart ------------------------------------------ */
+
+.an-table-wrap {
+  max-height: 264px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  /* A classic scrollbar must not sit on top of the last column. */
+  scrollbar-gutter: stable;
+}
+.an-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.an-table th,
+.an-table td {
+  padding: 5px 0 5px 12px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--sb-border);
+}
+.an-table th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+.an-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--sb-surface);
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--sb-ink-muted);
+}
+.an-table tbody th {
+  font-weight: 450;
+  color: var(--sb-ink-secondary);
+}
+.an-table td {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--sb-ink);
+}
+.an-table tbody tr:last-child th,
+.an-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* ---- Hour strip ------------------------------------------------------- */
+
+.an-hours {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.an-hour-cells {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  border-radius: var(--radius-xs);
+  touch-action: pan-y;
+}
+.an-hour {
+  position: relative;
+  height: 26px;
+  border-radius: 3px;
+  background: var(--sb-surface-subtle);
+  overflow: hidden;
+}
+.an-hour i {
+  position: absolute;
+  inset: 0;
+  background: var(--sb-accent);
+}
+.an-hour-on {
+  box-shadow:
+    0 0 0 1.5px var(--sb-surface),
+    0 0 0 3px var(--sb-ink);
+  z-index: 1;
+}
+.an-hour-axis {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+}
+.an-hour-readout {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--sb-ink-secondary);
+}
+.an-hour-scale {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--sb-ink-muted);
+}
+.an-hour-scale span:first-child {
+  margin-right: 3px;
+}
+.an-hour-scale span:last-child {
+  margin-left: 3px;
+}
+.an-hour-scale i {
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--sb-accent);
+}
+
+/* ---- Ranked tables ---------------------------------------------------- */
+
+.an-rank {
+  display: flex;
+  flex-direction: column;
+}
+.an-rank-head,
+.an-rank-row {
+  display: grid;
+  align-items: baseline;
+  column-gap: 12px;
+}
+.an-rank-project .an-rank-head,
+.an-rank-project .an-rank-row {
+  grid-template-columns: minmax(0, 1fr) 64px 56px 64px 64px;
+}
+.an-rank-model .an-rank-head,
+.an-rank-model .an-rank-row {
+  grid-template-columns: minmax(0, 1fr) 48px 60px 60px;
+}
+.an-rank-head {
+  padding-bottom: 4px;
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--sb-ink-muted);
+}
+.an-rank-head > span:not(:first-child),
+.an-rank-row > span[role='cell']:not(.an-rank-name) {
+  text-align: right;
+}
+.an-rank-row {
+  padding: 6px 0 7px;
+  border-top: 1px solid var(--sb-border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--sb-ink);
+}
+.an-rank-name {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+}
+.an-rank-bar {
+  grid-column: 1 / -1;
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+}
+.an-rank-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 0 2px 2px 0;
+  background: var(--an-series);
+}
+
+/* ---- Top sessions ----------------------------------------------------- */
+
+.an-top-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -7px -5px;
+}
+.an-top-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  transition: background-color 110ms ease;
+}
+.an-top-row:hover {
+  background: var(--sb-surface-elevated);
+}
+.an-top-row:disabled {
+  cursor: default;
+  pointer-events: none;
+}
+/* One column for the mark, so titles line up whether it is a spinner or a dot. */
+.an-top-mark {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+}
+.an-top-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.an-top-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sb-ink);
+}
+.an-top-project {
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.an-top-num {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+}
+.an-top-cost {
+  min-width: 52px;
+  text-align: right;
+  color: var(--sb-ink);
+}
+
+/* ---- Narrow and touch ------------------------------------------------- */
+
+@media (max-width: 1080px) {
+  .an-tiles {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .an-tile {
+    grid-column: span 2;
+  }
+  .an-tile:nth-child(n + 4) {
+    grid-column: span 3;
+  }
+}
+
+@media (max-width: 860px) {
+  .an-body {
+    padding: 12px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+  .an-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .an-wide {
+    display: none;
+  }
+  .an-rank-project .an-rank-head,
+  .an-rank-project .an-rank-row {
+    grid-template-columns: minmax(0, 1fr) 60px 60px;
+  }
+  .an-tile {
+    padding: 8px 10px 7px;
+  }
+  .an-tile-value {
+    font-size: 17px;
+  }
+}
+
+@media (pointer: coarse) {
+  .an-seg {
+    height: 36px;
+  }
+  .an-refresh,
+  .an-card-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .an-back {
+    height: 36px;
+  }
+  .an-hour {
+    height: 36px;
+  }
+  .an-top-row {
+    min-height: 46px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .an-content,
+  .an-bar,
+  .an-top-row {
+    transition: none;
+  }
+}

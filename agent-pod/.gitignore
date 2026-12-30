@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+coverage/
+.vite/
+apps/desktop/bin/
+apps/desktop/.build/
+# Local runtime state never belongs in git
+.pod/
+
+apps/desktop/build
+*.tsbuildinfo

@@ -1,0 +1,650 @@
+/* Reset, typography and the small set of shared primitives every feature uses. */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html,
+body {
+  background-color: var(--sb-bg);
+  color: var(--sb-ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.48;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  overflow: hidden;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+a {
+  color: var(--sb-accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--sb-accent) 32%, transparent);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--sb-scrollbar);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--sb-scrollbar-hover);
+}
+
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--sb-accent) 70%, transparent);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.truncate {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+/* ---- Buttons ---------------------------------------------------------- */
+
+.btn {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--sb-primary-bg);
+  color: var(--sb-primary-fg);
+  border: 1px solid var(--sb-primary-bg);
+  border-radius: var(--radius-sm);
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease,
+    opacity 0.12s ease;
+}
+.btn:hover {
+  background: var(--sb-primary-hover);
+  border-color: var(--sb-primary-hover);
+}
+/* The ring has the color of the fill, so it stands off far enough to read as a ring. */
+.btn:focus-visible {
+  outline-offset: 2px;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
+}
+.btn.sec {
+  background: transparent;
+  color: var(--sb-ink);
+  border-color: var(--sb-border-strong);
+  font-weight: 500;
+}
+.btn.sec:hover {
+  background: color-mix(in srgb, var(--sb-ink) 7%, transparent);
+  border-color: var(--sb-border-strong);
+}
+.btn.ghost {
+  background: transparent;
+  color: var(--sb-ink-secondary);
+  border-color: transparent;
+  font-weight: 500;
+}
+.btn.ghost:hover {
+  background: color-mix(in srgb, var(--sb-ink) 7%, transparent);
+  color: var(--sb-ink);
+}
+.btn.warn {
+  background: var(--sb-amber-soft);
+  color: var(--sb-amber-ink);
+  border-color: var(--sb-amber-border);
+}
+.btn.warn:hover {
+  border-color: var(--sb-amber);
+}
+.btn.danger {
+  background: var(--sb-crimson-soft);
+  color: var(--sb-crimson-ink);
+  border-color: var(--sb-crimson-border);
+}
+.btn.danger:hover {
+  border-color: var(--sb-crimson);
+}
+.btn.sm {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+.btn.lg {
+  height: 38px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--sb-ink-secondary);
+  flex-shrink: 0;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.icon-btn:hover,
+.icon-btn[aria-expanded='true'],
+.icon-btn.active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.icon-btn.sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+/* ---- Inputs ----------------------------------------------------------- */
+
+.input,
+.textarea,
+.select {
+  background: var(--sb-surface-subtle);
+  color: var(--sb-ink);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  font-size: 13px;
+  width: 100%;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+}
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--sb-ink-muted);
+}
+.input:focus,
+.textarea:focus,
+.select:focus {
+  border-color: var(--sb-border-strong);
+  background: var(--sb-surface);
+  outline: none;
+}
+.textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+.field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sb-ink-secondary);
+  margin-bottom: 5px;
+}
+.field-hint {
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+  margin-top: 4px;
+}
+
+/* ---- Pills, chips, badges --------------------------------------------- */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  color: var(--sb-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    border-color 0.12s ease;
+}
+button.chip:hover {
+  color: var(--sb-ink);
+  border-color: var(--sb-border-strong);
+  background: var(--sb-surface-subtle);
+}
+.chip.active {
+  background: var(--sb-primary-bg);
+  color: var(--sb-primary-fg);
+  border-color: var(--sb-primary-bg);
+}
+
+/* Tinted pill: set --tint to any color. Text in the color, 15% fill, 42% stroke. */
+.tint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--tint);
+  background: color-mix(in srgb, var(--tint) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) 42%, transparent);
+}
+
+.count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 520;
+  color: var(--sb-ink-muted);
+  padding: 0 5.5px;
+  min-width: 19px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--sb-surface-subtle);
+  flex-shrink: 0;
+}
+
+.kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface-subtle);
+  color: var(--sb-ink-muted);
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.35;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--phase-c, var(--sb-ink-muted));
+  flex-shrink: 0;
+  display: inline-block;
+}
+.dot.pulse {
+  animation: pod-pulse 1.6s ease-in-out infinite;
+}
+@keyframes pod-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 1.6px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  animation: pod-spin 0.7s linear infinite;
+  flex-shrink: 0;
+  display: inline-block;
+}
+@keyframes pod-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---- Surfaces --------------------------------------------------------- */
+
+.card {
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  box-shadow: var(--sb-card-shadow);
+}
+
+.popover {
+  position: fixed;
+  z-index: 1000;
+  min-width: 180px;
+  padding: 5px;
+  border-radius: var(--radius);
+  background: var(--pod-popover);
+  color: var(--sb-ink);
+  border: 1px solid var(--sb-border-strong);
+  box-shadow: var(--sb-popover-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  user-select: none;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  color: var(--sb-ink);
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  white-space: nowrap;
+  transition: background-color 110ms ease;
+}
+.menu-item:hover,
+.menu-item.selected {
+  background: var(--sb-surface-elevated);
+}
+.menu-item.danger {
+  color: var(--sb-crimson-ink);
+}
+.menu-item svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.menu-item .menu-hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+/* The check of the current choice, last in the row whatever else the item holds. */
+.menu-item .menu-check {
+  margin-left: auto;
+  padding-left: 10px;
+  box-sizing: content-box;
+}
+.menu-item .menu-hint + .menu-check {
+  margin-left: 0;
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--sb-border);
+}
+.menu-label {
+  padding: 5px 9px 3px;
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: var(--sb-backdrop);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px;
+}
+.dialog {
+  width: 100%;
+  max-width: 520px;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--sb-dialog-shadow);
+  overflow: hidden;
+}
+.dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--sb-border);
+  flex-shrink: 0;
+}
+.dialog-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.dialog-body {
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* A file is being dragged over a dialog that takes files. */
+.dialog-body.is-dropping {
+  outline: 2px dashed var(--pod-select);
+  outline-offset: -6px;
+  background: color-mix(in srgb, var(--pod-select) 7%, transparent);
+}
+.dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--sb-border);
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .dialog-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+  .dialog {
+    max-width: none;
+    max-height: none;
+    height: 100%;
+    border: none;
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* Full screen: the body takes the spare height so the buttons stay at the bottom edge. */
+  .dialog > .dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+/* iOS zooms into a focused field smaller than 16px and never zooms back out, which leaves the
+   page shifted and half of it off screen. The two :not() are there for weight: they carry the
+   rule above the class a feature gives its own field. */
+@media (max-width: 720px), (pointer: coarse) {
+  :is(input, textarea, select):not([type='checkbox']):not([type='radio']) {
+    font-size: 16px;
+  }
+}
+
+/* A double tap means "press twice" in an app, never "zoom in". Pinch still zooms. */
+@media (pointer: coarse) {
+  body {
+    touch-action: manipulation;
+  }
+}
+
+/* A full screen dialog stays inside what the on-screen keyboard leaves visible, the way the
+   phone sheets do. --m-visible-* come from the phone shell. */
+[data-m-keyboard] .dialog-backdrop {
+  top: var(--m-visible-top, 0px);
+  bottom: auto;
+  height: var(--m-visible-height, 100%);
+}
+[data-m-keyboard] .dialog {
+  padding-bottom: 0;
+}
+
+.segmented {
+  display: flex;
+  height: 30px;
+  padding: 3px;
+  gap: 2px;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+}
+.segmented > button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+.segmented > button.active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+  font-weight: 580;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 20px;
+  color: var(--sb-ink-muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+.empty-state svg {
+  width: 22px;
+  height: 22px;
+  opacity: 0.7;
+}
+
+.toasts {
+  position: fixed;
+  z-index: 2000;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(520px, 92vw);
+  padding: 7px 12px;
+  border-radius: 9999px;
+  background: var(--sb-surface-elevated);
+  border: 1px solid var(--sb-border-strong);
+  box-shadow: var(--sb-dialog-shadow);
+  font-size: 12.5px;
+  color: var(--sb-ink);
+}
+.toast[data-level='success'] {
+  color: var(--sb-emerald-ink);
+}
+.toast[data-level='warn'] {
+  color: var(--sb-amber-ink);
+}
+.toast[data-level='error'] {
+  color: var(--sb-crimson-ink);
+}

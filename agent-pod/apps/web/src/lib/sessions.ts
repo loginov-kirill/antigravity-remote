@@ -1,0 +1,255 @@
+import {
+  phaseRank,
+  type EpochMs,
+  type Id,
+  type Project,
+  type ProjectSort,
+  type Session,
+  type SessionSort,
+  type Settings,
+} from '@pod/protocol';
+
+/**
+ * Pure list logic shared by the desktop sidebar and the phone lists, so both
+ * always agree on what is visible, in which order and under which heading.
+ */
+
+export interface ProjectGroup {
+  project: Project;
+  /** Every session of the group, in the chosen session order. */
+  sessions: Session[];
+  /** What the collapsed list shows. Equal to `sessions` when "See all" is on. */
+  visible: Session[];
+  hiddenCount: number;
+  /** Sessions that are running or waiting. */
+  liveCount: number;
+  /** Start of the newest run in the group, whatever the order. 0 when it has no sessions. */
+  lastStartedAt: EpochMs;
+}
+
+export interface SidebarModel {
+  pinned: Session[];
+  /** Chats started without a project, listed flat at the bottom with no folder. */
+  chats: Session[];
+  projects: ProjectGroup[];
+  /** Projects that hold automation-created sessions, shown under "Automations". */
+  automations: ProjectGroup[];
+  automationSessionCount: number;
+  automationActiveCount: number;
+  archived: Session[];
+}
+
+const compareText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+
+const byName = (a: Project, b: Project) => compareText(a.name, b.name);
+
+/**
+ * When a run was last launched in a session. `updatedAt` moves on every tool
+ * call, which made running rows and their projects trade places every second,
+ * so the recency orders use the start of the last run instead: it is fixed for
+ * as long as the agent works.
+ */
+export const runStartedAt = (session: Session): EpochMs =>
+  session.lastStartedAt ?? session.turnStartedAt ?? session.createdAt;
+
+const byRun = (a: Session, b: Session) => runStartedAt(b) - runStartedAt(a) || b.createdAt - a.createdAt;
+
+/**
+ * The session orders offered in the sidebar. Each falls back to the last run,
+ * so rows never shuffle between renders when the first key ties.
+ */
+const SESSION_ORDER: Record<SessionSort, (a: Session, b: Session) => number> = {
+  recent: byRun,
+  created: (a, b) => b.createdAt - a.createdAt || byRun(a, b),
+  name: (a, b) => compareText(a.title, b.title) || byRun(a, b),
+  status: (a, b) => phaseRank(a.phase) - phaseRank(b.phase) || byRun(a, b),
+};
+
+/** The project orders. All fall back to the name, which is unique enough to be stable. */
+const PROJECT_ORDER: Record<ProjectSort, (a: ProjectGroup, b: ProjectGroup) => number> = {
+  name: (a, b) => byName(a.project, b.project),
+  recent: (a, b) => b.lastStartedAt - a.lastStartedAt || byName(a.project, b.project),
+  active: (a, b) =>
+    b.liveCount - a.liveCount || b.lastStartedAt - a.lastStartedAt || byName(a.project, b.project),
+};
+
+/**
+ * A folder the user added. The built-in home of project-less chats is not one:
+ * it never appears in a project picker or in the "no projects yet" counting.
+ */
+export function isUserProject(project: Project): boolean {
+  return !project.isChats;
+}
+
+/** A session the collapsed list must never hide. */
+export function mustShow(session: Session, selectedSessionId: Id | null): boolean {
+  return (
+    session.phase === 'running' ||
+    session.phase === 'waiting' ||
+    session.phase === 'completed' ||
+    session.phase === 'error' ||
+    session.label !== null ||
+    session.id === selectedSessionId
+  );
+}
+
+function buildGroup(
+  project: Project,
+  sessions: Session[],
+  limit: number,
+  selectedSessionId: Id | null,
+  order: (a: Session, b: Session) => number,
+): ProjectGroup {
+  const sorted = [...sessions].sort(order);
+  let visible = sorted;
+  if (!project.showAll) {
+    visible = sorted.filter((session, index) => index < limit || mustShow(session, selectedSessionId));
+  }
+  return {
+    project,
+    sessions: sorted,
+    visible,
+    hiddenCount: sorted.length - visible.length,
+    liveCount: sorted.filter((s) => s.phase === 'running' || s.phase === 'waiting').length,
+    lastStartedAt: sorted.reduce((newest, session) => Math.max(newest, runStartedAt(session)), 0),
+  };
+}
+
+/** The part of the settings the lists read. */
+export type SidebarSettings = Pick<
+  Settings,
+  'sidebarSessionsPerProject' | 'sidebarGroupAutomations' | 'sidebarSessionSort' | 'sidebarProjectSort'
+>;
+
+export function buildSidebarModel(input: {
+  projects: Project[];
+  sessions: Session[];
+  settings: SidebarSettings;
+  selectedSessionId: Id | null;
+}): SidebarModel {
+  const { projects, sessions, settings, selectedSessionId } = input;
+  const limit = Math.max(1, settings.sidebarSessionsPerProject);
+  const sessionOrder = SESSION_ORDER[settings.sidebarSessionSort];
+  const projectOrder = PROJECT_ORDER[settings.sidebarProjectSort];
+
+  const chatsProjectId = projects.find((project) => project.isChats)?.id ?? null;
+  const archived: Session[] = [];
+  const pinned: Session[] = [];
+  const chats: Session[] = [];
+  const regular = new Map<Id, Session[]>();
+  const automated = new Map<Id, Session[]>();
+
+  for (const session of sessions) {
+    if (session.archived) {
+      archived.push(session);
+      continue;
+    }
+    if (session.pinned) {
+      pinned.push(session);
+      continue;
+    }
+    if (session.projectId === chatsProjectId) {
+      chats.push(session);
+      continue;
+    }
+    const bucket = settings.sidebarGroupAutomations && session.origin === 'automation' ? automated : regular;
+    const list = bucket.get(session.projectId);
+    if (list) list.push(session);
+    else bucket.set(session.projectId, [session]);
+  }
+
+  const projectGroups: ProjectGroup[] = [];
+  const automationGroups: ProjectGroup[] = [];
+
+  for (const project of projects) {
+    if (project.isChats) continue;
+    const own = regular.get(project.id) ?? [];
+    const auto = automated.get(project.id) ?? [];
+    if (auto.length) automationGroups.push(buildGroup(project, auto, limit, selectedSessionId, sessionOrder));
+    // A project that only ever ran automations lives under "Automations" alone.
+    const automationOnly = settings.sidebarGroupAutomations && own.length === 0 && (auto.length > 0 || project.isAutomation);
+    if (!automationOnly) projectGroups.push(buildGroup(project, own, limit, selectedSessionId, sessionOrder));
+    else if (!auto.length) automationGroups.push(buildGroup(project, [], limit, selectedSessionId, sessionOrder));
+  }
+
+  projectGroups.sort(projectOrder);
+  automationGroups.sort(projectOrder);
+
+  let automationSessionCount = 0;
+  let automationActiveCount = 0;
+  for (const group of automationGroups) {
+    automationSessionCount += group.sessions.length;
+    automationActiveCount += group.liveCount;
+  }
+
+  return {
+    pinned: pinned.sort(sessionOrder),
+    chats: chats.sort(sessionOrder),
+    projects: projectGroups,
+    automations: automationGroups,
+    automationSessionCount,
+    automationActiveCount,
+    archived: archived.sort(sessionOrder),
+  };
+}
+
+export interface ActiveModel {
+  /** Waiting and failed first, then running. */
+  active: Session[];
+  /** Finished turns nobody has opened yet. */
+  completed: Session[];
+  /** Everything else, newest first. */
+  recent: Session[];
+}
+
+export function buildActiveModel(sessions: Session[], recentLimit = 40): ActiveModel {
+  const active: Session[] = [];
+  const completed: Session[] = [];
+  const recent: Session[] = [];
+  for (const session of sessions) {
+    if (session.archived) continue;
+    if (session.phase === 'waiting' || session.phase === 'error' || session.phase === 'running') active.push(session);
+    else if (session.phase === 'completed') completed.push(session);
+    else recent.push(session);
+  }
+  active.sort((a, b) => phaseRank(a.phase) - phaseRank(b.phase) || byRun(a, b));
+  completed.sort((a, b) => (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt));
+  recent.sort(byRun);
+  return { active, completed, recent: recent.slice(0, recentLimit) };
+}
+
+/** The second line of a two-line row: what the agent is doing, or how it ended. */
+export function sessionStatusText(session: Session): string {
+  switch (session.phase) {
+    case 'running':
+      return session.activity || 'Working';
+    case 'waiting':
+      return session.pendingRequestCount > 1 ? `${session.pendingRequestCount} requests waiting` : 'Waiting for reply';
+    case 'completed':
+      return 'Done';
+    case 'error':
+      return session.lastError || 'Failed';
+    default:
+      return session.lastAnswerPreview || '';
+  }
+}
+
+/** Case-insensitive subsequence match with a score. Higher is better, null means no match. */
+export function fuzzyScore(query: string, text: string): number | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const t = text.toLowerCase();
+  const direct = t.indexOf(q);
+  if (direct !== -1) return 1000 - direct - (t.length - q.length) * 0.1;
+  let score = 0;
+  let from = 0;
+  let streak = 0;
+  for (const ch of q) {
+    const at = t.indexOf(ch, from);
+    if (at === -1) return null;
+    streak = at === from ? streak + 1 : 0;
+    score += 10 + streak * 5 - (at - from);
+    from = at + 1;
+  }
+  return score;
+}

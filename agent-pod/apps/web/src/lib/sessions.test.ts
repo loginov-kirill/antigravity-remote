@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import type { Project, Session } from '@pod/protocol';
+import { buildActiveModel, buildSidebarModel, fuzzyScore, type SidebarSettings } from './sessions.ts';
+
+const project = (id: string, over: Partial<Project> = {}): Project => ({
+  id,
+  name: id,
+  path: `/repo/${id}`,
+  isGitRepo: true,
+  defaultBranch: 'main',
+  createdAt: 0,
+  lastActivityAt: 0,
+  collapsed: false,
+  showAll: false,
+  defaultModel: null,
+  defaultEffort: null,
+  defaultPermissionMode: null,
+  isAutomation: false,
+  isChats: false,
+  setupScript: null,
+  checkCommand: null,
+  copyOnCreate: [],
+  ...over,
+});
+
+let clock = 1000;
+const session = (id: string, projectId: string, over: Partial<Session> = {}): Session => ({
+  id,
+  projectId,
+  workspaceId: 'w',
+  title: id,
+  titleSource: 'auto',
+  claudeSessionId: null,
+  phase: 'idle',
+  activity: null,
+  subagentCount: 0,
+  pendingRequestCount: 0,
+  label: null,
+  labelUpdatedAt: 0,
+  pinned: false,
+  archived: false,
+  model: null,
+  effort: null,
+  permissionMode: 'default',
+  origin: 'user',
+  automationId: null,
+  createdAt: clock,
+  updatedAt: clock,
+  lastStartedAt: clock++,
+  completedAt: null,
+  usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costUsd: 0, turns: 0, contextFill: null },
+  queue: [],
+  lastAnswerPreview: null,
+  lastError: null,
+  transcriptLength: 0,
+  ...over,
+});
+
+const settings: SidebarSettings = {
+  sidebarSessionsPerProject: 2,
+  sidebarGroupAutomations: true,
+  sidebarSessionSort: 'recent',
+  sidebarProjectSort: 'name',
+};
+
+describe('buildSidebarModel', () => {
+  it('shows the newest two sessions and counts the rest as hidden', () => {
+    const sessions = [session('a', 'p'), session('b', 'p'), session('c', 'p'), session('d', 'p')];
+    const model = buildSidebarModel({ projects: [project('p')], sessions, settings, selectedSessionId: null });
+    expect(model.projects[0]!.visible.map((s) => s.id)).toEqual(['d', 'c']);
+    expect(model.projects[0]!.hiddenCount).toBe(2);
+  });
+
+  it('never hides running, waiting, unread, failed, labeled or selected sessions', () => {
+    const sessions = [
+      session('run', 'p', { phase: 'running' }),
+      session('wait', 'p', { phase: 'waiting' }),
+      session('done', 'p', { phase: 'completed' }),
+      session('fail', 'p', { phase: 'error' }),
+      session('tag', 'p', { label: 'blue' }),
+      session('sel', 'p'),
+      session('old', 'p'),
+      session('n1', 'p'),
+      session('n2', 'p'),
+    ];
+    const model = buildSidebarModel({ projects: [project('p')], sessions, settings, selectedSessionId: 'sel' });
+    const visible = model.projects[0]!.visible.map((s) => s.id);
+    expect(visible).toEqual(['n2', 'n1', 'sel', 'tag', 'fail', 'done', 'wait', 'run']);
+    expect(model.projects[0]!.hiddenCount).toBe(1);
+  });
+
+  it('shows everything when "See all" is on', () => {
+    const sessions = [session('a', 'p'), session('b', 'p'), session('c', 'p')];
+    const model = buildSidebarModel({
+      projects: [project('p', { showAll: true })],
+      sessions,
+      settings,
+      selectedSessionId: null,
+    });
+    expect(model.projects[0]!.visible).toHaveLength(3);
+    expect(model.projects[0]!.hiddenCount).toBe(0);
+  });
+
+  it('moves pinned sessions to their own section and archived ones out of the way', () => {
+    const sessions = [session('pin', 'p', { pinned: true }), session('arch', 'p', { archived: true }), session('x', 'p')];
+    const model = buildSidebarModel({ projects: [project('p')], sessions, settings, selectedSessionId: null });
+    expect(model.pinned.map((s) => s.id)).toEqual(['pin']);
+    expect(model.archived.map((s) => s.id)).toEqual(['arch']);
+    expect(model.projects[0]!.sessions.map((s) => s.id)).toEqual(['x']);
+  });
+
+  it('groups automation sessions apart and counts the active ones', () => {
+    const sessions = [
+      session('mine', 'p'),
+      session('auto1', 'p', { origin: 'automation', phase: 'running' }),
+      session('auto2', 'bot', { origin: 'automation' }),
+    ];
+    const model = buildSidebarModel({
+      projects: [project('p'), project('bot', { isAutomation: true })],
+      sessions,
+      settings,
+      selectedSessionId: null,
+    });
+    expect(model.projects.map((g) => g.project.id)).toEqual(['p']);
+    expect(model.projects[0]!.sessions.map((s) => s.id)).toEqual(['mine']);
+    expect(model.automations.map((g) => g.project.id)).toEqual(['bot', 'p']);
+    expect(model.automationSessionCount).toBe(2);
+    expect(model.automationActiveCount).toBe(1);
+  });
+
+  it('keeps automation sessions inline when grouping is off', () => {
+    const sessions = [session('mine', 'p'), session('auto', 'p', { origin: 'automation' })];
+    const model = buildSidebarModel({
+      projects: [project('p')],
+      sessions,
+      settings: { ...settings, sidebarGroupAutomations: false },
+      selectedSessionId: null,
+    });
+    expect(model.automations).toHaveLength(0);
+    expect(model.projects[0]!.sessions).toHaveLength(2);
+  });
+
+  it('lists a project with no sessions so one can be started in it', () => {
+    const model = buildSidebarModel({ projects: [project('empty')], sessions: [], settings, selectedSessionId: null });
+    expect(model.projects).toHaveLength(1);
+    expect(model.projects[0]!.sessions).toHaveLength(0);
+  });
+});
+
+describe('sidebar sorting', () => {
+  const sessions = [
+    session('carol', 'p', { createdAt: 500, lastStartedAt: 3000 }),
+    session('alice', 'p', { createdAt: 900, lastStartedAt: 1000, phase: 'waiting' }),
+    session('bob', 'p', { createdAt: 100, lastStartedAt: 2000 }),
+  ];
+  const order = (sort: SidebarSettings['sidebarSessionSort']) =>
+    buildSidebarModel({
+      projects: [project('p', { showAll: true })],
+      sessions,
+      settings: { ...settings, sidebarSessionSort: sort },
+      selectedSessionId: null,
+    }).projects[0]!.sessions.map((s) => s.id);
+
+  it('orders sessions by the last run, creation, name or status', () => {
+    expect(order('recent')).toEqual(['carol', 'bob', 'alice']);
+    expect(order('created')).toEqual(['alice', 'carol', 'bob']);
+    expect(order('name')).toEqual(['alice', 'bob', 'carol']);
+    // Waiting outranks every idle session, whatever its timestamps say.
+    expect(order('status')).toEqual(['alice', 'carol', 'bob']);
+  });
+
+  it('applies the session order to the pinned and archived sections too', () => {
+    const model = buildSidebarModel({
+      projects: [project('p')],
+      sessions: [
+        session('zoe', 'p', { pinned: true }),
+        session('adam', 'p', { pinned: true }),
+        session('zack', 'p', { archived: true }),
+        session('ann', 'p', { archived: true }),
+      ],
+      settings: { ...settings, sidebarSessionSort: 'name' },
+      selectedSessionId: null,
+    });
+    expect(model.pinned.map((s) => s.id)).toEqual(['adam', 'zoe']);
+    expect(model.archived.map((s) => s.id)).toEqual(['ann', 'zack']);
+  });
+
+  const projects = [project('zebra'), project('apple'), project('mango')];
+  const projectOrder = (sort: SidebarSettings['sidebarProjectSort']) =>
+    buildSidebarModel({
+      projects,
+      sessions: [
+        session('z', 'zebra', { lastStartedAt: 5000 }),
+        session('a', 'apple', { lastStartedAt: 1000 }),
+        session('m', 'mango', { lastStartedAt: 3000, phase: 'running' }),
+      ],
+      settings: { ...settings, sidebarProjectSort: sort },
+      selectedSessionId: null,
+    }).projects.map((group) => group.project.id);
+
+  it('orders projects by name, by newest session or by live count', () => {
+    expect(projectOrder('name')).toEqual(['apple', 'mango', 'zebra']);
+    expect(projectOrder('recent')).toEqual(['zebra', 'mango', 'apple']);
+    expect(projectOrder('active')).toEqual(['mango', 'zebra', 'apple']);
+  });
+
+  it('lists the chats project flat, and never as a folder', () => {
+    const model = buildSidebarModel({
+      projects: [project('p'), project('chats', { isChats: true })],
+      sessions: [
+        session('work', 'p', { updatedAt: 5 }),
+        session('chat-old', 'chats', { updatedAt: 1 }),
+        session('chat-new', 'chats', { updatedAt: 9 }),
+        session('chat-pinned', 'chats', { pinned: true, updatedAt: 2 }),
+        session('chat-gone', 'chats', { archived: true, updatedAt: 3 }),
+      ],
+      settings,
+      selectedSessionId: null,
+    });
+    expect(model.chats.map((entry) => entry.id)).toEqual(['chat-new', 'chat-old']);
+    expect(model.projects.map((group) => group.project.id)).toEqual(['p']);
+    expect(model.pinned.map((entry) => entry.id)).toEqual(['chat-pinned']);
+    expect(model.archived.map((entry) => entry.id)).toEqual(['chat-gone']);
+  });
+
+  it('reports the newest run of a group, 0 when it is empty', () => {
+    const model = buildSidebarModel({
+      projects: [project('p'), project('empty')],
+      sessions: [session('old', 'p', { lastStartedAt: 10 }), session('new', 'p', { lastStartedAt: 40 })],
+      settings: { ...settings, sidebarSessionSort: 'name' },
+      selectedSessionId: null,
+    });
+    const groups = Object.fromEntries(model.projects.map((group) => [group.project.id, group.lastStartedAt]));
+    expect(groups).toEqual({ p: 40, empty: 0 });
+  });
+});
+
+describe('buildActiveModel', () => {
+  it('orders waiting, failed, then running, and splits unread from recent', () => {
+    const sessions = [
+      session('idle', 'p'),
+      session('run', 'p', { phase: 'running' }),
+      session('fail', 'p', { phase: 'error' }),
+      session('wait', 'p', { phase: 'waiting' }),
+      session('done', 'p', { phase: 'completed' }),
+      session('gone', 'p', { archived: true }),
+    ];
+    const model = buildActiveModel(sessions);
+    expect(model.active.map((s) => s.id)).toEqual(['wait', 'fail', 'run']);
+    expect(model.completed.map((s) => s.id)).toEqual(['done']);
+    expect(model.recent.map((s) => s.id)).toEqual(['idle']);
+  });
+});
+
+describe('fuzzyScore', () => {
+  it('prefers direct matches and rejects non-matches', () => {
+    expect(fuzzyScore('side', 'Sidebar labels')!).toBeGreaterThan(fuzzyScore('sbl', 'Sidebar labels')!);
+    expect(fuzzyScore('zzz', 'Sidebar labels')).toBeNull();
+    expect(fuzzyScore('', 'anything')).toBe(0);
+  });
+});
+

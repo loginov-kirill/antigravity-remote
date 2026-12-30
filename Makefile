@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota pod pod-install pod-build pod-pair pod-test pod-app
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -103,3 +103,34 @@ phone-watch:
 
 phone-ota:
 	./scripts/agy-phone-install.sh ota
+
+# The web cockpit in agent-pod/: one window that runs Claude Code sessions
+# through the Agent SDK and drives Antigravity conversations in the desktop
+# app, on this Mac and on the phone over Tailscale. POD_PORT and POD_HOME pick
+# the instance, so a second one can run next to the one already serving your
+# live sessions. See agent-pod/README.md.
+POD_PORT ?= 7717
+POD_HOME ?= $(HOME)/.agent-pod
+
+pod-install:
+	cd agent-pod && npm install
+
+pod-build:
+	cd agent-pod && npm run build
+
+# Build the web app, then serve it and the API on POD_PORT.
+pod: pod-build
+	cd agent-pod && POD_HOME="$(POD_HOME)" POD_PORT="$(POD_PORT)" npm start
+
+# Print the pairing links for a running instance. The link carries a secret
+# token, treat it like a password.
+pod-pair:
+	cd agent-pod && POD_HOME="$(POD_HOME)" POD_PORT="$(POD_PORT)" node apps/server/bin/pod.mjs pair
+
+pod-test:
+	cd agent-pod && npm run typecheck
+	cd agent-pod && POD_HOME="$(TMPDIR)pod-test-home" npm test
+
+# The native Mac shell around the cockpit.
+pod-app:
+	$(MAKE) -C agent-pod/apps/desktop app

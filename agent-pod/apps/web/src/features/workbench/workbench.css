@@ -1,0 +1,841 @@
+/* Workbench: top bar, the conversation in the middle, the tool panel on the right. */
+
+.wb-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sb-bg);
+}
+
+/* ---- Top bar ---------------------------------------------------------- */
+
+.wb-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--topbar-height);
+  padding: 0 8px 0 14px;
+  flex-shrink: 0;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+  /* Only this bar's own children are sized by the queries below. */
+  container: wb-topbar / inline-size;
+}
+/* With the sidebar hidden, the native window buttons float over this corner. */
+.pod-desktop .wb-topbar-inset {
+  padding-left: max(14px, var(--traffic-light-inset));
+}
+
+.wb-phase {
+  margin: 0 1px;
+}
+
+.wb-title {
+  flex: 0 1 auto;
+  min-width: 48px;
+  color: var(--sb-ink);
+  font-size: 13.5px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+  cursor: default;
+}
+.wb-title-unread {
+  font-weight: 650;
+}
+.wb-title-input {
+  flex: 0 1 360px;
+  min-width: 120px;
+  height: 26px;
+  padding: 0 7px;
+  background: var(--sb-surface-subtle);
+  border: 1px solid var(--sb-border-strong);
+  border-radius: 6px;
+  color: var(--sb-ink);
+  font-size: 13.5px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+}
+
+.wb-chip {
+  flex: 0 1 auto;
+  gap: 8px;
+  min-width: 0;
+  max-width: 320px;
+  height: 22px;
+  padding: 0 9px;
+}
+.wb-chip-project {
+  flex: 0 1 auto;
+}
+.wb-chip-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 2 auto;
+  min-width: 0;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  font-weight: 450;
+}
+.wb-chip-branch svg {
+  flex-shrink: 0;
+}
+.wb-gone {
+  flex-shrink: 0;
+}
+
+/* The empty stretch of the bar is what the window is dragged by. */
+.wb-spacer {
+  flex: 1;
+  min-width: 4px;
+  align-self: stretch;
+}
+
+.wb-usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: default;
+}
+.wb-usage-text {
+  display: inline-flex;
+  gap: 5px;
+}
+.wb-compact {
+  height: 22px;
+  margin-left: 2px;
+}
+.wb-topbar .todo-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.wb-toggles {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--sb-border);
+}
+.wb-toggle {
+  position: relative;
+}
+.wb-badge {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3.5px;
+  border-radius: 9999px;
+  background: var(--sb-ink-secondary);
+  box-shadow: 0 0 0 1.5px var(--sb-bar);
+  color: var(--sb-bar);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+
+@container wb-topbar (max-width: 860px) {
+  .wb-usage-text {
+    display: none;
+  }
+  .todo-pill-active {
+    display: none;
+  }
+}
+@container wb-topbar (max-width: 660px) {
+  .wb-chip-project {
+    display: none;
+  }
+  .wb-chip {
+    max-width: 150px;
+  }
+  .wb-compact {
+    display: none;
+  }
+}
+
+.wb-confirm {
+  width: 248px;
+  padding: 12px;
+  user-select: text;
+}
+.wb-confirm-text {
+  color: var(--sb-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.wb-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+/* ---- Body ------------------------------------------------------------- */
+
+.wb-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.wb-center {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.wb-chat {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.wb-chat > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.wb-notice {
+  --tint: var(--pod-waiting);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 14px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--tint) 24%, transparent);
+  box-shadow: inset 3px 0 0 var(--tint);
+  color: var(--sb-ink);
+  font-size: 12.5px;
+}
+.wb-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--tint);
+}
+
+.wb-crash {
+  height: 100%;
+}
+.wb-crash-detail {
+  max-width: 460px;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.wb-muted {
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+
+/* ---- Welcome ---------------------------------------------------------- */
+
+.wb-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+  gap: 18px;
+  min-height: 0;
+  padding: 40px 24px;
+  overflow-y: auto;
+  text-align: center;
+}
+/* Centered when there is room, top-aligned and scrollable when there is not. */
+.wb-welcome::before,
+.wb-welcome::after {
+  content: '';
+  flex: 1;
+}
+.wb-mark {
+  display: flex;
+  gap: 7px;
+}
+.wb-mark i {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+}
+.wb-mark i:nth-child(1) {
+  background: var(--pod-mark-1);
+}
+.wb-mark i:nth-child(2) {
+  background: var(--pod-mark-2);
+}
+.wb-mark i:nth-child(3) {
+  background: var(--pod-mark-3);
+}
+.wb-welcome-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 440px;
+}
+.wb-welcome-title {
+  color: var(--sb-ink);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.wb-welcome-text {
+  color: var(--sb-ink-secondary);
+  font-size: 13px;
+}
+.wb-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.wb-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 18px;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+.wb-shortcuts .kbd {
+  margin-right: 4px;
+}
+
+.wb-steps {
+  width: min(480px, 100%);
+  list-style: none;
+  text-align: left;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  box-shadow: var(--sb-card-shadow);
+}
+.wb-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px 11px 14px;
+}
+.wb-step + .wb-step {
+  border-top: 1px solid var(--sb-border);
+}
+.wb-step-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink-secondary);
+  font-size: 11px;
+  font-weight: 560;
+}
+.wb-step-body {
+  flex: 1;
+  min-width: 0;
+}
+.wb-step-title {
+  color: var(--sb-ink);
+  font-size: 13px;
+  font-weight: 560;
+}
+.wb-step-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+.wb-step-hint svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.wb-step-ok {
+  color: var(--pod-completed);
+}
+.wb-step-warn {
+  color: var(--pod-waiting);
+}
+
+/* ---- Right panel ------------------------------------------------------ */
+
+.wb-right {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  min-width: 320px;
+  /* The chat keeps at least 380px. RightPanel.tsx clamps drags to the same limit. */
+  max-width: calc(100% - 380px);
+  background: var(--sb-bg);
+  border-left: 1px solid var(--sb-border);
+}
+/* The resize handle hangs 4px outside the panel, so clipping happens one level in. */
+.wb-right-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 5px 0 6px;
+  flex-shrink: 0;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+  container: wb-tabs / inline-size;
+}
+.wb-tablist {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.wb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.wb-tab:hover {
+  color: var(--sb-ink);
+}
+.wb-tab-active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+  font-weight: 560;
+}
+.wb-tab-count {
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  background: color-mix(in srgb, var(--sb-ink-muted) 22%, transparent);
+  font-size: 10px;
+}
+@container wb-tabs (max-width: 400px) {
+  .wb-tab-label {
+    display: none;
+  }
+  .wb-tab {
+    padding: 0 10px;
+  }
+}
+
+.wb-panes {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+/* A definite box, so a panel can fill it with either `height: 100%` or `flex: 1`. */
+.wb-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.wb-pane > * {
+  flex: 1;
+  min-height: 0;
+}
+.wb-pane.empty-state > * {
+  flex: none;
+}
+/* Hidden, not unmounted: the terminal keeps its screens and sockets. */
+.wb-pane-hidden {
+  display: none;
+}
+
+/* Narrow workbench: the panel floats over the chat as a drawer. */
+.wb-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+  background: var(--sb-backdrop);
+  animation: wb-fade 160ms ease;
+}
+.wb-right-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  /* Leaves a 44px strip of backdrop to tap. RightPanel.tsx clamps drags to the same limit. */
+  max-width: calc(100% - 44px);
+  box-shadow: -14px 0 36px rgba(0, 0, 0, 0.34);
+  animation: wb-slide 200ms var(--ease-out);
+}
+@keyframes wb-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes wb-slide {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+/* ---- Touch and motion ------------------------------------------------- */
+
+@media (pointer: coarse) {
+  .wb-topbar .icon-btn,
+  .wb-tabs .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .wb-chip,
+  .wb-tab {
+    height: 36px;
+  }
+  .wb-tabs {
+    height: 44px;
+  }
+  .wb-title-input {
+    height: 36px;
+    /* iOS zooms the page when a focused field is smaller than 16px. */
+    font-size: 16px;
+  }
+  .wb-confirm .btn,
+  .wb-welcome .btn,
+  .wb-crash .btn {
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-backdrop,
+  .wb-right-drawer {
+    animation: none;
+  }
+  .wb-tab {
+    transition: none;
+  }
+}
+
+/* ---- Fleet: every live session as a card ------------------------------ */
+
+.wb-welcome-fleet {
+  align-items: stretch;
+  gap: 22px;
+  padding: 22px 26px 28px;
+  text-align: left;
+}
+.wb-welcome-fleet::before {
+  display: none;
+}
+.wb-welcome-fleet .wb-shortcuts {
+  justify-content: center;
+}
+
+.fleet {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.fleet-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+}
+.fleet-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  flex: 1;
+  min-width: 0;
+  color: var(--sb-ink-secondary);
+  font-size: 13px;
+}
+.fleet-quiet {
+  color: var(--sb-ink-muted);
+}
+.fleet-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+.fleet-count-num {
+  color: var(--phase-c);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.fleet-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.fleet-grid-one {
+  grid-template-columns: minmax(260px, 420px);
+}
+
+.fleet-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 13px 11px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  box-shadow: var(--sb-card-shadow);
+  color: var(--sb-ink);
+  text-align: left;
+  transition:
+    border-color 120ms ease,
+    transform 160ms var(--ease-out),
+    box-shadow 160ms ease;
+}
+.fleet-card:hover {
+  border-color: var(--sb-border-strong);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+}
+/* The phase paints the top edge; a label its left edge, like a sidebar row. */
+.fleet-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--phase-c);
+  opacity: 0.85;
+}
+.fleet-card[data-phase='waiting'] {
+  border-color: color-mix(in srgb, var(--pod-waiting) 45%, var(--sb-border));
+  background: color-mix(in srgb, var(--pod-waiting) 6%, var(--sb-surface));
+}
+.fleet-card[data-phase='error'] {
+  border-color: var(--sb-crimson-border);
+}
+.fleet-card[data-label] {
+  box-shadow: inset 3px 0 0 var(--label-c), var(--sb-card-shadow);
+}
+.fleet-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fleet-card-title {
+  flex: 1;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.tint-pill.fleet-pill-sub {
+  --tint: var(--pod-background);
+  font-family: var(--font-mono);
+}
+.fleet-card-where {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+.fleet-card-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.fleet-card-status {
+  min-height: 2.8em;
+  color: var(--sb-ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.fleet-card[data-phase='waiting'] .fleet-card-status {
+  color: var(--sb-amber-ink);
+  font-weight: 550;
+}
+.fleet-card[data-phase='error'] .fleet-card-status {
+  color: var(--sb-crimson-ink);
+}
+.fleet-card-todos {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+.fleet-bar {
+  flex: 0 0 56px;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--sb-ink) 10%, transparent);
+  overflow: hidden;
+}
+.fleet-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pod-completed);
+  transition: width 400ms var(--ease-out);
+}
+.fleet-card-todo-text {
+  min-width: 0;
+}
+.fleet-card-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.fleet-check-passed {
+  color: var(--pod-completed);
+}
+.fleet-check-failed {
+  color: var(--pod-error);
+}
+
+.fleet-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.fleet-card-space {
+  flex: 1;
+}
+.fleet-card-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  color: var(--pod-running);
+}
+
+.fleet-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fleet-recent-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+}
+.fleet-recent-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  background: var(--sb-surface);
+  overflow: hidden;
+}
+.fleet-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 12px;
+  color: var(--sb-ink);
+  font-size: 13px;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+.fleet-recent-row + .fleet-recent-row {
+  border-top: 1px solid var(--sb-border);
+}
+.fleet-recent-row:hover {
+  background: var(--sb-surface-elevated);
+}
+.fleet-recent-row[data-label] {
+  box-shadow: inset 3px 0 0 var(--label-c);
+}
+.fleet-recent-project {
+  flex: 1;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+}
+.fleet-recent-time {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fleet-card {
+    transition: none;
+  }
+  .fleet-card:hover {
+    transform: none;
+  }
+}
+
+/* Which program runs the session, when it is not Claude Code. */
+.wb-engine {
+  --tint: var(--pod-info);
+  flex-shrink: 0;
+}

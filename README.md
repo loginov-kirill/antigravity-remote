@@ -89,15 +89,22 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 - **Battery-Aware Sleep Handoff**: On AC power the Mac stays reachable for your phone with the display asleep. On battery it releases the wake assertion after an idle grace window (10 minutes with a cloud fallback configured, 20 without) so a MacBook in a bag sleeps instead of draining, and the phone follows the agents to the cloud.
 - **Multi-Account Client Routing (`agy-profiles`)**: Run several Antigravity Desktop clients side by side, each signed into its own Google account, with one shared `~/.gemini/antigravity` store so projects and chat logs are identical everywhere. Every phone, watch and voice action is ranked across all clients' CDP windows (already-open chat -> same project -> sticky per-chat binding -> primary), so nothing has to be selected or switched by hand. See **[docs/MULTI_CLIENT_PROFILES.md](docs/MULTI_CLIENT_PROFILES.md)**.
 
-### 5. `cloud-hetzner` (Optional 24/7 Headless Linux Bridge)
+### 5. `agent-pod` (Desktop & Phone Web Cockpit)
+- **One Window For Both Runtimes**: A local Node daemon plus a React app that lists Claude Code sessions and Antigravity conversations side by side, with the same phases (working, waiting for you, done and unread, failed), the same inbox, and the same composer. Nothing of either runtime is reimplemented: Claude sessions run the installed `claude` binary through the official Agent SDK with the Claude Code preset and your own settings, and Antigravity conversations are read from the app's own store and steered in the running app.
+- **Parallel Sessions In Git Worktrees**: Start a session in the main checkout or on a fresh branch in its own worktree, with a per-project setup script and a list of files to copy, so ten agents do not step on each other.
+- **Diff Review, Terminal, Checkpoints**: Review a session's diff with inline notes that go back to the agent, open the same conversation in the real Claude Code terminal interface, and roll a worktree back to a checkpoint.
+- **Multi-Account Antigravity**: Every signed-in Antigravity client shows up with its own label and quota, and a conversation is steered in the window that already holds it.
+- **Same Screens On The Phone**: The daemon binds loopback, and optionally this Mac's Tailscale address, so the phone opens the identical interface with no cloud relay in between. `make pod` serves it, `make pod-pair` prints the link.
+
+### 6. `cloud-hetzner` (Optional 24/7 Headless Linux Bridge)
 - Runs the official Antigravity CLI on your own headless Ubuntu server and serves the **same** REST + SSE protocol as the Mac HUD, so the unmodified iPhone, Watch, widget, and Share Extension talk to it without knowing the difference.
 - Ships a `Dockerfile`, compose files, a `Caddy` TLS config, `systemd` units, a WAL-safe migration script from the Mac, and a test suite. Zero third-party Python dependencies.
 - Entirely optional. Without it the suite works exactly as before, and the phone simply waits for the Mac.
 
-### 6. `harness_doctor.py` (Fast Harness Self-Diagnostics)
+### 7. `harness_doctor.py` (Fast Harness Self-Diagnostics)
 - **Zero-Dependency 360-Degree Audit (`make doctor`)**: Concurrently verifies `language_server_real` & SQLite WAL health, `GEMINI.md`/`AGENTS.md` byte caps (20 KB soft, 24 KB hard), `hooks.json` GUI `PATH` safety, local daemons (`:17389` lock-free `/api/health`, `:17420`, `:17435`, `:9222`, `:11434`), `Cognee` Kuzu lock/CPU contention, all configured stdio & remote JSON-RPC MCP servers, OAuth token refresh grants, and `LaunchAgents` in a few seconds (`--json`, `--offline`, `--fix-safe`).
 
-### 7. Build & Release Tooling
+### 8. Build & Release Tooling
 - **`make release VERSION=x.y.z`**: Bumps `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`, and every `Info.plist` together, and turns the `CHANGELOG.md` Unreleased section into a dated release. Dry run by default. See **[docs/RELEASING.md](docs/RELEASING.md)**.
 - **`make phone-status` / `phone-ship` / `phone-watch` / `phone-ota`**: Install a signed Release build on a physical iPhone over the USB cable, over Wi-Fi, or over the air from another network, with every build pinned to its version, build number, and git HEAD. See **[docs/PHONE_BUILD_DELIVERY.md](docs/PHONE_BUILD_DELIVERY.md)**.
 

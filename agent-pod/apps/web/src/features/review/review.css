@@ -1,0 +1,1416 @@
+/*
+ * Review panel. Every class is prefixed rv-. The layout follows the width of
+ * the panel itself (a container query), never the viewport: the same panel is
+ * a narrow desktop side panel, a wide one, or a whole phone screen.
+ */
+
+.rv-root {
+  container: rv / inline-size;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--sb-bg);
+  color: var(--sb-ink);
+}
+
+.rv-space {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.rv-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.rv-section-label {
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+}
+
+.rv-state {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 20px;
+  color: var(--sb-ink-muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* git answers in full sentences, sometimes on several lines. They are shown as they come. */
+.rv-error-text {
+  min-width: 0;
+  color: var(--sb-crimson-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rv-error-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 4px 8px 4px 12px;
+  background: var(--sb-crimson-soft);
+  border-bottom: 1px solid var(--sb-crimson-border);
+  font-size: 12px;
+}
+.rv-error-bar .rv-error-text {
+  flex: 1 1 auto;
+}
+
+.rv-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sb-ink-secondary);
+}
+
+.rv-hash {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+
+.rv-last-commit {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+}
+.rv-last-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sb-ink-secondary);
+}
+.rv-last-time {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* ---- Header ----------------------------------------------------------- */
+
+.rv-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 38px;
+  padding: 0 8px 0 12px;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+}
+
+.rv-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 520;
+}
+.rv-branch svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+
+.rv-counters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.rv-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.55;
+}
+.rv-counter[data-on] {
+  opacity: 1;
+  color: var(--sb-ink-secondary);
+}
+
+.rv-unpublished {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+}
+
+.rv-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  --tint: var(--sb-ink-muted);
+}
+.rv-checks[data-state='passing'] {
+  --tint: var(--pod-completed);
+}
+.rv-checks[data-state='failing'] {
+  --tint: var(--pod-error);
+}
+.rv-checks[data-state='pending'] {
+  --tint: var(--pod-waiting);
+}
+
+.rv-pr {
+  --tint: var(--pod-completed);
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+}
+.rv-pr[data-tone='draft'] {
+  --tint: var(--pod-idle);
+}
+.rv-pr[data-tone='merged'] {
+  --tint: var(--pod-background);
+}
+.rv-pr[data-tone='closed'] {
+  --tint: var(--pod-error);
+}
+a.rv-pr:hover {
+  text-decoration: none;
+  border-color: var(--tint);
+}
+
+/* ---- Scope switch ----------------------------------------------------- */
+
+.rv-scope {
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--sb-border);
+}
+/* Segments are as wide as their text and share what is left. Only the base branch name may give way. */
+.rv-scope .segmented > button {
+  flex: 1 0 auto;
+  padding: 0 8px;
+  gap: 5px;
+}
+.rv-scope .segmented > button:last-child {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.rv-scope .segmented > button > span:first-child {
+  flex-shrink: 0;
+}
+.rv-seg-base {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--sb-ink-muted);
+}
+.rv-seg-count {
+  flex-shrink: 0;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--sb-surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 560;
+  line-height: 16px;
+  color: var(--sb-ink-muted);
+}
+.rv-scope .segmented > button.active .rv-seg-count {
+  background: color-mix(in srgb, var(--sb-ink) 11%, transparent);
+  color: var(--sb-ink-secondary);
+}
+
+/* ---- Body: file list and diff ----------------------------------------- */
+
+/* A zero basis keeps the diff's own height out of the sum, so the footer gets what it needs first. */
+.rv-body {
+  flex: 1 1 0;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+}
+
+.rv-files {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  max-height: min(240px, 30vh);
+  max-height: min(240px, 30dvh);
+  border-bottom: 1px solid var(--sb-border);
+}
+
+.rv-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  text-align: left;
+  color: var(--sb-ink-muted);
+  transition: background-color 120ms ease;
+}
+.rv-files-bar:hover {
+  background: var(--sb-surface-subtle);
+}
+.rv-files-current {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--sb-ink-secondary);
+}
+
+.rv-files-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 4px;
+}
+.rv-files[data-collapsed] .rv-files-list {
+  display: none;
+}
+
+.rv-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+@container rv (min-width: 720px) {
+  .rv-body {
+    flex-direction: row;
+  }
+  .rv-files {
+    width: 260px;
+    max-height: none;
+    border-bottom: none;
+    border-right: 1px solid var(--sb-border);
+  }
+  /* Side by side there is room for both, so the list never collapses. */
+  .rv-files-bar {
+    display: none;
+  }
+  .rv-files[data-collapsed] .rv-files-list {
+    display: block;
+  }
+  .rv-files-list {
+    padding-top: 4px;
+  }
+}
+
+.rv-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  background: var(--sb-bg);
+}
+.rv-group-title {
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+}
+.rv-group-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.rv-group-act:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.rv-group-act:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.rv-file {
+  --rv-row-bg: var(--sb-bg);
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  margin: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--rv-row-bg);
+}
+/* Opaque mixes, because the hover actions sit on top of the counts and must hide them. */
+.rv-file:hover {
+  --rv-row-bg: color-mix(in srgb, var(--sb-surface-elevated) 55%, var(--sb-bg));
+}
+.rv-file[data-selected] {
+  --rv-row-bg: var(--sb-surface-elevated);
+  border-color: var(--sb-border);
+}
+
+.rv-file-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px 0 5px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.rv-badge {
+  --tint: var(--pod-idle);
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tint) 15%, transparent);
+  color: var(--tint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.rv-badge[data-status='modified'] {
+  --tint: var(--pod-info);
+}
+.rv-badge[data-status='added'],
+.rv-badge[data-status='untracked'] {
+  --tint: var(--pod-completed);
+}
+.rv-badge[data-status='deleted'] {
+  --tint: var(--pod-error);
+}
+.rv-badge[data-status='renamed'] {
+  --tint: var(--pod-background);
+}
+/* A conflict waits on the person, and amber is the color for that. */
+.rv-badge[data-status='conflicted'] {
+  --tint: var(--pod-waiting);
+  background: color-mix(in srgb, var(--tint) 28%, transparent);
+}
+
+.rv-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+/*
+ * Only the folder shrinks. The name keeps its full width until it alone is wider than the row:
+ * letting both shrink, however unevenly, takes a fraction of a pixel off the name and that is
+ * enough to put an ellipsis on it. The text is already fitted in code, this is the safety net.
+ */
+.rv-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sb-ink-muted);
+}
+.rv-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sb-ink);
+}
+.rv-file[data-selected] .rv-name {
+  font-weight: 560;
+}
+
+.rv-stat {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.rv-add {
+  color: var(--pod-diff-add-bar);
+}
+.rv-del {
+  color: var(--pod-diff-del-bar);
+}
+.rv-bin {
+  color: var(--sb-ink-muted);
+}
+
+.rv-file-actions {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-left: 16px;
+  background: linear-gradient(90deg, transparent, var(--rv-row-bg) 14px);
+  opacity: 0;
+  pointer-events: none;
+}
+/* Keyboard focus reveals them, a mouse click on the row does not: the counts stay readable on the selected row. */
+.rv-file:hover .rv-file-actions,
+.rv-file:has(:focus-visible) .rv-file-actions,
+.rv-file[data-asking] .rv-file-actions,
+.rv-file[data-busy] .rv-file-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.rv-file-actions .icon-btn.sm {
+  width: 22px;
+  height: 22px;
+}
+.rv-file-actions .rv-ask {
+  height: 20px;
+  padding: 0 7px;
+}
+.rv-row-spinner {
+  margin-right: 4px;
+  color: var(--sb-ink-muted);
+}
+
+/* ---- Diff ------------------------------------------------------------- */
+
+.rv-diff {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rv-diff-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--sb-border);
+}
+.rv-diff-path {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.rv-diff-path .rv-name {
+  font-weight: 560;
+}
+/* Next to an old path the new one is already fitted in code, so the old path alone gives way. */
+.rv-old-path ~ .rv-dir {
+  flex-shrink: 0;
+}
+.rv-rename-arrow {
+  flex-shrink: 0;
+  margin: 0 5px;
+  color: var(--sb-ink-muted);
+}
+.rv-diff-spinner {
+  color: var(--sb-ink-muted);
+}
+.rv-note-count {
+  --tint: var(--pod-waiting);
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+}
+
+/* A container too, so notes can take the visible width while the code under them scrolls sideways. */
+.rv-diff-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+
+.rv-diff-inner {
+  width: max-content;
+  min-width: 100%;
+  padding-bottom: 28px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 19px;
+  font-variant-ligatures: none;
+}
+.rv-diff-inner[data-wrap] {
+  width: 100%;
+}
+
+.rv-hunk-head {
+  background: var(--sb-surface-subtle);
+  border-top: 1px solid var(--sb-border);
+  border-bottom: 1px solid var(--sb-border);
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  line-height: 22px;
+  white-space: nowrap;
+}
+.rv-hunk:first-child .rv-hunk-head {
+  border-top: none;
+}
+.rv-hunk-head > span {
+  position: sticky;
+  left: 0;
+  display: inline-block;
+  max-width: 100%;
+  max-width: 100cqw;
+  padding: 0 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+}
+
+.rv-line {
+  display: flex;
+  align-items: stretch;
+  color: var(--pod-code-block-fg);
+}
+
+/* Both line numbers and the marker are one button: pressing it opens the note editor for the line. */
+.rv-gut {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  padding: 0;
+  border-radius: 0;
+  background: var(--sb-bg);
+  color: var(--sb-ink-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: inherit;
+  text-align: right;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.rv-gut:focus-visible {
+  outline-offset: -2px;
+  border-radius: 3px;
+}
+.rv-line:hover .rv-gut {
+  color: var(--sb-ink-secondary);
+}
+.rv-no {
+  flex-shrink: 0;
+  width: calc(var(--rv-digits, 3) * 1ch + 12px);
+  padding: 0 6px;
+}
+.rv-mark {
+  flex-shrink: 0;
+  width: 16px;
+  font-size: 12.5px;
+  text-align: center;
+}
+.rv-plus {
+  position: absolute;
+  top: 1.5px;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--sb-accent);
+  color: var(--sb-primary-fg);
+  opacity: 0;
+  transform: scale(0.86);
+  transition:
+    opacity 110ms ease,
+    transform 110ms ease;
+  pointer-events: none;
+}
+.rv-line:hover .rv-plus,
+.rv-gut:focus-visible .rv-plus {
+  opacity: 1;
+  transform: none;
+}
+
+.rv-code {
+  flex: 1 1 auto;
+  display: block;
+  min-height: 19px;
+  padding: 0 16px 0 2px;
+  font: inherit;
+  white-space: pre;
+  tab-size: 4;
+}
+.rv-diff-inner[data-wrap] .rv-code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rv-line[data-kind='add'] {
+  background: var(--pod-diff-add-bg);
+  color: var(--pod-diff-add-fg);
+}
+.rv-line[data-kind='del'] {
+  background: var(--pod-diff-del-bg);
+  color: var(--pod-diff-del-fg);
+}
+/* The pinned gutter has to be opaque, so it repeats the row tint over the page color. */
+.rv-line[data-kind='add'] .rv-gut {
+  background:
+    linear-gradient(var(--pod-diff-add-bg), var(--pod-diff-add-bg)),
+    var(--sb-bg);
+  box-shadow: inset 3px 0 0 var(--pod-diff-add-bar);
+  color: color-mix(in srgb, var(--pod-diff-add-fg) 62%, transparent);
+}
+.rv-line[data-kind='del'] .rv-gut {
+  background:
+    linear-gradient(var(--pod-diff-del-bg), var(--pod-diff-del-bg)),
+    var(--sb-bg);
+  box-shadow: inset 3px 0 0 var(--pod-diff-del-bar);
+  color: color-mix(in srgb, var(--pod-diff-del-fg) 62%, transparent);
+}
+.rv-line[data-kind='add'] .rv-mark {
+  color: var(--pod-diff-add-bar);
+}
+.rv-line[data-kind='del'] .rv-mark {
+  color: var(--pod-diff-del-bar);
+}
+
+/* Light syntax colors, all from the tokens so both themes follow. */
+.rv-code .hljs-comment,
+.rv-code .hljs-quote {
+  color: var(--sb-ink-muted);
+  font-style: italic;
+}
+.rv-code .hljs-keyword,
+.rv-code .hljs-selector-tag,
+.rv-code .hljs-literal,
+.rv-code .hljs-doctag,
+.rv-code .hljs-meta .hljs-keyword {
+  color: var(--sb-purple);
+}
+.rv-code .hljs-string,
+.rv-code .hljs-regexp,
+.rv-code .hljs-char.escape_ {
+  color: var(--sb-emerald-ink);
+}
+.rv-code .hljs-number,
+.rv-code .hljs-symbol,
+.rv-code .hljs-bullet {
+  color: var(--sb-amber-ink);
+}
+.rv-code .hljs-title,
+.rv-code .hljs-section,
+.rv-code .hljs-selector-id,
+.rv-code .hljs-selector-class {
+  color: var(--pod-info);
+}
+.rv-code .hljs-type,
+.rv-code .hljs-built_in,
+.rv-code .hljs-title.class_,
+.rv-code .hljs-name,
+.rv-code .hljs-tag {
+  color: var(--pod-teal);
+}
+.rv-code .hljs-attr,
+.rv-code .hljs-attribute,
+.rv-code .hljs-property,
+.rv-code .hljs-variable,
+.rv-code .hljs-template-variable,
+.rv-code .hljs-meta {
+  color: var(--pod-inline-code-fg);
+}
+
+/* ---- Notes inside the diff -------------------------------------------- */
+
+.rv-note-row {
+  position: sticky;
+  left: 0;
+  width: 100%;
+  width: 100cqw;
+  padding: 5px 12px 7px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.rv-note {
+  --tint: var(--pod-waiting);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 720px;
+  padding: 5px 5px 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--tint) 30%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+  color: var(--sb-ink);
+}
+.rv-note > svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: var(--tint);
+}
+.rv-note-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rv-note-where {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+
+.rv-note-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 720px;
+  padding: 8px;
+  border: 1px solid var(--sb-border-strong);
+  border-radius: var(--radius);
+  background: var(--sb-surface);
+}
+.rv-note-edit .textarea {
+  min-height: 60px;
+}
+.rv-note-edit-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rv-hint {
+  margin-right: auto;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+
+.rv-detached {
+  border-bottom: 1px solid var(--sb-border);
+  padding-bottom: 4px;
+}
+.rv-detached-title {
+  padding-bottom: 0;
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+}
+
+.rv-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 12px;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+}
+
+/* ---- Footer: notes tray, commit box, log ------------------------------ */
+
+.rv-foot {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 62%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--sb-bar);
+  border-top: 1px solid var(--sb-border);
+}
+
+.rv-tray {
+  --tint: var(--pod-waiting);
+  background: color-mix(in srgb, var(--tint) 8%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--tint) 30%, transparent);
+}
+.rv-tray-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 10px 4px 6px;
+}
+.rv-tray-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--sb-amber-ink);
+  font-size: 12px;
+  font-weight: 620;
+  white-space: nowrap;
+  transition: background-color 120ms ease;
+}
+.rv-tray-count:hover {
+  background: color-mix(in srgb, var(--tint) 14%, transparent);
+}
+.rv-tray-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}
+/* The one solid amber button: sending notes is what the waiting notes are for. */
+.rv-send {
+  flex-shrink: 0;
+  background: var(--pod-waiting);
+  border-color: var(--pod-waiting);
+  color: var(--pod-waiting-ink);
+  font-weight: 650;
+}
+.rv-send:hover {
+  background: color-mix(in srgb, var(--pod-waiting) 88%, var(--sb-ink));
+  border-color: color-mix(in srgb, var(--pod-waiting) 88%, var(--sb-ink));
+}
+
+.rv-tray-list {
+  list-style: none;
+  max-height: 172px;
+  overflow-y: auto;
+  padding: 0 6px 6px;
+}
+.rv-tray-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.rv-tray-jump {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 26px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+.rv-tray-jump:hover {
+  background: color-mix(in srgb, var(--tint) 12%, transparent);
+}
+.rv-tray-where {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.rv-tray-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.rv-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+}
+.rv-commit-input {
+  min-height: 52px;
+  max-height: 200px;
+  resize: none;
+}
+.rv-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* Soft on purpose: a long subject is allowed, it only reads worse in logs. */
+.rv-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.rv-subject[data-over] {
+  color: var(--sb-amber-ink);
+}
+.rv-subject-note {
+  font-family: var(--font-sans);
+}
+
+.rv-split {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.rv-split > .btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.rv-split > .rv-split-more {
+  margin-left: 1px;
+  padding: 0 5px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.rv-sync {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rv-btn-count {
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+.rv-pr-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  background: var(--sb-surface);
+}
+.rv-pr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.rv-pr-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sb-ink-secondary);
+}
+.rv-pr-route svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+/* The target matters most, so only the source branch gives way. */
+.rv-pr-route > span:last-child {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+.rv-pr-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rv-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  color: var(--sb-ink-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.rv-check input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--sb-accent);
+}
+
+.rv-log {
+  border-top: 1px solid var(--sb-border);
+}
+.rv-log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+  transition: color 120ms ease;
+}
+.rv-log-head:hover {
+  color: var(--sb-ink-secondary);
+}
+.rv-log-list {
+  list-style: none;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 0 4px 6px;
+}
+.rv-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 22px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.rv-log-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rv-log-meta {
+  flex-shrink: 0;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+}
+.rv-log-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 10px;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+}
+
+/* ---- Narrow panels ---------------------------------------------------- */
+
+@container rv (max-width: 480px) {
+  /* One line cannot hold the count, the hint and both buttons, so the hint moves under them. */
+  .rv-tray-bar {
+    flex-wrap: wrap;
+  }
+  .rv-tray-hint {
+    order: 1;
+    flex: 0 0 100%;
+    padding: 0 6px 4px;
+    white-space: normal;
+  }
+}
+
+@container rv (max-width: 350px) {
+  /* No room left for it. The tooltip of the segment still names the base branch. */
+  .rv-seg-base {
+    display: none;
+  }
+  .rv-subject-note {
+    display: none;
+  }
+}
+
+/* ---- Touch ------------------------------------------------------------ */
+
+@media (pointer: coarse) {
+  .rv-root .btn {
+    min-height: 36px;
+  }
+  .rv-root .icon-btn,
+  .rv-root .icon-btn.sm {
+    width: 36px;
+    height: 36px;
+  }
+  .rv-head {
+    min-height: 44px;
+  }
+  /* 44px outside leaves 36px for the buttons inside the 3px padding and the border. */
+  .rv-scope .segmented {
+    height: 44px;
+  }
+  .rv-files-bar,
+  .rv-log-head {
+    min-height: 38px;
+  }
+  .rv-group-head {
+    height: 36px;
+  }
+  .rv-group-act {
+    height: 36px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .rv-file,
+  .rv-file-main {
+    min-height: 38px;
+  }
+  /* Nothing may depend on hover here, so the row actions are always on screen and take their own room. */
+  .rv-file-actions {
+    position: static;
+    gap: 2px;
+    padding: 0 2px 0 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .rv-root .rv-file-actions .icon-btn.sm {
+    width: 32px;
+    height: 36px;
+  }
+  .rv-diff-bar {
+    min-height: 40px;
+  }
+  /* Taller lines give the line numbers a larger tap area without making code unreadable. */
+  .rv-diff-inner {
+    line-height: 22px;
+  }
+  .rv-code {
+    min-height: 22px;
+  }
+  .rv-plus {
+    top: 3px;
+  }
+  .rv-tray-count,
+  .rv-tray-jump,
+  .rv-check {
+    min-height: 36px;
+  }
+  .rv-tray-count {
+    height: 36px;
+  }
+  .rv-check input {
+    width: 18px;
+    height: 18px;
+  }
+  .rv-log-row {
+    min-height: 30px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rv-plus,
+  .rv-files-bar,
+  .rv-group-act,
+  .rv-tray-count,
+  .rv-tray-jump,
+  .rv-log-head {
+    transition: none;
+  }
+}
+
+/* ---- Finishing a worktree: update from the base, merge into it --------- */
+
+.rv-finish {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--sb-border);
+}
+.rv-finish-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.rv-finish-icon {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.rv-finish-text {
+  min-width: 0;
+  color: var(--sb-ink-secondary);
+  font-size: 12px;
+}
+.rv-finish-hint,
+.rv-finish-note {
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.rv-finish-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+}
+.rv-finish-seg {
+  height: 28px;
+}
+.rv-finish-seg > button {
+  font-size: 12px;
+}
+.rv-finish-seg > button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.rv-finish-remove {
+  align-items: flex-start;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.rv-finish-remove input {
+  margin-top: 2px;
+}
+.rv-finish-warn {
+  color: var(--sb-amber-ink);
+}
+.rv-finish-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Findings from the diff review. */
+.rv-auto {
+  border-top: 1px solid var(--sb-border);
+  padding: 6px 10px;
+}
+.rv-auto-ask {
+  width: 100%;
+  justify-content: center;
+}
+.rv-auto-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rv-auto-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  color: var(--sb-ink);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: left;
+}
+.rv-auto-body {
+  padding: 4px 0 2px;
+}
+.rv-auto-summary {
+  color: var(--sb-ink-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.rv-auto-error {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--pod-error);
+  font-size: 11.5px;
+}
+.rv-auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.rv-auto-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  align-items: start;
+}
+.rv-auto-where {
+  grid-column: 1;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  text-align: left;
+}
+.rv-auto-where:hover {
+  color: var(--sb-ink);
+  text-decoration: underline;
+}
+.rv-auto-item .btn {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.rv-auto-note {
+  grid-column: 1;
+  color: var(--sb-ink);
+  font-size: 11.5px;
+  line-height: 1.45;
+}

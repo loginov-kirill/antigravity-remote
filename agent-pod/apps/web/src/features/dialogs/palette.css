@@ -1,0 +1,227 @@
+/* Command palette: its own top-anchored frame, not the shared dialog. */
+
+.dlg-pal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(14vh, 120px) 16px 16px;
+  background: var(--sb-backdrop);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.dlg-pal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: min(520px, calc(100dvh - min(14vh, 120px) - 32px));
+  overflow: hidden;
+  border: 1px solid var(--sb-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--pod-popover);
+  box-shadow: var(--sb-dialog-shadow);
+}
+
+.dlg-pal-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  height: 46px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--sb-border);
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-input > svg {
+  flex-shrink: 0;
+}
+.dlg-pal-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: none;
+  border: none;
+  outline: none;
+  font-size: 14px;
+  color: var(--sb-ink);
+}
+.dlg-pal-input input::placeholder {
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-input .spinner {
+  width: 12px;
+  height: 12px;
+}
+.dlg-pal-esc {
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.dlg-pal-esc:hover {
+  color: var(--sb-ink);
+  border-color: var(--sb-border-strong);
+}
+
+.dlg-pal-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 6px 6px;
+  scroll-padding: 30px 0 6px;
+}
+.dlg-pal-head {
+  padding: 9px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-group[data-group='attention'] .dlg-pal-head {
+  color: var(--pod-waiting);
+}
+
+.dlg-pal-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--sb-ink);
+}
+.dlg-pal-row.active {
+  background: var(--sb-surface-elevated);
+}
+.dlg-pal-mark {
+  flex: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-row.active .dlg-pal-mark {
+  color: var(--sb-ink-secondary);
+}
+.dlg-pal-label {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  margin-right: -2px;
+  border-radius: 9999px;
+  background: var(--label-c);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--label-c) 70%, transparent);
+}
+.dlg-pal-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+.dlg-pal-title.strong {
+  font-weight: 620;
+}
+.dlg-pal-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-detail .mono {
+  font-size: 11.5px;
+}
+.dlg-pal-side {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+}
+.dlg-pal-time {
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-waiting {
+  --tint: var(--pod-waiting);
+}
+
+.dlg-pal-empty {
+  padding: 26px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--sb-ink-muted);
+}
+
+.dlg-pal-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-top: 1px solid var(--sb-border);
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+}
+.dlg-pal-foot > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dlg-pal-foot .kbd {
+  min-height: 17px;
+}
+
+@media (max-width: 720px) {
+  .dlg-pal-backdrop {
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 8px 8px;
+  }
+  .dlg-pal {
+    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 16px);
+  }
+  .dlg-pal-input {
+    height: 50px;
+  }
+  /* The row keeps the title readable: the project drops out before the title is cut. */
+  .dlg-pal-detail {
+    flex: 0 10 auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .dlg-pal-row {
+    min-height: 44px;
+  }
+  .dlg-pal-esc {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+  /* No hardware keyboard to hint at. */
+  .dlg-pal-foot,
+  .dlg-pal-hotkey {
+    display: none;
+  }
+}
+
+/* A passage found inside a conversation: the matched word is lifted out of the snippet. */
+.dlg-pal-row[data-kind='hit'] .dlg-pal-title {
+  flex: 1 1 auto;
+  font-weight: 450;
+  color: var(--sb-ink-secondary);
+}
+.dlg-pal-row[data-kind='hit'] .dlg-pal-detail {
+  flex: 0 1 auto;
+  max-width: 38%;
+}
+.dlg-pal-match {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--sb-accent) 22%, transparent);
+  color: var(--sb-ink);
+  font-weight: 600;
+}

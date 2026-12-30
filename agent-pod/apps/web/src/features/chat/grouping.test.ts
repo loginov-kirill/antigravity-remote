@@ -1,0 +1,344 @@
+import { describe, expect, it } from 'vitest';
+import type { AssistantItem, NoticeItem, ResultItem, ThinkingItem, ToolItem, TranscriptItem, UserItem } from '@pod/protocol';
+import {
+  activityLine,
+  currentStepLabel,
+  groupTranscript,
+  latestThinking,
+  reconcileBlocks,
+  retryTargetId,
+  sameStep,
+  summarizeActivity,
+  turnFileChanges,
+  type ActivityBlock,
+  type Block,
+} from './grouping.ts';
+
+let seq = 0;
+const base = (id: string, ts: number, parent?: string) => ({ id, seq: ++seq, ts, parentToolUseId: parent ?? null });
+
+const user = (id: string, ts = 0): UserItem => ({ ...base(id, ts), kind: 'user', text: 'hi', attachments: [] });
+const answer = (id: string, ts = 0, parent?: string): AssistantItem => ({
+  ...base(id, ts, parent),
+  kind: 'assistant',
+  text: 'answer',
+  streaming: false,
+});
+const thinking = (id: string, ts = 0, parent?: string, text = 'hmm'): ThinkingItem => ({
+  ...base(id, ts, parent),
+  kind: 'thinking',
+  text,
+  streaming: false,
+});
+const tool = (id: string, ts = 0, patch: Partial<ToolItem> = {}): ToolItem => ({
+  ...base(id, ts, patch.parentToolUseId ?? undefined),
+  kind: 'tool',
+  toolUseId: `use-${id}`,
+  name: 'Bash',
+  summary: `Run ${id}`,
+  input: {},
+  status: 'done',
+  result: null,
+  resultTruncated: false,
+  elapsedMs: null,
+  diff: null,
+  ...patch,
+});
+const notice = (id: string, level: NoticeItem['level'] = 'info', ts = 0): NoticeItem => ({
+  ...base(id, ts),
+  kind: 'notice',
+  level,
+  code: level === 'error' ? 'error' : 'init',
+  text: id,
+});
+const result = (id: string, ts = 0): ResultItem => ({
+  ...base(id, ts),
+  kind: 'result',
+  ok: true,
+  durationMs: 1000,
+  costUsd: 0.01,
+  numTurns: 1,
+  errors: [],
+});
+
+const activity = (block: Block | undefined): ActivityBlock => {
+  if (block?.kind !== 'activity') throw new Error(`expected an activity block, got ${block?.kind}`);
+  return block;
+};
+
+describe('groupTranscript', () => {
+  it('returns nothing for an empty transcript', () => {
+    expect(groupTranscript([])).toEqual([]);
+  });
+
+  it('folds consecutive thinking and tool items into one activity group', () => {
+    const items: TranscriptItem[] = [user('u1'), thinking('t1'), tool('a'), tool('b'), answer('m1'), result('r1')];
+    const blocks = groupTranscript(items);
+    expect(blocks.map((b) => b.kind)).toEqual(['user', 'activity', 'assistant', 'result']);
+    const group = activity(blocks[1]);
+    expect(group.key).toBe('t1');
+    expect(group.steps.map((s) => s.item.id)).toEqual(['t1', 'a', 'b']);
+    expect(group.items.map((i) => i.id)).toEqual(['t1', 'a', 'b']);
+  });
+
+  it('starts a new group after every answer', () => {
+    const blocks = groupTranscript([tool('a'), answer('m1'), tool('b'), thinking('t'), answer('m2')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant', 'activity', 'assistant']);
+    expect(activity(blocks[2]).steps.map((s) => s.item.id)).toEqual(['b', 't']);
+  });
+
+  it('splits groups on notices and user messages', () => {
+    const blocks = groupTranscript([tool('a'), notice('n'), tool('b'), user('u'), tool('c')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'notice', 'activity', 'user', 'activity']);
+  });
+
+  it('nests subagent items under the step that started them', () => {
+    const task = tool('task', 0, { name: 'Task', toolUseId: 'T1' });
+    const items: TranscriptItem[] = [
+      task,
+      tool('sub1', 0, { parentToolUseId: 'T1' }),
+      thinking('subthink', 0, 'T1'),
+      answer('subtext', 0, 'T1'),
+      tool('top', 0),
+    ];
+    const blocks = groupTranscript(items);
+    expect(blocks).toHaveLength(1);
+    const group = activity(blocks[0]);
+    expect(group.steps.map((s) => s.item.id)).toEqual(['task', 'top']);
+    expect(group.steps[0]!.children.map((s) => s.item.id)).toEqual(['sub1', 'subthink', 'subtext']);
+    // The flat list keeps arrival order, nested items included.
+    expect(group.items.map((i) => i.id)).toEqual(['task', 'sub1', 'subthink', 'subtext', 'top']);
+  });
+
+  it('treats subagent text as work and top-level text as an answer', () => {
+    const blocks = groupTranscript([tool('task', 0, { name: 'Agent', toolUseId: 'T1' }), answer('inner', 0, 'T1'), answer('outer')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant']);
+    expect(activity(blocks[0]).steps[0]!.children[0]!.item.id).toBe('inner');
+  });
+
+  it('nests a subagent of a subagent', () => {
+    const blocks = groupTranscript([
+      tool('outer', 0, { name: 'Task', toolUseId: 'T1' }),
+      tool('inner', 0, { name: 'Task', toolUseId: 'T2', parentToolUseId: 'T1' }),
+      tool('leaf', 0, { parentToolUseId: 'T2' }),
+    ]);
+    const group = activity(blocks[0]);
+    expect(group.steps).toHaveLength(1);
+    expect(group.steps[0]!.children[0]!.children[0]!.item.id).toBe('leaf');
+  });
+
+  it('keeps late subagent work under its step in an earlier group', () => {
+    const blocks = groupTranscript([
+      tool('task', 0, { name: 'Agent', toolUseId: 'T1' }),
+      answer('m1'),
+      tool('late', 0, { parentToolUseId: 'T1' }),
+      tool('own', 0),
+    ]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant', 'activity']);
+    expect(activity(blocks[0]).steps[0]!.children.map((s) => s.item.id)).toEqual(['late']);
+    expect(activity(blocks[2]).steps.map((s) => s.item.id)).toEqual(['own']);
+  });
+
+  it('shows subagent work at the top level when its parent step is not loaded', () => {
+    const blocks = groupTranscript([tool('orphan', 0, { parentToolUseId: 'missing' }), answer('text', 0, 'missing')]);
+    expect(blocks).toHaveLength(1);
+    expect(activity(blocks[0]).steps.map((s) => s.item.id)).toEqual(['orphan', 'text']);
+  });
+
+  it('records when the next answer began, but not for a user message', () => {
+    const first = groupTranscript([tool('a', 100), answer('m', 4100)]);
+    expect(activity(first[0]).endTs).toBe(4100);
+    const second = groupTranscript([tool('a', 100), user('u', 999_999)]);
+    expect(activity(second[0]).endTs).toBeNull();
+  });
+});
+
+describe('reconcileBlocks', () => {
+  it('returns the previous list when nothing changed', () => {
+    const items: TranscriptItem[] = [user('u'), tool('a'), answer('m')];
+    const prev = groupTranscript(items);
+    expect(reconcileBlocks(prev, groupTranscript(items))).toBe(prev);
+  });
+
+  it('reuses untouched blocks and replaces the changed one', () => {
+    const u = user('u');
+    const a = tool('a');
+    const m = answer('m');
+    const prev = groupTranscript([u, a, m]);
+    const streamed: AssistantItem = { ...m, text: 'answer grows' };
+    const next = reconcileBlocks(prev, groupTranscript([u, a, streamed]));
+    expect(next).not.toBe(prev);
+    expect(next[0]).toBe(prev[0]);
+    expect(next[1]).toBe(prev[1]);
+    expect(next[2]).not.toBe(prev[2]);
+  });
+
+  it('replaces an activity group when a step changes or is added', () => {
+    const a = tool('a', 0, { status: 'running' });
+    const prev = groupTranscript([a]);
+    const done: ToolItem = { ...a, status: 'done' };
+    expect(reconcileBlocks(prev, groupTranscript([done]))[0]).not.toBe(prev[0]);
+    expect(reconcileBlocks(prev, groupTranscript([a, tool('b')]))[0]).not.toBe(prev[0]);
+  });
+
+  it('notices an appended block', () => {
+    const u = user('u');
+    const prev = groupTranscript([u]);
+    const next = reconcileBlocks(prev, groupTranscript([u, answer('m')]));
+    expect(next).toHaveLength(2);
+    expect(next[0]).toBe(prev[0]);
+  });
+});
+
+describe('sameStep', () => {
+  it('compares the item and every nested child by identity', () => {
+    const task = tool('task', 0, { name: 'Task', toolUseId: 'T1' });
+    const sub = tool('sub', 0, { parentToolUseId: 'T1' });
+    const one = activity(groupTranscript([task, sub])[0]).steps[0]!;
+    const two = activity(groupTranscript([task, sub])[0]).steps[0]!;
+    expect(sameStep(one, two)).toBe(true);
+    const changed = activity(groupTranscript([task, { ...sub, status: 'error' as const }])[0]).steps[0]!;
+    expect(sameStep(one, changed)).toBe(false);
+    const grown = activity(groupTranscript([task, sub, tool('sub2', 0, { parentToolUseId: 'T1' })])[0]).steps[0]!;
+    expect(sameStep(one, grown)).toBe(false);
+  });
+});
+
+describe('summarizeActivity and activityLine', () => {
+  it('counts tools, edits, subagents and failures across nesting', () => {
+    const group = activity(
+      groupTranscript([
+        thinking('t', 1000),
+        tool('a', 2000, { elapsedMs: 500 }),
+        tool('edit', 3000, { name: 'Edit', diff: '@@ -1 +1 @@\n-a\n+b' }),
+        tool('write', 4000, { name: 'Write' }),
+        tool('task', 5000, { name: 'Task', toolUseId: 'T1' }),
+        tool('sub', 6000, { parentToolUseId: 'T1', status: 'error' }),
+        tool('no', 7000, { status: 'denied' }),
+        answer('m', 43_000),
+      ])[0],
+    );
+    const summary = summarizeActivity(group);
+    expect(summary).toMatchObject({ tools: 6, edits: 2, subagents: 1, failed: 1, denied: 1, running: 0 });
+    expect(summary.durationMs).toBe(42_000);
+    expect(activityLine(summary)).toBe('Worked for 42s · 6 tools · 2 edits · 1 subagent · 1 failed · 1 denied');
+  });
+
+  it('uses the last step when no answer followed', () => {
+    const group = activity(groupTranscript([tool('a', 1000), tool('b', 3000, { elapsedMs: 2500 })])[0]);
+    expect(summarizeActivity(group).durationMs).toBe(4500);
+  });
+
+  it('describes a group with no tools as thinking, and never reports zero seconds', () => {
+    const group = activity(groupTranscript([thinking('t', 1000)])[0]);
+    expect(activityLine(summarizeActivity(group))).toBe('Thought for 1s');
+  });
+
+  it('uses singular forms', () => {
+    const group = activity(groupTranscript([tool('a', 0, { name: 'Edit', elapsedMs: 65_000 })])[0]);
+    expect(activityLine(summarizeActivity(group))).toBe('Worked for 1m 5s · 1 tool · 1 edit');
+  });
+});
+
+describe('live card helpers', () => {
+  it('names the newest running tool as the current step', () => {
+    const group = activity(
+      groupTranscript([tool('a', 0, { status: 'running', summary: 'Run npm test' }), tool('b', 0, { status: 'done' })])[0],
+    );
+    expect(currentStepLabel(group)).toBe('Run npm test');
+  });
+
+  it('reports thinking while the last thought streams, and nothing otherwise', () => {
+    const streaming: ThinkingItem = { ...thinking('t'), streaming: true };
+    expect(currentStepLabel(activity(groupTranscript([tool('a'), streaming])[0]))).toBe('Thinking');
+    expect(currentStepLabel(activity(groupTranscript([tool('a')])[0]))).toBeNull();
+  });
+
+  it('returns the newest non-empty thinking text', () => {
+    const group = activity(groupTranscript([thinking('t1', 0, undefined, 'first'), tool('a'), thinking('t2', 0, undefined, '  ')])[0]);
+    expect(latestThinking(group)).toBe('first');
+  });
+});
+
+describe('retryTargetId', () => {
+  it('points at the last error after the newest user message', () => {
+    expect(retryTargetId([user('u'), notice('e1', 'error'), tool('a'), notice('e2', 'error')])).toBe('e2');
+  });
+
+  it('ignores errors from earlier turns', () => {
+    expect(retryTargetId([notice('old', 'error'), user('u'), tool('a')])).toBeNull();
+    expect(retryTargetId([])).toBeNull();
+  });
+});
+
+describe('turnFileChanges', () => {
+  const turnUser = (id: string): TranscriptItem => ({ id, seq: 0, ts: 0, kind: 'user', text: 'go', attachments: [] });
+  const turnResult = (id: string): TranscriptItem => ({
+    id,
+    seq: 0,
+    ts: 0,
+    kind: 'result',
+    ok: true,
+    durationMs: 1,
+    costUsd: 0,
+    numTurns: 1,
+    errors: [],
+  });
+  const turnTool = (
+    id: string,
+    name: string,
+    summary: string,
+    diff: string | null = null,
+    status: 'done' | 'error' | 'denied' = 'done',
+    parent: string | null = null,
+  ): TranscriptItem => ({
+    id,
+    seq: 0,
+    ts: 0,
+    kind: 'tool',
+    toolUseId: id,
+    name,
+    summary,
+    input: {},
+    status,
+    result: null,
+    resultTruncated: false,
+    elapsedMs: 1,
+    diff,
+    ...(parent ? { parentToolUseId: parent } : {}),
+  });
+
+  it('collects the files edited between a message and its result, summing every edit of a file', () => {
+    const changes = turnFileChanges([
+      turnUser('u1'),
+      turnTool('t1', 'Edit', 'Edit src/a.ts', '--- a\n+++ b\n-x\n+y\n+z\n'),
+      turnTool('t2', 'Read', 'Read src/b.ts'),
+      turnTool('t3', 'Edit', 'Edit src/a.ts', '-q\n'),
+      turnTool('t4', 'Write', 'Write docs/new.md', '+one\n+two\n', 'done', 'tu_agent'),
+      turnResult('r1'),
+      turnUser('u2'),
+      turnTool('t5', 'Edit', 'Edit src/c.ts', '+c\n', 'error'),
+      turnResult('r2'),
+      turnUser('u3'),
+      turnResult('r3'),
+    ]);
+    expect([...changes.keys()]).toEqual(['r1', 'r2']);
+    expect(changes.get('r1')).toEqual([
+      { path: 'src/a.ts', insertions: 2, deletions: 2, failed: false },
+      { path: 'docs/new.md', insertions: 2, deletions: 0, failed: false },
+    ]);
+    expect(changes.get('r2')).toEqual([{ path: 'src/c.ts', insertions: 1, deletions: 0, failed: true }]);
+  });
+
+  it('starts a new turn at every result, even without a message in between', () => {
+    const changes = turnFileChanges([
+      turnUser('u1'),
+      turnTool('t1', 'Edit', 'Edit a.ts', '+a\n'),
+      turnResult('r1'),
+      turnTool('t2', 'Edit', 'Edit b.ts', '+b\n'),
+      turnResult('r2'),
+    ]);
+    expect(changes.get('r1')?.map((file) => file.path)).toEqual(['a.ts']);
+    expect(changes.get('r2')?.map((file) => file.path)).toEqual(['b.ts']);
+  });
+});

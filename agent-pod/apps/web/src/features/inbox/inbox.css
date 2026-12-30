@@ -1,0 +1,236 @@
+/* The inbox: every request that waits for the user, in one list. Every class starts with ib-. */
+
+.ib-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--sb-bg);
+}
+
+/* ---- Top bar ---------------------------------------------------------- */
+
+.ib-top {
+  flex-shrink: 0;
+  min-height: var(--topbar-height);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 0 10px;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+}
+.pod-desktop .ib-top-edge {
+  padding-left: max(10px, var(--traffic-light-inset));
+}
+.ib-back {
+  padding: 0 8px;
+}
+.ib-title {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.ib-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.ib-phone .ib-top {
+  padding-left: 6px;
+}
+.ib-phone .ib-back-phone {
+  width: 36px;
+  height: 36px;
+}
+
+/* ---- Body ------------------------------------------------------------- */
+
+.ib-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.ib-body {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 18px 20px calc(36px + env(safe-area-inset-bottom, 0px));
+}
+
+.ib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+/* One waiting request: the session line over the card. */
+.ib-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ib-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 2px;
+}
+.ib-item[data-label] .ib-item-head::before {
+  content: '';
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--label-c);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--label-c) 70%, transparent);
+}
+.ib-item-title {
+  flex: 0 1 auto;
+  min-width: 60px;
+  color: var(--sb-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: left;
+}
+.ib-item-title:hover {
+  text-decoration: underline;
+}
+.ib-item-meta {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+}
+.ib-item-meta .mono {
+  font-size: 11px;
+}
+.ib-item-time {
+  flex-shrink: 0;
+  color: var(--pod-waiting);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.ib-open {
+  flex-shrink: 0;
+}
+/* The card is the same one as in the conversation, only here it does not float at the bottom. */
+.ib-item .chat-req {
+  margin: 0;
+}
+
+/* ---- Failed turns ----------------------------------------------------- */
+
+.ib-failed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ib-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sb-ink-secondary);
+}
+.ib-failed-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--sb-crimson-border);
+  background: var(--sb-crimson-soft);
+}
+.ib-failed-icon {
+  flex-shrink: 0;
+  color: var(--pod-error);
+}
+.ib-failed-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ib-failed-error {
+  color: var(--sb-ink-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ---- Empty ------------------------------------------------------------ */
+
+.ib-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 56px 20px;
+  text-align: center;
+}
+.ib-empty-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--sb-ink-muted);
+  opacity: 0.8;
+}
+.ib-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sb-ink);
+}
+.ib-empty-text {
+  max-width: 420px;
+  color: var(--sb-ink-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ---- Inside the phone's Active tab ----------------------------------- */
+
+.m-inbox {
+  padding: 4px 14px 2px;
+}
+.m-inbox .ib-list {
+  gap: 14px;
+}
+.m-inbox .ib-item-head {
+  flex-wrap: wrap;
+}
+.m-inbox .ib-open {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .ib-item-head .btn,
+  .ib-failed-row .btn {
+    height: 34px;
+  }
+}

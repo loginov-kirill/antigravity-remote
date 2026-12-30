@@ -1,0 +1,754 @@
+/*
+ * Desktop sidebar. Dense on purpose: 23px session rows, 25px project
+ * headers, 19px section headers, 12.5px / 17px text. Color is spent only on
+ * status and on the user's own labels.
+ */
+
+.sb {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100dvh;
+  min-height: 0;
+  flex-shrink: 0;
+  background: var(--sb-panel);
+  border-right: 1px solid var(--sb-border);
+  color: var(--sb-ink);
+  font-size: 12.5px;
+  line-height: 17px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ---- Top row ----------------------------------------------------------- */
+
+.sb-top {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  min-height: var(--topbar-height);
+  padding: 0 6px 0 8px;
+}
+/* The window buttons of the native shell float over this corner. */
+.pod-desktop .sb-top {
+  padding-left: max(8px, var(--traffic-light-inset));
+}
+
+.sb-top-host {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  padding-right: 4px;
+}
+.sb-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  font-size: 12.5px;
+  font-weight: 560;
+  letter-spacing: -0.005em;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.sb-host:hover {
+  background: var(--sb-surface-elevated);
+  border-color: var(--sb-border-strong);
+}
+.sb-host-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: var(--phase-c);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--phase-c) 55%, transparent);
+}
+
+.sb-new {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  height: 26px;
+  margin: 0 6px 3px;
+  padding: 0 8px 0 7px;
+  border-radius: 7px;
+  color: var(--sb-ink-secondary);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-new:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.sb-new svg {
+  flex-shrink: 0;
+}
+.sb-new-hint {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--sb-ink-muted);
+}
+
+/* Which full-page view is open, and the way back to the sessions. */
+.sb-view {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  height: 25px;
+  margin: 0 6px 3px;
+  padding: 0 2px 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface-elevated);
+  font-weight: 560;
+}
+.sb-view svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-secondary);
+}
+.sb-view .sb-see-all {
+  margin-left: auto;
+  font-weight: 450;
+}
+
+/* ---- List -------------------------------------------------------------- */
+
+.sb-list {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The 6px scrollbar track stands in for the right padding, so rows keep
+     their width when the list starts to scroll. */
+  scrollbar-gutter: stable;
+  padding: 4px 0 10px 6px;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .sb-list {
+    padding-right: 6px;
+  }
+}
+
+.sb-sec,
+.sb-group {
+  display: flex;
+  flex-direction: column;
+}
+.sb-sec {
+  margin-top: 9px;
+}
+.sb-sec:first-child {
+  margin-top: 0;
+}
+.sb-sec + .sb-group {
+  margin-top: 5px;
+}
+
+.sb-chev {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+  transition: transform 120ms ease;
+}
+[aria-expanded='true'] > .sb-chev {
+  transform: rotate(90deg);
+}
+
+.sb-section {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 19px;
+  padding: 0 6px 0 7px;
+  border-radius: 5px;
+  color: var(--sb-ink-muted);
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-align: left;
+  text-transform: uppercase;
+  transition: color 120ms ease;
+}
+.sb-section:hover {
+  color: var(--sb-ink-secondary);
+}
+.sb-section > .sb-pill,
+.sb-section > .sb-active-pill {
+  margin-left: auto;
+}
+
+/* Accent "n active" badge of the automations header: 16% fill, 36% stroke. */
+.sb-active-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1;
+  text-transform: none;
+  white-space: nowrap;
+  color: var(--pod-select);
+  background: color-mix(in srgb, var(--pod-select) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pod-select) 36%, transparent);
+}
+
+/* Sidebar size of the shared tinted pill. */
+.tint-pill.sb-pill {
+  flex-shrink: 0;
+  height: 16px;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.sb-pill-sub {
+  --tint: var(--pod-background);
+  margin-left: auto;
+}
+.sb-pill-wait {
+  --tint: var(--pod-waiting);
+}
+.sb-pill-fail {
+  --tint: var(--pod-error);
+}
+.sb-pill-on {
+  --tint: var(--pod-completed);
+}
+.tint-pill.sb-pill-live {
+  --tint: var(--pod-running);
+  justify-content: center;
+  min-width: 16px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+}
+.tint-pill.sb-pill-sub {
+  padding: 0 5px;
+  font-family: var(--font-mono);
+}
+
+/* ---- Project header ---------------------------------------------------- */
+
+.sb-proj {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 25px;
+  padding-right: 2px;
+  border-radius: 6px;
+}
+.sb-proj-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 4px 0 7px;
+  border-radius: 6px;
+  color: var(--sb-ink-secondary);
+  font-size: 12.5px;
+  font-weight: 590;
+  line-height: 17px;
+  text-align: left;
+  transition: color 120ms ease;
+}
+.sb-proj-toggle:hover {
+  color: var(--sb-ink);
+}
+.sb-proj-toggle .sb-pill {
+  margin-left: 3px;
+}
+
+.sb-see-all {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-see-all:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+
+/* Last in the row, so the hover controls take space from the name and leave it where it is. */
+.sb-proj .sb-see-all {
+  margin-left: 3px;
+}
+
+.sb-proj-act {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--sb-ink-muted);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-proj-act:hover,
+.sb-proj-act[aria-expanded='true'] {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.sb-proj[data-open] .sb-proj-act {
+  display: inline-flex;
+}
+
+/* Chats live outside every project, so their heading only names them and opens a new one. */
+.sb-chats-head {
+  cursor: default;
+}
+.sb-chats-head .sb-proj-act {
+  display: inline-flex;
+  margin-left: auto;
+}
+
+.sb-none {
+  display: flex;
+  align-items: center;
+  height: 23px;
+  padding-left: 24px;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+}
+
+.sb-link-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 23px;
+  padding: 0 6px 0 24px;
+  border-radius: 6px;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-link-row:hover {
+  background: color-mix(in srgb, var(--sb-surface-elevated) 60%, transparent);
+  color: var(--sb-ink);
+}
+
+.empty-state.sb-empty {
+  gap: 10px;
+  padding: 30px 16px;
+  line-height: 1.45;
+}
+
+/* ---- Session row ------------------------------------------------------- */
+
+.sb-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  height: 23px;
+  /* The title lines up with the link rows: the status mark now sits on the right. */
+  padding: 0 5px 0 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  /* A long press opens our menu, not the system callout. */
+  -webkit-touch-callout: none;
+}
+.sb-row[data-open] {
+  background-color: color-mix(in srgb, var(--sb-surface-elevated) 60%, transparent);
+}
+.sb-row.selected {
+  background-color: var(--sb-surface-elevated);
+  border-color: var(--sb-border);
+}
+
+/* A label shows three things at once: the stripe, the fading tint, the glowing dot. */
+.sb-row[data-label] {
+  /* The 3.5px stripe. Written as 4.5px with a -1px spread: the plain
+     "inset 3.5px 0 0" leaves colored hairlines along the top and bottom of a
+     rounded row in Chromium, because the shadow's edges sit exactly on the
+     row's own. The spread moves them outside. */
+  box-shadow: inset 4.5px 0 0 -1px var(--label-c);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--label-c) 22%, transparent) 0%,
+    color-mix(in srgb, var(--label-c) 6%, transparent) 48%,
+    transparent 88%
+  );
+  /* Without these the gradient tiles under the 1px border and leaves a colored hairline on the right. */
+  background-origin: border-box;
+  background-repeat: no-repeat;
+}
+.sb-row[data-label]::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  transform: translateY(-50%);
+  background: var(--label-c);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--label-c) 75%, transparent);
+  pointer-events: none;
+}
+
+.sb-row.archived {
+  opacity: 0.55;
+}
+.sb-row.archived.selected,
+.sb-row.archived[data-open] {
+  opacity: 0.85;
+}
+
+.sb-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  border-radius: 5px;
+  color: inherit;
+  font-size: 12.5px;
+  line-height: 17px;
+  text-align: left;
+}
+.sb-row-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 13px;
+  margin-left: 4px;
+}
+.sb-row-title {
+  font-weight: 450;
+}
+.sb-row.unread .sb-row-title {
+  font-weight: 620;
+}
+.sb-row-branch {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+
+.sb-row-ctl {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--sb-ink-muted);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-row-ctl:hover,
+.sb-row-ctl[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--sb-ink) 11%, transparent);
+  color: var(--sb-ink);
+}
+.sb-row-ctl.set,
+.sb-row[data-open] .sb-row-ctl {
+  display: inline-flex;
+}
+.sb-row-ctl.pinned,
+.sb-row-ctl.pinned:hover {
+  color: var(--pod-pin);
+}
+.sb-label-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: var(--label-c);
+}
+
+.sb-row-time {
+  flex-shrink: 0;
+  min-width: 22px;
+  margin-left: 3px;
+  color: var(--sb-ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: right;
+}
+.sb-row > .sb-pill {
+  margin-left: 3px;
+}
+
+.sb-row-rename {
+  flex: 1;
+  min-width: 0;
+  height: 19px;
+  margin-left: -5px;
+  padding: 0 4px;
+  border: 1px solid var(--sb-border-strong);
+  border-radius: 4px;
+  background: var(--sb-surface-subtle);
+  color: var(--sb-ink);
+  font-size: 12.5px;
+  line-height: 17px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Hover reveals. A touch screen has no hover, so there they are always on (below). */
+@media (hover: hover) {
+  .sb-row:hover {
+    background-color: color-mix(in srgb, var(--sb-surface-elevated) 60%, transparent);
+  }
+  .sb-row.selected:hover {
+    background-color: var(--sb-surface-elevated);
+  }
+  .sb-row.archived:hover {
+    opacity: 0.85;
+  }
+  .sb-row:hover .sb-row-ctl,
+  .sb-proj:hover .sb-proj-act {
+    display: inline-flex;
+  }
+}
+
+/* Keyboard focus reveals the same controls and rings the whole row, not just its button. */
+@supports selector(:has(*)) {
+  .sb-row:has(:focus-visible) .sb-row-ctl,
+  .sb-proj:has(:focus-visible) .sb-proj-act {
+    display: inline-flex;
+  }
+  .sb-row-main:focus-visible {
+    outline: none;
+  }
+  .sb-row:has(> .sb-row-main:focus-visible) {
+    outline: 2px solid color-mix(in srgb, var(--sb-accent) 70%, transparent);
+    outline-offset: -1px;
+  }
+}
+@supports not selector(:has(*)) {
+  .sb-row:focus-within .sb-row-ctl,
+  .sb-proj:focus-within .sb-proj-act {
+    display: inline-flex;
+  }
+}
+
+/* ---- Dock -------------------------------------------------------------- */
+
+.sb-dock {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 1px;
+  padding: 5px 6px calc(7px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--sb-border);
+  color: var(--sb-ink-secondary);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+.sb-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 21px;
+  padding: 0 6px;
+}
+.sb-dock-gear {
+  margin: -2px -4px -2px auto;
+}
+.sb-dock-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.sb-dock-warn {
+  color: var(--pod-waiting);
+  font-weight: 560;
+}
+.sb-dock-end {
+  margin-left: auto;
+  color: var(--sb-ink-muted);
+}
+.tint-pill.sb-dock-end {
+  color: var(--tint);
+}
+
+.sb-dock-usage {
+  padding-bottom: 4px;
+}
+.sb-dock-window {
+  min-width: 36px;
+}
+.sb-dock-usage[data-tone='warn'] {
+  --usage-c: var(--pod-waiting);
+}
+.sb-dock-usage[data-tone='full'] {
+  --usage-c: var(--pod-error);
+}
+.sb-dock-percent {
+  color: var(--usage-c, var(--sb-ink));
+}
+.sb-meter {
+  height: 3px;
+  margin: 0 6px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--sb-ink) 10%, transparent);
+}
+.sb-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--usage-c, var(--sb-ink-secondary));
+  transition: width 160ms ease;
+}
+
+.sb-dock-remote {
+  width: 100%;
+  border-radius: 6px;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-dock-remote:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+
+/* ---- Touch ------------------------------------------------------------- */
+
+@media (pointer: coarse) {
+  .sb-top {
+    gap: 2px;
+  }
+  .sb-top .icon-btn,
+  .sb-dock .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .sb-host,
+  .sb-new,
+  .sb-view,
+  .sb-section,
+  .sb-proj,
+  .sb-row,
+  .sb-link-row,
+  .sb-dock-remote {
+    height: 36px;
+  }
+  .sb-see-all {
+    min-height: 36px;
+    padding: 0 8px;
+  }
+  .sb-row-ctl,
+  .sb-proj-act {
+    display: inline-flex;
+    width: 32px;
+    height: 36px;
+  }
+  .sb-row-rename {
+    height: 30px;
+    /* Below 16px iOS zooms the page when the field takes focus. */
+    font-size: 16px;
+  }
+  /* Chats live outside every project, so their heading only names them and opens a new one. */
+.sb-chats-head {
+  cursor: default;
+}
+.sb-chats-head .sb-proj-act {
+  display: inline-flex;
+  margin-left: auto;
+}
+
+.sb-none {
+    height: 30px;
+  }
+  .sb-dock-gear {
+    margin: 0 -6px 0 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb *,
+  .sb *::before {
+    transition: none;
+  }
+}
+
+/* ---- Inbox row ---------------------------------------------------------- */
+
+/* Under "New session" while requests wait: amber, like everything that waits for the user. */
+.sb-inbox {
+  --tint: var(--pod-waiting);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  height: 26px;
+  margin: 0 6px 3px;
+  padding: 0 8px 0 7px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--tint) 36%, transparent);
+  background: color-mix(in srgb, var(--tint) 10%, transparent);
+  color: var(--sb-amber-ink);
+  font-weight: 560;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.sb-inbox:hover {
+  background: color-mix(in srgb, var(--tint) 16%, transparent);
+  border-color: color-mix(in srgb, var(--tint) 55%, transparent);
+}
+.sb-inbox svg {
+  flex-shrink: 0;
+}
+.sb-inbox .sb-new-hint {
+  color: var(--sb-amber-ink);
+  opacity: 0.8;
+}
+
+
+/* The mark of a conversation that lives in the Antigravity app. */
+.sb-row-engine {
+  color: var(--pod-info);
+  opacity: 0.85;
+}

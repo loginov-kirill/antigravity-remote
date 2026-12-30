@@ -1,0 +1,32 @@
+/* The context window ring. Gray until it runs high, then the waiting color. */
+
+.ctx-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.ctx-ring svg {
+  display: block;
+}
+.ctx-ring-track,
+.ctx-ring-fill {
+  fill: none;
+  stroke-width: 2;
+}
+.ctx-ring-track {
+  stroke: var(--sb-border-strong);
+}
+.ctx-ring-fill {
+  stroke: var(--sb-ink-muted);
+  stroke-linecap: round;
+}
+.ctx-ring-high {
+  color: var(--pod-waiting);
+}
+.ctx-ring-high .ctx-ring-fill {
+  stroke: var(--pod-waiting);
+}

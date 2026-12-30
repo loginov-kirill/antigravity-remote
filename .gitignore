@@ -40,3 +40,18 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .runtime_sync_state/
+
+# Local Agent Worktrees & Pod Build Artifacts
+.claude/
+node_modules/
+dist/
+coverage/
+.vite/
+.pod/
+*.tsbuildinfo
+agent-pod/apps/desktop/bin/
+agent-pod/apps/desktop/.build/
+agent-pod/apps/desktop/build/
+
+# Local screenshot gallery (carries project and chat names)
+screenshots/

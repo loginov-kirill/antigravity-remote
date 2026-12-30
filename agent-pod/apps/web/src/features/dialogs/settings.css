@@ -1,0 +1,271 @@
+/* Settings dialog: a column of sections on the left, a tab row on phones. */
+
+.dlg-settings {
+  height: min(640px, 86vh);
+}
+.dlg-settings > .dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dlg-settings-layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.dlg-settings-nav {
+  flex: 0 0 184px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--sb-border);
+  background: var(--sb-surface-subtle);
+  overflow-y: auto;
+}
+.dlg-settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  color: var(--sb-ink-secondary);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.dlg-settings-tab svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.dlg-settings-tab:hover {
+  background: color-mix(in srgb, var(--sb-surface-elevated) 60%, transparent);
+  color: var(--sb-ink);
+}
+.dlg-settings-tab.active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+  font-weight: 580;
+}
+.dlg-settings-tab.active svg {
+  color: var(--sb-ink);
+}
+
+.dlg-settings-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 18px 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---- Controls ----------------------------------------------------------- */
+
+.dlg-text-setting {
+  position: relative;
+}
+.dlg-text-setting .input {
+  flex: 1;
+  min-width: 0;
+  padding-right: 30px;
+}
+.dlg-text-status {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  display: inline-flex;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--pod-completed);
+}
+.dlg-text-status .spinner {
+  width: 11px;
+  height: 11px;
+  color: var(--sb-ink-muted);
+}
+
+.dlg-stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius-sm);
+  background: var(--sb-surface);
+}
+.dlg-stepper button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 100%;
+  color: var(--sb-ink-secondary);
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+.dlg-stepper button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.dlg-stepper button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.dlg-stepper button:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.dlg-stepper button:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.dlg-stepper output {
+  min-width: 30px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 560;
+  border-left: 1px solid var(--sb-border);
+  border-right: 1px solid var(--sb-border);
+  line-height: 28px;
+}
+
+.dlg-row-hint[data-permission='granted'] {
+  color: var(--sb-emerald-ink, var(--pod-completed));
+}
+.dlg-row-hint[data-permission='denied'] {
+  color: var(--sb-amber-ink);
+}
+
+/* ---- About -------------------------------------------------------------- */
+
+.dlg-facts-list {
+  margin: 0;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  background: var(--sb-surface-subtle);
+}
+.dlg-fact {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 36px;
+  padding: 8px 12px;
+}
+.dlg-fact + .dlg-fact {
+  border-top: 1px solid var(--sb-border);
+}
+.dlg-fact dt {
+  flex: 0 0 132px;
+  font-size: 12.5px;
+  color: var(--sb-ink-secondary);
+}
+.dlg-fact dd {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  word-break: break-word;
+}
+.dlg-fact dd.mono {
+  font-size: 12px;
+}
+
+/* ---- Phones ------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .dlg-settings {
+    height: 100%;
+  }
+  .dlg-settings-layout {
+    flex-direction: column;
+  }
+  .dlg-settings-nav {
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 4px;
+    padding: 8px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--sb-border);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .dlg-settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .dlg-settings-tab {
+    height: 36px;
+    padding: 0 12px;
+  }
+  .dlg-settings-pane {
+    padding: 14px 14px 24px;
+  }
+}
+
+@media (max-width: 560px) {
+  .dlg-fact {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .dlg-fact dt {
+    flex-basis: auto;
+    font-size: 11.5px;
+  }
+}
+
+@media (pointer: coarse) {
+  .dlg-settings-tab {
+    min-height: 38px;
+  }
+  .dlg-stepper {
+    height: 38px;
+  }
+  .dlg-stepper button {
+    width: 40px;
+  }
+  .dlg-stepper output {
+    line-height: 36px;
+  }
+}
+
+/* ---- Push devices ----------------------------------------------------- */
+
+.dlg-push-devices {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+.dlg-push-device {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--sb-surface-subtle);
+  border: 1px solid var(--sb-border);
+  font-size: 12.5px;
+}
+.dlg-push-device svg:first-child {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.dlg-push-meta {
+  flex: 1;
+  min-width: 0;
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+}

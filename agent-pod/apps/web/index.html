@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- No interactive-widget hint: the phone layout measures the visible area itself, and a browser
+         that resizes the page for its keyboard as well left the app short of the screen. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#262624" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Pod" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <!-- No web manifest on purpose: without one, a home screen icon opens the address the page had
+         when it was added, which is how the installed app receives its pairing link. -->
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>Pod</title>
+    <!-- A file, not an inline script: the daemon's content security policy allows scripts from this origin only. -->
+    <script src="/theme-boot.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

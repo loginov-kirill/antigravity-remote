@@ -1,0 +1,509 @@
+/* Assistant markdown: flat text, small headings, code, callouts, list checkboxes. */
+
+.chat-md {
+  font-size: 14.5px;
+  line-height: 1.62;
+  color: var(--sb-ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.chat-md > * + * {
+  margin-top: 0.72em;
+}
+.chat-md > :first-child {
+  margin-top: 0;
+}
+
+.chat-md h1,
+.chat-md h2,
+.chat-md h3,
+.chat-md h4,
+.chat-md h5,
+.chat-md h6 {
+  color: var(--pod-heading);
+  font-weight: 620;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+}
+.chat-md h1 {
+  font-size: 17.5px;
+}
+.chat-md h2 {
+  font-size: 16px;
+}
+.chat-md h3 {
+  font-size: 15px;
+}
+.chat-md h4,
+.chat-md h5,
+.chat-md h6 {
+  font-size: 14.5px;
+}
+.chat-md > h1,
+.chat-md > h2,
+.chat-md > h3 {
+  margin-top: 1.25em;
+}
+.chat-md > h4,
+.chat-md > h5,
+.chat-md > h6 {
+  margin-top: 1.05em;
+}
+.chat-md > :first-child {
+  margin-top: 0;
+}
+
+.chat-md strong {
+  font-weight: 640;
+  color: var(--pod-heading);
+}
+.chat-md a {
+  color: var(--sb-accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--sb-accent) 40%, transparent);
+  text-underline-offset: 2px;
+}
+.chat-md a:hover {
+  text-decoration-color: currentColor;
+}
+.chat-md del {
+  color: var(--sb-ink-muted);
+}
+.chat-md hr {
+  border: none;
+  height: 1px;
+  background: var(--sb-border);
+  margin: 1.2em 0;
+}
+.chat-md img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+  border: 1px solid var(--sb-border);
+}
+/* A picture that lives on another host is offered as a link, never fetched. */
+.chat-md .chat-img-link {
+  overflow-wrap: anywhere;
+}
+.chat-md .chat-img-missing {
+  color: var(--sb-ink-muted);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+.chat-md sup {
+  font-size: 0.75em;
+  line-height: 0;
+}
+
+/* ---- Lists ------------------------------------------------------------ */
+
+.chat-md ul,
+.chat-md ol {
+  padding-left: 22px;
+}
+.chat-md ol {
+  padding-left: 26px;
+}
+.chat-md li + li,
+.chat-md li > ul,
+.chat-md li > ol {
+  margin-top: 0.28em;
+}
+.chat-md li > p + p,
+.chat-md li > p + ul,
+.chat-md li > p + ol,
+.chat-md li > .chat-code,
+.chat-md li > .chat-callout {
+  margin-top: 0.5em;
+}
+.chat-md li::marker {
+  color: var(--sb-ink-muted);
+}
+.chat-md ol > li::marker {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+}
+.chat-md ul.contains-task-list {
+  list-style: none;
+  padding-left: 4px;
+}
+.chat-md li.task-list-item > input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0 7px 0 0;
+  vertical-align: -2px;
+  accent-color: var(--sb-accent);
+}
+
+/* ---- Code ------------------------------------------------------------- */
+
+.chat-md code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  font-variant-ligatures: none;
+}
+.chat-md :not(pre) > code {
+  background: var(--pod-inline-code-bg);
+  color: var(--pod-inline-code-fg);
+  padding: 0.12em 0.4em;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.chat-code {
+  background: var(--pod-code-block-bg);
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.chat-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 4px 0 11px;
+  border-bottom: 1px solid var(--sb-border);
+  /* Chrome of the block, not part of the reply: it stays out of copied and quoted text. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-code-lang {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--sb-ink-muted);
+  text-transform: lowercase;
+}
+.chat-code pre {
+  margin: 0;
+  padding: 10px 12px 11px;
+  overflow-x: auto;
+  color: var(--pod-code-block-fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  tab-size: 2;
+}
+.chat-code pre code {
+  font-size: inherit;
+  background: none;
+  padding: 0;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.chat-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.chat-copy:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.chat-copy[data-copied] {
+  color: var(--pod-completed);
+}
+
+/* Syntax colors are built from the status and hue tokens so both themes stay readable. */
+.chat-md .hljs-comment,
+.chat-md .hljs-quote {
+  color: var(--sb-ink-muted);
+  font-style: italic;
+}
+.chat-md .hljs-keyword,
+.chat-md .hljs-selector-tag,
+.chat-md .hljs-doctag,
+.chat-md .hljs-template-tag {
+  color: color-mix(in srgb, var(--pod-background) 84%, var(--pod-code-block-fg));
+}
+.chat-md .hljs-string,
+.chat-md .hljs-regexp,
+.chat-md .hljs-addition,
+.chat-md .hljs-meta .hljs-string {
+  color: var(--sb-emerald-ink);
+}
+.chat-md .hljs-number,
+.chat-md .hljs-literal,
+.chat-md .hljs-symbol,
+.chat-md .hljs-bullet {
+  color: var(--sb-amber-ink);
+}
+.chat-md .hljs-title,
+.chat-md .hljs-section,
+.chat-md .hljs-selector-id,
+.chat-md .hljs-selector-class {
+  color: color-mix(in srgb, var(--pod-info) 90%, var(--pod-code-block-fg));
+}
+.chat-md .hljs-type,
+.chat-md .hljs-built_in,
+.chat-md .hljs-title.class_,
+.chat-md .hljs-selector-attr,
+.chat-md .hljs-selector-pseudo {
+  color: color-mix(in srgb, var(--pod-teal) 90%, var(--pod-code-block-fg));
+}
+.chat-md .hljs-attr,
+.chat-md .hljs-attribute,
+.chat-md .hljs-property,
+.chat-md .hljs-variable,
+.chat-md .hljs-template-variable {
+  color: var(--pod-inline-code-fg);
+}
+.chat-md .hljs-tag,
+.chat-md .hljs-name,
+.chat-md .hljs-deletion {
+  color: var(--sb-crimson-ink);
+}
+.chat-md .hljs-meta,
+.chat-md .hljs-punctuation,
+.chat-md .hljs-operator {
+  color: var(--sb-ink-secondary);
+}
+.chat-md .hljs-emphasis {
+  font-style: italic;
+}
+.chat-md .hljs-strong {
+  font-weight: 650;
+}
+
+/* ---- Tables ----------------------------------------------------------- */
+
+.chat-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+}
+.chat-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.chat-md th,
+.chat-md td {
+  padding: 6px 11px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--sb-border);
+}
+.chat-md th {
+  font-weight: 600;
+  color: var(--sb-ink-secondary);
+  background: var(--sb-surface-subtle);
+  white-space: nowrap;
+}
+.chat-md tr:last-child > td {
+  border-bottom: none;
+}
+.chat-md th + th,
+.chat-md td + td {
+  border-left: 1px solid var(--sb-border);
+}
+
+/* ---- Quotes and callouts ---------------------------------------------- */
+
+.chat-md blockquote {
+  padding: 1px 0 1px 12px;
+  border-left: 3px solid var(--sb-border-strong);
+  color: var(--sb-ink-secondary);
+}
+.chat-md blockquote > * + *,
+.chat-callout-body > * + * {
+  margin-top: 0.55em;
+}
+
+.chat-callout {
+  --callout-c: var(--pod-info);
+  padding: 9px 13px 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--callout-c) 24%, transparent);
+  border-left: 3px solid var(--callout-c);
+  background: color-mix(in srgb, var(--callout-c) 9%, transparent);
+}
+.chat-callout[data-tone='tldr'] {
+  --callout-c: var(--pod-tldr);
+}
+.chat-callout[data-tone='action'] {
+  --callout-c: var(--pod-action);
+}
+.chat-callout[data-tone='note'] {
+  --callout-c: var(--pod-info);
+}
+.chat-callout[data-tone='tip'] {
+  --callout-c: var(--pod-background);
+}
+.chat-callout[data-tone='warning'] {
+  --callout-c: var(--pod-error);
+}
+.chat-callout-label {
+  font-size: 12px;
+  font-weight: 680;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--callout-c);
+}
+.chat-callout-body {
+  margin-top: 3px;
+}
+.chat-callout-body:empty {
+  display: none;
+}
+
+/* ---- Streaming caret --------------------------------------------------- */
+
+.chat-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1.5px;
+  background: var(--sb-ink-secondary);
+  opacity: 0.5;
+  animation: chat-caret-blink 1.1s steps(2, jump-none) infinite;
+}
+@keyframes chat-caret-blink {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 0.12;
+  }
+}
+
+/* ---- List checkboxes ---------------------------------------------------
+   A 16.5px box in the gutter of every list item. It takes the place of the
+   bullet, or sits left of the number, shows on hover and stays visible while
+   anything is selected. */
+
+.chat-md[data-selectable] ul {
+  padding-left: 22px;
+}
+.chat-md[data-selectable] ol {
+  padding-left: 44px;
+}
+.chat-li {
+  position: relative;
+  border-radius: 6px;
+  transition: background-color 110ms ease;
+}
+.chat-li-check {
+  user-select: none;
+  -webkit-user-select: none;
+  position: absolute;
+  left: -20px;
+  top: 3.5px;
+  width: 16.5px;
+  height: 16.5px;
+  padding: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--sb-ink) 6%, transparent);
+  border: 1.3px solid color-mix(in srgb, var(--sb-ink) 28%, transparent);
+  color: var(--pod-select-ink);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  z-index: 1;
+  transition:
+    opacity 110ms ease,
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+/* A larger target than the box itself. */
+.chat-li-check::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+ol > .chat-li > .chat-li-check {
+  left: -42px;
+}
+.chat-li:hover:not(:has(.chat-li:hover)) > .chat-li-check,
+.chat-li-check:focus-visible {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--pod-select) 72%, var(--sb-ink));
+  background: color-mix(in srgb, var(--pod-select) 14%, transparent);
+}
+.chat-md[data-selecting] .chat-li-check {
+  opacity: 0.92;
+}
+/* The box replaces the bullet whenever it shows. */
+ul > .chat-li:hover:not(:has(.chat-li:hover)),
+ul > .chat-li:has(> .chat-li-check:focus-visible),
+.chat-md[data-selecting] ul > .chat-li,
+ul > .chat-li.is-selected {
+  list-style-type: none;
+}
+.chat-li.is-selected {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--pod-select) 13%, transparent) 0%,
+    color-mix(in srgb, var(--pod-select) 4%, transparent) 68%,
+    transparent 100%
+  );
+}
+.chat-li.is-selected > .chat-li-check {
+  opacity: 1;
+  background: var(--pod-select);
+  border-color: var(--pod-select);
+  color: var(--pod-select-ink);
+  box-shadow: 0 1px 5px color-mix(in srgb, var(--pod-select) 35%, transparent);
+}
+.chat-md[data-selectable] ul.contains-task-list {
+  padding-left: 22px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  /* No hover on touch: the boxes are always there. */
+  .chat-li-check {
+    opacity: 0.92;
+  }
+  .chat-md[data-selectable] ul > .chat-li {
+    list-style-type: none;
+  }
+  .chat-li-check::after {
+    inset: -10px;
+  }
+  .chat-copy {
+    min-width: 36px;
+    height: 36px;
+  }
+  .chat-code-head {
+    height: 36px;
+    padding-right: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .chat-md {
+    font-size: 15px;
+  }
+  .chat-code pre {
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-caret {
+    animation: none;
+  }
+}

@@ -1,0 +1,481 @@
+/* The conversation view: scroll area, message rows, notices, empty state. */
+
+.chat-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sb-bg);
+}
+.chat-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* Scroll position is managed by the view, so the browser must not adjust it as well. */
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.chat-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 780px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 22px 24px 26px;
+}
+
+.chat-loading,
+.chat-older {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--sb-ink-muted);
+}
+.chat-loading {
+  margin: auto;
+}
+/* Floats over the top edge, so showing it never moves what the reader is looking at. */
+.chat-older {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  height: 26px;
+  padding: 0 12px 0 10px;
+  border-radius: 9999px;
+  background: var(--sb-surface-elevated);
+  border: 1px solid var(--sb-border);
+  color: var(--sb-ink-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chat-older .spinner {
+  width: 11px;
+  height: 11px;
+}
+
+/* ---- User ------------------------------------------------------------- */
+
+.chat-user {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  min-width: 0;
+  margin-top: 6px;
+}
+.chat-user-bubble {
+  max-width: min(86%, 620px);
+  min-width: 0;
+  padding: 9px 13px;
+  border-radius: var(--radius-xl);
+  background: var(--pod-user-bubble);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.chat-user-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* A height, not a line clamp: the text may hold quote blocks, which a line clamp does not cut reliably. */
+.chat-user-text.is-clamped {
+  /* Twelve lines at the bubble's line height of 1.5. */
+  max-height: calc(1.5em * 12);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 2.4em), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 2.4em), transparent);
+}
+.chat-user-more {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 520;
+  color: var(--sb-ink-secondary);
+}
+.chat-user-more:hover {
+  color: var(--sb-ink);
+  text-decoration: underline;
+}
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: min(86%, 620px);
+}
+.chat-thumb {
+  width: 68px;
+  height: 68px;
+  border-radius: var(--radius);
+  border: 1px solid var(--sb-border);
+  object-fit: cover;
+  background: var(--sb-surface-subtle);
+}
+.chat-thumb.is-loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sb-ink-muted);
+}
+.chat-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  font-size: 12px;
+  color: var(--sb-ink-secondary);
+}
+.chat-file-chip svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.chat-file-size {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--sb-ink-muted);
+}
+
+/* ---- Assistant -------------------------------------------------------- */
+
+.chat-assistant {
+  position: relative;
+  min-width: 0;
+}
+/* The copy control sits in the gap under a message, so it takes no room of its own. */
+.chat-msg-actions {
+  position: absolute;
+  top: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  z-index: 1;
+}
+.chat-assistant > .chat-msg-actions {
+  left: -6px;
+}
+.chat-user > .chat-msg-actions {
+  right: -4px;
+}
+.chat-assistant:hover > .chat-msg-actions,
+.chat-user:hover > .chat-msg-actions,
+.chat-msg-actions:focus-within {
+  opacity: 1;
+}
+.chat-msg-actions .chat-copy {
+  background: var(--sb-bg);
+}
+.chat-msg-actions .chat-copy:hover {
+  background: var(--sb-surface-elevated);
+}
+
+/* ---- Notices, errors, results ------------------------------------------ */
+
+.chat-notice {
+  align-self: center;
+  max-width: 100%;
+  padding: 0 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--sb-ink-muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.chat-notice[data-level='warn'] {
+  color: var(--sb-amber-ink);
+}
+.chat-error {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 11px 13px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--sb-crimson-border);
+  background: var(--sb-crimson-soft);
+}
+.chat-error-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--sb-crimson-ink);
+}
+.chat-error-text {
+  max-height: 220px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sb-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-error-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+.chat-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+.chat-result-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-result-line svg {
+  flex-shrink: 0;
+  color: var(--pod-completed);
+}
+.chat-result[data-ok='false'] .chat-result-line {
+  color: var(--sb-crimson-ink);
+}
+.chat-result[data-ok='false'] .chat-result-line svg {
+  color: var(--pod-error);
+}
+.chat-result-errors {
+  list-style: none;
+  padding-left: 18px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--sb-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Empty conversation ------------------------------------------------ */
+
+.chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 400px;
+  margin: auto;
+  padding: 16px 0;
+  text-align: center;
+}
+.chat-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--sb-ink);
+  overflow-wrap: anywhere;
+}
+.chat-empty-where {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+.chat-empty-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 12px;
+}
+.chat-empty-item {
+  min-height: 34px;
+  padding: 7px 12px;
+  border-radius: var(--radius);
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  font-size: 13px;
+  color: var(--sb-ink-secondary);
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.chat-empty-item:hover {
+  color: var(--sb-ink);
+  border-color: var(--sb-border-strong);
+  background: var(--sb-surface-elevated);
+}
+.chat-empty-hint {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.9;
+  color: var(--sb-ink-muted);
+}
+
+/* ---- Drop target -------------------------------------------------------- */
+
+.chat-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--sb-bg) 78%, transparent);
+  /* The overlay must not take the drag away from the view under it. */
+  pointer-events: none;
+}
+.chat-drop-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: var(--radius-lg);
+  border: 1.5px dashed color-mix(in srgb, var(--sb-accent) 65%, transparent);
+  background: var(--sb-surface);
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--sb-ink);
+}
+
+@media (hover: none), (pointer: coarse) {
+  /* Nothing to hover on touch: an answer keeps its copy control in the flow, quietly. */
+  .chat-assistant > .chat-msg-actions {
+    position: static;
+    opacity: 0.7;
+    margin: 2px 0 -10px -10px;
+  }
+  /* A sent message is selected and copied the way the phone does it. */
+  .chat-user > .chat-msg-actions {
+    display: none;
+  }
+  .chat-msg-actions .chat-copy {
+    min-width: 36px;
+    height: 36px;
+    background: none;
+  }
+  .chat-col {
+    gap: 18px;
+  }
+  .chat-empty-item {
+    min-height: 40px;
+  }
+  .chat-user-more {
+    position: relative;
+  }
+  .chat-user-more::after {
+    content: '';
+    position: absolute;
+    inset: -9px -6px;
+  }
+}
+
+@media (max-width: 720px) {
+  .chat-col {
+    padding: 14px 14px 22px;
+  }
+  .chat-user-bubble,
+  .chat-attachments {
+    max-width: 92%;
+  }
+  .chat-user-bubble {
+    font-size: 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-msg-actions {
+    transition: none;
+  }
+}
+
+/* ---- Files changed in a turn ------------------------------------------ */
+
+.chat-result-count {
+  margin-left: 2px;
+  color: var(--sb-ink-muted);
+}
+.chat-result-count::before {
+  content: '\00b7';
+  margin-right: 6px;
+}
+.chat-result-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 2px;
+}
+.chat-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(260px, 100%);
+  height: 20px;
+  padding: 0 7px 0 6px;
+  border-radius: 6px;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  color: var(--sb-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
+}
+.chat-file svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+button.chat-file:hover {
+  color: var(--sb-ink);
+  border-color: var(--sb-border-strong);
+  background: var(--sb-surface-elevated);
+}
+.chat-file[data-failed] {
+  border-color: var(--sb-crimson-border);
+}
+.chat-file-name {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.chat-file-add,
+.chat-file-del {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.chat-file-add {
+  color: var(--pod-diff-add-bar);
+}
+.chat-file-del {
+  color: var(--pod-diff-del-bar);
+}
+.chat-file-more {
+  color: var(--sb-ink-muted);
+}

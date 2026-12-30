@@ -1,0 +1,279 @@
+/* Comment on selection: the floating box, the mark on the quoted text, the list in the composer. */
+
+.chat-quote-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 25;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  width: min(340px, calc(100% - 16px));
+  padding: 5px 5px 5px 11px;
+  border-radius: var(--radius-xl);
+  background: var(--sb-surface-elevated);
+  border: 1px solid var(--sb-border-strong);
+  box-shadow: 0 10px 28px color-mix(in srgb, black 34%, transparent);
+  animation: chat-quote-in 120ms var(--ease-out);
+}
+.chat-quote-box:focus-within {
+  border-color: color-mix(in srgb, var(--pod-select) 60%, var(--sb-border-strong));
+}
+.chat-quote-field {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: var(--sb-ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  resize: none;
+  overflow-y: hidden;
+}
+.chat-quote-field:focus,
+.chat-quote-field:focus-visible {
+  /* The card shows the focus, not the field inside it. */
+  outline: none;
+}
+.chat-quote-field::placeholder {
+  color: var(--sb-ink-muted);
+}
+.chat-quote-hint {
+  align-self: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--sb-ink-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+.chat-quote-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: var(--sb-primary-bg);
+  color: var(--sb-primary-fg);
+  transition: background-color 120ms ease;
+}
+.chat-quote-add:hover {
+  background: var(--sb-primary-hover);
+}
+.chat-quote-add:focus-visible {
+  outline-offset: 2px;
+}
+
+@keyframes chat-quote-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* The quoted passage stays marked while the comment is typed and the real selection is gone. */
+::highlight(chat-quote) {
+  background-color: color-mix(in srgb, var(--pod-select) 34%, transparent);
+}
+/* The passage a pending comment points at, shown when its entry is pressed. */
+::highlight(chat-quote-flash) {
+  background-color: color-mix(in srgb, var(--pod-select) 46%, transparent);
+}
+
+/* Shown for a moment on the reply a comment belongs to. */
+.chat-md[data-quote-flash] {
+  border-radius: var(--radius-sm);
+  animation: chat-quote-flash 1600ms ease-out;
+}
+@keyframes chat-quote-flash {
+  0%,
+  35% {
+    background-color: color-mix(in srgb, var(--pod-select) 16%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--pod-select) 16%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+/* ---- Chip and list in the composer -------------------------------------- */
+
+.chat-attach.chat-quote-chip {
+  padding-right: 9px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.chat-attach.chat-quote-chip:hover,
+.chat-attach.chat-quote-chip[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--pod-select) 20%, transparent);
+}
+
+.popover.chat-quotes {
+  width: min(380px, calc(100vw - 16px));
+  padding: 6px;
+}
+.chat-quotes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px 6px 6px;
+}
+.chat-quotes-title {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+.chat-quotes-clear {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--sb-ink-secondary);
+  white-space: nowrap;
+}
+.chat-quotes-clear:hover {
+  background: var(--sb-surface-subtle);
+  color: var(--sb-ink);
+}
+.chat-quotes-clear[data-armed] {
+  color: var(--sb-crimson-ink);
+  background: var(--sb-crimson-soft);
+}
+.chat-quotes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(320px, 50vh);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.chat-quotes-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+}
+.chat-quotes-item:hover {
+  background: var(--sb-surface-subtle);
+}
+.chat-quotes-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 4px 7px 8px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+.chat-quotes-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  padding-left: 8px;
+  border-left: 2px solid color-mix(in srgb, var(--pod-select) 60%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sb-ink-secondary);
+  overflow-wrap: anywhere;
+}
+.chat-quotes-comment {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--sb-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-quotes-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin: 4px 3px 0 0;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: var(--sb-ink-muted);
+}
+.chat-quotes-x:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+
+/* ---- A quote inside a sent message --------------------------------------- */
+
+.chat-user-quote {
+  margin: 0;
+  padding: 1px 0 1px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--pod-select) 55%, var(--sb-border-strong));
+  font-size: 0.93em;
+  color: var(--sb-ink-secondary);
+}
+.chat-user-part + .chat-user-quote,
+.chat-user-quote + .chat-user-quote {
+  margin-top: 10px;
+}
+.chat-user-quote + .chat-user-part {
+  margin-top: 6px;
+}
+
+@media (pointer: coarse) {
+  .chat-quote-box {
+    padding: 4px 4px 4px 12px;
+  }
+  .chat-quote-field {
+    min-height: 36px;
+    padding: 7px 0;
+  }
+  .chat-quote-add {
+    width: 36px;
+    height: 36px;
+  }
+  .chat-quotes-clear {
+    height: 36px;
+    padding: 0 12px;
+  }
+  .chat-quotes-open {
+    min-height: 44px;
+    padding-top: 9px;
+    padding-bottom: 9px;
+  }
+  .chat-quotes-x {
+    width: 36px;
+    height: 36px;
+    margin-top: 4px;
+  }
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+  /* iOS zooms into a focused field smaller than 16px. */
+  .chat-quote-field {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-quote-box,
+  .chat-md[data-quote-flash] {
+    animation: none;
+  }
+  .chat-md[data-quote-flash] {
+    background-color: color-mix(in srgb, var(--pod-select) 12%, transparent);
+  }
+}

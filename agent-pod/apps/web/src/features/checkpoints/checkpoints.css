@@ -1,0 +1,42 @@
+/* Checkpoints: the file copies taken before each turn. */
+
+.cpt-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.cpt-main {
+  flex: 1;
+  min-width: 0;
+}
+.cpt-title {
+  color: var(--sb-ink);
+  font-size: 13px;
+}
+.cpt-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+}
+.cpt-restored {
+  color: var(--pod-completed);
+}
+.cpt-skipped {
+  margin-top: 2px;
+  color: var(--pod-waiting);
+  font-size: 11px;
+}
+.cpt-actions,
+.cpt-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.cpt-confirm-text {
+  color: var(--sb-ink-secondary);
+  font-size: 11px;
+}

@@ -1,0 +1,213 @@
+/*
+ * Design tokens. The --sb-* set is the shared shell palette (light and dark);
+ * the --pod-* set carries the agent-specific colors: phases, labels, diff,
+ * markdown. Components use tokens only, never literal colors.
+ *
+ * The palette is warm: neutral grays with a hint of yellow, and one clay
+ * accent that carries the primary button, the focus ring, links, selection
+ * and the running state.
+ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  --sb-bg: #faf9f5;
+  --sb-panel: #f5f4ed;
+  /* Top bars and tool strips sit on the page color, so only the sidebar reads as a separate pane. */
+  --sb-bar: #faf9f5;
+  --sb-topbar: rgba(250, 249, 245, 0.92);
+  --sb-surface: #ffffff;
+  --sb-surface-elevated: #e9e7dd;
+  --sb-surface-subtle: #f0eee6;
+  --sb-border: rgba(31, 30, 29, 0.12);
+  --sb-border-strong: rgba(31, 30, 29, 0.22);
+  --sb-ink: #141413;
+  --sb-ink-secondary: #3d3d3a;
+  --sb-ink-muted: #73726c;
+  --sb-primary-bg: #c96442;
+  --sb-primary-fg: #ffffff;
+  --sb-primary-hover: #b5573a;
+  --sb-accent: #c96442;
+  --sb-emerald: #5f7d3a;
+  --sb-emerald-ink: #4c6a2a;
+  --sb-amber: #a8690f;
+  --sb-amber-ink: #8c560a;
+  --sb-amber-soft: rgba(168, 105, 15, 0.1);
+  --sb-amber-border: rgba(168, 105, 15, 0.3);
+  --sb-crimson: #b53c2e;
+  --sb-crimson-ink: #a23024;
+  --sb-crimson-soft: rgba(181, 60, 46, 0.08);
+  --sb-crimson-border: rgba(181, 60, 46, 0.28);
+  --sb-purple: #7558b8;
+  --sb-card-shadow: 0 1px 2px rgba(31, 30, 29, 0.05);
+  --sb-dialog-shadow: 0 24px 64px rgba(31, 30, 29, 0.18);
+  --sb-popover-shadow: 0 10px 28px rgba(31, 30, 29, 0.16);
+  --sb-backdrop: rgba(31, 30, 29, 0.38);
+  --sb-scrollbar: rgba(31, 30, 29, 0.18);
+  --sb-scrollbar-hover: rgba(31, 30, 29, 0.34);
+
+  --pod-running: #c96442;
+  --pod-waiting: #a8730a;
+  --pod-completed: #5f7d3a;
+  --pod-error: #b8362b;
+  --pod-background: #7558b8;
+  --pod-idle: #8f8d85;
+  --pod-pin: #a8730a;
+  /* Text on a solid waiting fill: the one control that is louder than the accent. */
+  --pod-waiting-ink: #ffffff;
+
+  /* Cool hues kept for information and for code, where the accent would mislead. */
+  --pod-info: #346da8;
+  --pod-teal: #1c7a70;
+
+  /* The three dots of the Pod mark keep the hues of the app icon. */
+  --pod-mark-1: #3f7fd6;
+  --pod-mark-2: #d99a1c;
+  --pod-mark-3: #5f8a3a;
+
+  --pod-heading: #0f0f0e;
+  --pod-user-bubble: #f0eee6;
+  --pod-code-block-bg: #f5f4ed;
+  --pod-code-block-fg: #262624;
+  --pod-inline-code-bg: #efede4;
+  --pod-inline-code-fg: #8f4526;
+  --pod-tldr: #5f7d3a;
+  --pod-action: #a8690f;
+
+  --pod-diff-add-bg: rgba(95, 125, 58, 0.15);
+  --pod-diff-add-fg: #33491a;
+  --pod-diff-add-bar: #5f7d3a;
+  --pod-diff-del-bg: rgba(181, 60, 46, 0.11);
+  --pod-diff-del-fg: #86261b;
+  --pod-diff-del-bar: #b53c2e;
+
+  --pod-popover: rgba(255, 255, 255, 0.98);
+  --pod-select: #c96442;
+  --pod-select-ink: #ffffff;
+
+  /* Labels are a notch deeper on the light page so the stripe and the dot keep their weight. */
+  --pod-label-red: #dc2f45;
+  --pod-label-orange: #f07d0a;
+  --pod-label-yellow: #d9ac00;
+  --pod-label-green: #2fa35a;
+  --pod-label-blue: #3f7fe0;
+  --pod-label-purple: #8f5fe0;
+  --pod-label-pink: #e0489b;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --sb-bg: #262624;
+  --sb-panel: #1f1e1d;
+  --sb-bar: #262624;
+  --sb-topbar: rgba(38, 38, 36, 0.92);
+  --sb-surface: #30302e;
+  --sb-surface-elevated: #3a3937;
+  --sb-surface-subtle: #2b2b29;
+  --sb-border: rgba(222, 220, 209, 0.14);
+  --sb-border-strong: rgba(222, 220, 209, 0.26);
+  --sb-ink: #faf9f5;
+  --sb-ink-secondary: #c2c0b6;
+  --sb-ink-muted: #9c9a92;
+  --sb-primary-bg: #d97757;
+  --sb-primary-fg: #ffffff;
+  --sb-primary-hover: #c6613f;
+  --sb-accent: #d97757;
+  --sb-emerald: #8fb573;
+  --sb-emerald-ink: #a5c88b;
+  --sb-amber: #e0a458;
+  --sb-amber-ink: #e9b876;
+  --sb-amber-soft: rgba(224, 164, 88, 0.12);
+  --sb-amber-border: rgba(224, 164, 88, 0.32);
+  --sb-crimson: #e5675b;
+  --sb-crimson-ink: #f08a7f;
+  --sb-crimson-soft: rgba(229, 103, 91, 0.12);
+  --sb-crimson-border: rgba(229, 103, 91, 0.34);
+  --sb-purple: #b39ae6;
+  --sb-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --sb-dialog-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  --sb-popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  --sb-backdrop: rgba(0, 0, 0, 0.52);
+  --sb-scrollbar: rgba(222, 220, 209, 0.16);
+  --sb-scrollbar-hover: rgba(222, 220, 209, 0.3);
+
+  /* Phase colors follow the HUD status strip. */
+  --pod-running: #d97757;
+  --pod-waiting: #e6b450;
+  --pod-completed: #8fb573;
+  --pod-error: #ea4f4b;
+  --pod-background: #b39ae6;
+  --pod-idle: #85837b;
+  --pod-pin: #e6b450;
+  --pod-waiting-ink: #1f1e1d;
+
+  --pod-info: #7fa9d9;
+  --pod-teal: #6fbdb0;
+
+  --pod-mark-1: #6ea3e8;
+  --pod-mark-2: #e6b450;
+  --pod-mark-3: #8fb573;
+
+  --pod-heading: #ffffff;
+  --pod-user-bubble: #30302e;
+  --pod-code-block-bg: #1f1e1d;
+  --pod-code-block-fg: #e8e6dc;
+  --pod-inline-code-bg: #353432;
+  --pod-inline-code-fg: #e5c49b;
+  --pod-tldr: #9bc77f;
+  --pod-action: #f0bf78;
+
+  --pod-diff-add-bg: rgba(143, 181, 115, 0.16);
+  --pod-diff-add-fg: #d6ebc6;
+  --pod-diff-add-bar: #8fb573;
+  --pod-diff-del-bg: rgba(229, 103, 91, 0.16);
+  --pod-diff-del-fg: #f8d0ca;
+  --pod-diff-del-bar: #e5675b;
+
+  --pod-popover: rgba(48, 48, 46, 0.97);
+  --pod-select: #d97757;
+  --pod-select-ink: #ffffff;
+
+  --pod-label-red: #f2495c;
+  --pod-label-orange: #ff9320;
+  --pod-label-yellow: #f2cf1d;
+  --pod-label-green: #3fc56e;
+  --pod-label-blue: #4f93f7;
+  --pod-label-purple: #a877f5;
+  --pod-label-pink: #f25fae;
+}
+
+:root {
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 14px;
+  --radius-2xl: 16px;
+
+  --sidebar-width: 272px;
+  --topbar-height: 44px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* A label color sets --label-c on the element; rows read it for the stripe, tint and dot. */
+[data-label='red'] { --label-c: var(--pod-label-red); }
+[data-label='orange'] { --label-c: var(--pod-label-orange); }
+[data-label='yellow'] { --label-c: var(--pod-label-yellow); }
+[data-label='green'] { --label-c: var(--pod-label-green); }
+[data-label='blue'] { --label-c: var(--pod-label-blue); }
+[data-label='purple'] { --label-c: var(--pod-label-purple); }
+[data-label='pink'] { --label-c: var(--pod-label-pink); }
+
+/* A phase sets --phase-c the same way. */
+[data-phase='running'] { --phase-c: var(--pod-running); }
+[data-phase='waiting'] { --phase-c: var(--pod-waiting); }
+[data-phase='completed'] { --phase-c: var(--pod-completed); }
+[data-phase='error'] { --phase-c: var(--pod-error); }
+[data-phase='idle'] { --phase-c: var(--pod-idle); }

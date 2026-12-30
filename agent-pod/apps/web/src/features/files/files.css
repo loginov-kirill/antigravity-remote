@@ -1,0 +1,495 @@
+/* Files panel: a lazily loaded tree next to a viewer and a plain text editor. */
+
+.files-root {
+  /* One font size and line height for the read view, the editor and the gutter. */
+  --files-font: 12.5px;
+  --files-line: 19px;
+  display: grid;
+  grid-template-columns: minmax(170px, 236px) minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sb-bg);
+}
+.files-narrow {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ---- Tree ------------------------------------------------------------- */
+
+.files-tree {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sb-bar);
+  border-right: 1px solid var(--sb-border);
+}
+.files-narrow .files-tree {
+  border-right: none;
+}
+
+.files-filter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 5px 0 10px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--sb-border);
+}
+.files-filter-icon {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.files-filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  border: none;
+  font-size: 12.5px;
+  color: var(--sb-ink);
+}
+.files-filter-input::placeholder {
+  color: var(--sb-ink-muted);
+}
+.files-filter-input:focus-visible {
+  outline: none;
+}
+.files-filter:focus-within {
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--sb-accent) 70%, transparent);
+}
+.files-filter-spinner {
+  width: 11px;
+  height: 11px;
+  color: var(--sb-ink-muted);
+}
+.files-spin {
+  animation: pod-spin 0.7s linear infinite;
+}
+
+.files-list {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding-right: 8px;
+  color: var(--sb-ink-secondary);
+  font-size: 12.5px;
+  line-height: 17px;
+  text-align: left;
+  white-space: nowrap;
+}
+button.files-row:hover {
+  background: color-mix(in srgb, var(--sb-surface-elevated) 62%, transparent);
+  color: var(--sb-ink);
+}
+.files-row:focus-visible {
+  outline-offset: -2px;
+}
+.files-row-dir {
+  color: var(--sb-ink);
+}
+.files-row-selected,
+button.files-row-selected:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+  box-shadow: inset 0 0 0 1px var(--sb-border);
+}
+/* Ignored by git (build output, dependencies): present but out of the way. */
+.files-row-ignored .files-row-name,
+.files-row-ignored svg {
+  opacity: 0.48;
+}
+.files-row-note {
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+  font-style: italic;
+}
+.files-row-icon,
+.files-chevron {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.files-chevron {
+  transition: transform 120ms ease;
+}
+.files-chevron-open {
+  transform: rotate(90deg);
+}
+.files-row-spinner {
+  width: 11px;
+  height: 11px;
+  margin: 0 1px;
+  color: var(--sb-ink-muted);
+}
+.files-row-where {
+  flex: 0 2 auto;
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--sb-ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.files-tree-note {
+  padding: 14px 12px;
+  color: var(--sb-ink-muted);
+  font-size: 12px;
+}
+.files-tree-state {
+  flex: 1;
+}
+.files-muted {
+  color: var(--sb-ink-muted);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Viewer ----------------------------------------------------------- */
+
+.files-viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container: files-viewer / inline-size;
+}
+.files-state {
+  flex: 1;
+  height: 100%;
+}
+
+.files-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 5px 0 10px;
+  flex-shrink: 0;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+}
+.files-path {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* The folder part gives way first, so the file name stays readable. */
+.files-path-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sb-ink-muted);
+}
+.files-path-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sb-ink);
+  font-weight: 520;
+}
+.files-size {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+}
+.files-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.files-action {
+  padding: 0 7px;
+}
+
+@container files-viewer (max-width: 540px) {
+  .files-action-label,
+  .files-size {
+    display: none;
+  }
+}
+
+.files-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 8px 6px 12px;
+  flex-shrink: 0;
+  background: var(--sb-surface-subtle);
+  border-bottom: 1px solid var(--sb-border);
+  color: var(--sb-ink-secondary);
+  font-size: 12px;
+}
+.files-banner-warn {
+  --tint: var(--pod-waiting);
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--tint) 24%, transparent);
+  box-shadow: inset 3px 0 0 var(--tint);
+  color: var(--sb-ink);
+}
+.files-banner-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.files-content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.files-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background: var(--sb-bg);
+}
+.files-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+.files-code {
+  display: flex;
+  align-items: stretch;
+  min-width: max-content;
+  min-height: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--files-font);
+  line-height: var(--files-line);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.files-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  min-width: 46px;
+  padding: 10px 10px 10px 12px;
+  background: var(--sb-bg);
+  border-right: 1px solid var(--sb-border);
+  color: color-mix(in srgb, var(--sb-ink-muted) 80%, transparent);
+  font: inherit;
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.files-source,
+.files-editor {
+  flex: 1 0 auto;
+  padding: 10px 18px 10px 12px;
+  color: var(--pod-code-block-fg);
+  font: inherit;
+  tab-size: inherit;
+  white-space: pre;
+}
+.files-source code {
+  font: inherit;
+}
+
+.files-editor {
+  display: block;
+  /*
+   * Sized from its text, so only the surrounding box scrolls and the gutter stays aligned.
+   * A minimum, not a height: a short file still stretches down the panel, and a click
+   * anywhere below its last line lands in the editor.
+   */
+  min-height: calc(var(--files-lines, 1) * var(--files-line) + 20px);
+  min-width: calc(var(--files-cols, 0) * 1ch + 34px);
+  overflow: hidden;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  resize: none;
+  caret-color: var(--sb-accent);
+}
+/* The caret already shows where the focus is. A ring around the whole file would be noise. */
+.files-editor:focus-visible {
+  outline: none;
+}
+
+.files-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-width: 0;
+  padding: 16px;
+  overflow: auto;
+  background: var(--sb-surface-subtle);
+}
+.files-media img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+}
+
+/* ---- Syntax colors, built from the status tokens so both themes work ---- */
+
+.files-source .hljs-comment,
+.files-source .hljs-quote,
+.files-source .hljs-meta {
+  color: var(--sb-ink-muted);
+}
+.files-source .hljs-comment,
+.files-source .hljs-quote {
+  font-style: italic;
+}
+.files-source .hljs-keyword,
+.files-source .hljs-selector-tag,
+.files-source .hljs-doctag,
+.files-source .hljs-meta .hljs-keyword {
+  color: color-mix(in srgb, var(--pod-background) 82%, var(--sb-ink));
+}
+.files-source .hljs-string,
+.files-source .hljs-regexp,
+.files-source .hljs-symbol,
+.files-source .hljs-bullet,
+.files-source .hljs-meta .hljs-string {
+  color: color-mix(in srgb, var(--pod-completed) 78%, var(--sb-ink));
+}
+.files-source .hljs-number,
+.files-source .hljs-literal {
+  color: color-mix(in srgb, var(--pod-waiting) 84%, var(--sb-ink));
+}
+.files-source .hljs-title,
+.files-source .hljs-section,
+.files-source .hljs-selector-id,
+.files-source .hljs-selector-class {
+  color: color-mix(in srgb, var(--pod-info) 90%, var(--sb-ink));
+}
+.files-source .hljs-type,
+.files-source .hljs-built_in,
+.files-source .hljs-title.class_,
+.files-source .hljs-title.class_.inherited__ {
+  color: color-mix(in srgb, var(--pod-teal) 90%, var(--sb-ink));
+}
+.files-source .hljs-attr,
+.files-source .hljs-attribute,
+.files-source .hljs-variable,
+.files-source .hljs-template-variable,
+.files-source .hljs-property {
+  color: var(--pod-inline-code-fg);
+}
+.files-source .hljs-name,
+.files-source .hljs-tag .hljs-name {
+  color: color-mix(in srgb, var(--pod-error) 80%, var(--sb-ink));
+}
+.files-source .hljs-tag,
+.files-source .hljs-punctuation,
+.files-source .hljs-operator {
+  color: var(--sb-ink-secondary);
+}
+.files-source .hljs-addition {
+  color: var(--pod-diff-add-fg);
+  background: var(--pod-diff-add-bg);
+}
+.files-source .hljs-deletion {
+  color: var(--pod-diff-del-fg);
+  background: var(--pod-diff-del-bg);
+}
+.files-source .hljs-emphasis {
+  font-style: italic;
+}
+.files-source .hljs-strong {
+  font-weight: 650;
+}
+.files-source .hljs-link {
+  color: var(--sb-accent);
+  text-decoration: underline;
+}
+
+/* ---- Touch ------------------------------------------------------------ */
+
+@media (pointer: coarse) {
+  .files-filter {
+    height: 44px;
+  }
+  /* iOS zooms the page when a focused field is smaller than 16px. */
+  .files-filter-input {
+    font-size: 16px;
+  }
+  .files-editing {
+    --files-font: 16px;
+    --files-line: 24px;
+  }
+  .files-row {
+    font-size: 14px;
+  }
+  .files-head {
+    min-height: 46px;
+  }
+  .files-filter .icon-btn,
+  .files-head .icon-btn,
+  .files-head .btn,
+  .files-banner .btn,
+  .files-state .btn {
+    height: 36px;
+    min-width: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .files-chevron {
+    transition: none;
+  }
+  .files-spin {
+    animation: none;
+  }
+}
+
+/* ---- Files the agent just edited --------------------------------------- */
+
+/* The glow eases from "hot" to "warm" to nothing as the edit ages; the transition smooths each step. */
+.files-row {
+  transition: background-color 1.4s ease;
+}
+.files-row-hot {
+  background: color-mix(in srgb, var(--pod-running) 16%, transparent);
+  color: var(--sb-ink);
+}
+.files-row-warm {
+  background: color-mix(in srgb, var(--pod-running) 7%, transparent);
+}
+.files-row-fresh {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 9999px;
+  background: var(--pod-running);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--pod-running) 70%, transparent);
+  transition: opacity 1.4s ease;
+}
+.files-row-warm .files-row-fresh {
+  opacity: 0.5;
+  box-shadow: none;
+}
+/* A folder that holds a fresh edit shows the dot only: the tint is for the file itself. */
+.files-row-dir.files-row-hot,
+.files-row-dir.files-row-warm {
+  background: transparent;
+}

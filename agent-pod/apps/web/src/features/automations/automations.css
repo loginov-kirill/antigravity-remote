@@ -1,0 +1,512 @@
+/* Automations: the screen, its cards and the editor dialog. Every class starts with auto-. */
+
+.auto-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--sb-bg);
+}
+
+/* ---- Top bar ---------------------------------------------------------- */
+
+.auto-top {
+  flex-shrink: 0;
+  min-height: var(--topbar-height);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 0 10px;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+}
+/* Sidebar hidden inside the native shell: the window buttons float over this corner. */
+.pod-desktop .auto-top-edge {
+  padding-left: max(10px, var(--traffic-light-inset));
+}
+.auto-back {
+  padding: 0 8px;
+}
+.auto-title {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.auto-phone .auto-top {
+  padding-left: 6px;
+}
+.auto-phone .auto-back-phone {
+  width: 36px;
+  height: 36px;
+}
+
+/* ---- Body ------------------------------------------------------------- */
+
+.auto-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.auto-body {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 18px 20px calc(36px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.auto-lede {
+  color: var(--sb-ink-secondary);
+  font-size: 12.5px;
+}
+
+.auto-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.auto-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+}
+.auto-group-name {
+  font-size: 10.5px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sb-ink-muted);
+}
+.auto-group-add {
+  margin-left: auto;
+}
+
+.auto-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---- Card ------------------------------------------------------------- */
+
+.auto-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px 10px;
+  min-width: 0;
+}
+.auto-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.auto-card-name {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.auto-card-off .auto-card-name {
+  color: var(--sb-ink-secondary);
+}
+
+.auto-card-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
+  font-size: 12.5px;
+  color: var(--sb-ink);
+}
+.auto-when-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.auto-when-item svg {
+  color: var(--sb-ink-muted);
+  flex-shrink: 0;
+}
+.auto-next {
+  color: var(--sb-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.auto-next-paused {
+  color: var(--sb-ink-muted);
+}
+.auto-next-due {
+  color: var(--pod-waiting);
+}
+
+.auto-card-prompt {
+  color: var(--sb-ink-muted);
+  font-size: 12.5px;
+}
+
+.auto-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-top: 2px;
+}
+.auto-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+.auto-card-meta > * {
+  min-width: 0;
+}
+.auto-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.auto-last {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sb-accent);
+  font-size: 11.5px;
+  border-radius: var(--radius-xs);
+}
+.auto-last:hover span:last-child {
+  text-decoration: underline;
+}
+.auto-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* ---- Switch ----------------------------------------------------------- */
+
+.auto-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 19px;
+  border-radius: 9999px;
+  background: var(--sb-border-strong);
+  transition: background-color 140ms ease;
+}
+/* The control is small on purpose. This keeps the touch target comfortable. */
+.auto-switch::after {
+  content: '';
+  position: absolute;
+  inset: -9px -6px;
+}
+.auto-switch-thumb {
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--sb-surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 140ms var(--ease-out);
+}
+.auto-switch[aria-checked='true'] {
+  background: var(--sb-primary-bg);
+}
+.auto-switch[aria-checked='true'] .auto-switch-thumb {
+  transform: translateX(13px);
+  background: var(--sb-primary-fg);
+}
+.auto-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.auto-switch:focus-visible {
+  border-radius: 9999px;
+  outline-offset: 2px;
+}
+
+/* ---- Empty state ------------------------------------------------------ */
+
+.auto-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 36px 0 12px;
+  text-align: center;
+}
+.auto-empty-icon {
+  width: 24px;
+  height: 24px;
+  color: var(--sb-ink-muted);
+}
+.auto-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.auto-empty-text {
+  color: var(--sb-ink-secondary);
+  font-size: 12.5px;
+}
+.auto-ideas {
+  list-style: none;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 10px;
+  text-align: left;
+}
+.auto-idea {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+}
+.auto-idea svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--sb-ink-muted);
+}
+.auto-idea-title {
+  font-size: 13px;
+  font-weight: 560;
+}
+.auto-idea-text {
+  font-size: 12px;
+  color: var(--sb-ink-muted);
+}
+
+/* ---- Editor dialog ---------------------------------------------------- */
+
+.auto-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.auto-field {
+  min-width: 0;
+}
+.auto-field .field-label {
+  margin-bottom: 5px;
+}
+.auto-prompt {
+  min-height: 112px;
+}
+.auto-error {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--sb-crimson-ink);
+}
+.auto-form [aria-invalid='true'] {
+  border-color: var(--sb-crimson-border);
+}
+.auto-dialog-note {
+  color: var(--sb-ink-secondary);
+}
+
+.auto-seg {
+  max-width: 320px;
+}
+.auto-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+}
+.auto-inline-label {
+  font-size: 12.5px;
+  color: var(--sb-ink-secondary);
+}
+.auto-inline-note {
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+.auto-num {
+  width: 72px;
+  height: 32px;
+  text-align: center;
+}
+/* Sized by the browser: a 12-hour locale needs room for AM / PM, a 24-hour one does not. */
+.auto-time {
+  flex-shrink: 0;
+  width: auto;
+  min-width: 104px;
+  height: 32px;
+}
+.auto-unit {
+  height: 32px;
+}
+.auto-shortcut {
+  height: 26px;
+}
+.auto-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 9px;
+  border-radius: var(--radius-sm);
+}
+.auto-day {
+  min-width: 44px;
+  height: 28px;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.auto-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.auto-warn {
+  --tint: var(--pod-waiting);
+  display: flex;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--sb-ink);
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) 24%, transparent);
+  box-shadow: inset 3px 0 0 var(--tint);
+}
+.auto-warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--tint);
+}
+.auto-warn-link {
+  color: var(--sb-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--tint) 70%, transparent);
+  text-underline-offset: 2px;
+}
+
+.auto-toggles {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--radius);
+  background: var(--sb-surface-subtle);
+}
+.auto-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.auto-toggle + .auto-toggle {
+  border-top: 1px solid var(--sb-border);
+}
+.auto-toggle .field-hint {
+  margin-top: 1px;
+}
+.auto-toggle-text {
+  min-width: 0;
+}
+.auto-toggle-off {
+  color: var(--sb-ink-muted);
+}
+
+/* ---- Narrow and touch ------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .auto-body {
+    padding: 14px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+    gap: 16px;
+  }
+  .auto-new {
+    padding: 0 9px;
+  }
+  .auto-card-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .auto-num,
+  .auto-time,
+  .auto-unit {
+    height: 38px;
+  }
+}
+
+@media (max-width: 480px) {
+  .auto-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .auto-card-actions .btn,
+  .auto-new,
+  .auto-back {
+    height: 36px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+  .auto-group-add {
+    width: 36px;
+    height: 36px;
+  }
+  .auto-last {
+    min-height: 36px;
+  }
+  .auto-seg,
+  .auto-unit {
+    height: 38px;
+  }
+  .auto-seg {
+    max-width: none;
+  }
+  .auto-day,
+  .auto-shortcut {
+    height: 36px;
+  }
+  .auto-day {
+    flex: 1;
+    min-width: 40px;
+    padding: 0 4px;
+  }
+  .auto-warn-link {
+    display: inline-block;
+    padding: 6px 0;
+    margin: -6px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auto-switch,
+  .auto-switch-thumb {
+    transition: none;
+  }
+}

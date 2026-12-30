@@ -1,0 +1,125 @@
+/* App frame: sidebar, main area, splash and connection states. */
+
+.shell {
+  /* Flex, not grid: the sidebar renders nothing when collapsed, and the main
+     area must then take the whole width. */
+  display: flex;
+  height: 100dvh;
+  width: 100vw;
+  overflow: hidden;
+  background: var(--sb-bg);
+}
+
+.shell-main {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+.resizer-right {
+  right: -4px;
+}
+.resizer-left {
+  left: -4px;
+}
+.resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.resizer:hover::after,
+body.is-resizing .resizer:active::after {
+  background: var(--sb-border-strong);
+}
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+/* An iframe or terminal under the pointer would swallow the drag. */
+body.is-resizing iframe,
+body.is-resizing .xterm {
+  pointer-events: none;
+}
+
+.splash {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--sb-ink-muted);
+  font-size: 12.5px;
+}
+.splash-mark {
+  display: flex;
+  gap: 7px;
+}
+.splash-mark i {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  animation: pod-pulse 1.4s ease-in-out infinite;
+}
+.splash-mark i:nth-child(1) {
+  background: var(--pod-mark-1);
+}
+.splash-mark i:nth-child(2) {
+  background: var(--pod-mark-2);
+  animation-delay: 0.18s;
+}
+.splash-mark i:nth-child(3) {
+  background: var(--pod-mark-3);
+  animation-delay: 0.36s;
+}
+
+.conn-banner {
+  position: fixed;
+  z-index: 1500;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 550;
+  --tint: var(--pod-waiting);
+  color: var(--tint);
+  background: color-mix(in srgb, var(--tint) 14%, var(--sb-surface));
+  border: 1px solid color-mix(in srgb, var(--tint) 42%, transparent);
+  box-shadow: var(--sb-card-shadow);
+}
+
+/* Inside the native shell the page fills the window, title bar included. The window buttons
+   float over the top-left corner, so whichever top bar sits there leaves
+   --traffic-light-inset free on its left (0px in full screen). */
+.pod-desktop {
+  --titlebar-inset: 28px;
+  --traffic-light-inset: 82px;
+}
+/* A marker more than a style: the native shell moves the window when a press lands on a
+   .drag-region outside its buttons, links and fields, or outside a .no-drag child. */
+.drag-region {
+  -webkit-user-select: none;
+  user-select: none;
+}

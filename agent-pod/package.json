@@ -1,0 +1,27 @@
+{
+  "name": "agent-pod",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first cockpit for running parallel Claude Code sessions in git worktrees, from your Mac or your phone.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/server",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm run dev -w @pod/server",
+    "dev:web": "npm run dev -w @pod/web",
+    "build": "npm run build -w @pod/web",
+    "start": "npm run start -w @pod/server",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "postinstall": "node scripts/postinstall.mjs",
+    "pair": "node apps/server/bin/pod.mjs pair"
+  }
+}

@@ -1,0 +1,21 @@
+/* Comparison runs: the same prompt in several worktrees. */
+
+.cmp-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+}
+.cmp-run-tag {
+  width: 18px;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+}
+.cmp-run-space {
+  flex: 1;
+}
+
+/* The marker a comparison session carries in the lists. */
+.cmp-pill {
+  --tint: var(--pod-running);
+}

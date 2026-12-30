@@ -1,0 +1,286 @@
+/* Terminal panel: a tab strip over one live xterm screen per terminal. */
+
+.term-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sb-bg);
+}
+
+.term-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 6px;
+  flex-shrink: 0;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+}
+
+.term-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.term-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.term-tab {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 168px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  color: var(--sb-ink-secondary);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.term-tab:hover {
+  background: color-mix(in srgb, var(--sb-surface-elevated) 60%, transparent);
+  color: var(--sb-ink);
+}
+.term-tab-selected,
+.term-tab-selected:hover {
+  background: var(--sb-surface-elevated);
+  border-color: var(--sb-border);
+  color: var(--sb-ink);
+}
+.term-tab-exited .term-tab-main {
+  color: var(--sb-ink-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--sb-ink-muted) 55%, transparent);
+}
+
+.term-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 3px 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: inherit;
+}
+.term-tab-main svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.term-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 3px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+  opacity: 0;
+  transition:
+    opacity 110ms ease,
+    background-color 110ms ease;
+}
+.term-tab:hover .term-tab-close,
+.term-tab-selected .term-tab-close,
+.term-tab-close:focus-visible {
+  opacity: 1;
+}
+.term-tab-close:hover {
+  background: var(--sb-border-strong);
+  color: var(--sb-ink);
+}
+
+.term-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.term-claude {
+  padding: 0 7px;
+}
+
+.term-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.term-empty {
+  height: 100%;
+}
+.term-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.term-view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* Hidden, not unmounted: the socket and the screen stay alive behind the tab. */
+.term-view-hidden {
+  display: none;
+}
+
+.term-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.term-host {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--sb-bg);
+}
+/* The padding sits on xterm's own element because the fit addon measures the
+   parent's border box and subtracts only this element's padding. */
+.term-host .xterm {
+  height: 100%;
+  padding: 8px 4px 8px 10px;
+}
+.term-host .xterm-viewport {
+  scrollbar-width: thin;
+}
+
+.term-status {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  min-height: 26px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 560;
+  --tint: var(--pod-waiting);
+  color: var(--tint);
+  background: color-mix(in srgb, var(--tint) 15%, var(--sb-surface));
+  border: 1px solid color-mix(in srgb, var(--tint) 42%, transparent);
+  box-shadow: var(--sb-card-shadow);
+}
+.term-status .spinner {
+  width: 11px;
+  height: 11px;
+  margin-right: 4px;
+}
+
+.term-exit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 5px 8px 5px 12px;
+  background: var(--sb-bar);
+  border-top: 1px solid var(--sb-border);
+  color: var(--sb-ink-secondary);
+  font-size: 12px;
+}
+
+.term-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 5px 6px;
+  overflow-x: auto;
+  background: var(--sb-bar);
+  border-bottom: 1px solid var(--sb-border);
+  scrollbar-width: none;
+}
+.term-keys::-webkit-scrollbar {
+  display: none;
+}
+.term-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 0 auto;
+  min-width: 38px;
+  height: 36px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  color: var(--sb-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 520;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.term-key:active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.term-key-armed,
+.term-key-armed:active {
+  --tint: var(--pod-select);
+  color: var(--tint);
+  background: color-mix(in srgb, var(--tint) 15%, transparent);
+  border-color: color-mix(in srgb, var(--tint) 42%, transparent);
+}
+
+@media (pointer: coarse) {
+  .term-bar {
+    height: 44px;
+  }
+  .term-tab {
+    height: 36px;
+    max-width: 190px;
+  }
+  .term-tab-main {
+    font-size: 13px;
+    padding-left: 10px;
+  }
+  /* Nothing may depend on hover on a touch screen. */
+  .term-tab-close {
+    opacity: 1;
+    width: 30px;
+    height: 30px;
+  }
+  .term-actions .icon-btn,
+  .term-actions .btn,
+  .term-empty-actions .btn,
+  .term-exit .btn,
+  .term-status .btn {
+    height: 36px;
+    min-width: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .term-tab,
+  .term-tab-close {
+    transition: none;
+  }
+}

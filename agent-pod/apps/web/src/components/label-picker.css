@@ -1,0 +1,44 @@
+.label-picker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 5px;
+}
+.label-swatch {
+  width: 19px;
+  height: 19px;
+  border-radius: 9999px;
+  background: var(--label-c);
+  border: 1px solid color-mix(in srgb, var(--sb-ink) 22%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sb-primary-fg);
+  transition: transform 110ms ease;
+}
+.label-swatch:hover {
+  transform: scale(1.14);
+}
+.label-swatch.active {
+  box-shadow:
+    0 0 0 2px var(--sb-surface),
+    0 0 0 3.5px var(--label-c);
+}
+.label-clear {
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sb-ink-muted);
+}
+.label-clear:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+.label-clear:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}

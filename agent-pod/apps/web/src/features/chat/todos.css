@@ -1,0 +1,132 @@
+/* The agent's checklist, in the top bar popover, the live card and the fleet cards. */
+
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  list-style: none;
+}
+.todo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 2px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--sb-ink-secondary);
+}
+.todo-row[data-status='in_progress'] {
+  color: var(--sb-ink);
+  font-weight: 550;
+}
+.todo-row[data-status='completed'] {
+  color: var(--sb-ink-muted);
+}
+.todo-row[data-status='completed'] .todo-text {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--sb-ink-muted) 60%, transparent);
+}
+.todo-mark {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.todo-mark-done {
+  color: var(--pod-completed);
+}
+.todo-mark-pending {
+  color: var(--sb-ink-muted);
+}
+.spinner.todo-mark-active {
+  width: 11px;
+  height: 11px;
+  color: var(--pod-running);
+}
+.todo-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.todo-more {
+  padding: 2px 2px 0 31px;
+  font-size: 11.5px;
+  color: var(--sb-ink-muted);
+}
+
+/* The popover under the top bar pill. */
+.todo-pop {
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px 12px;
+  user-select: text;
+}
+.todo-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sb-ink);
+}
+.todo-pop-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sb-ink-muted);
+}
+.todo-pop .todo-list {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+/* The pill itself: a thin bar fills with the progress. */
+.todo-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  color: var(--sb-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.todo-pill:hover,
+.todo-pill[aria-expanded='true'] {
+  border-color: var(--sb-border-strong);
+  color: var(--sb-ink);
+}
+.todo-pill svg {
+  flex-shrink: 0;
+  color: var(--sb-ink-muted);
+}
+.todo-pill-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--pod-running);
+  transition: width 400ms var(--ease-out);
+}
+.todo-pill-done .todo-pill-bar {
+  background: var(--pod-completed);
+}
+.todo-pill-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.todo-pill-active {
+  max-width: 220px;
+  color: var(--sb-ink-muted);
+  font-weight: 450;
+}
