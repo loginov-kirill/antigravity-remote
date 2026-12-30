@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python doctor test-doctor phone-status phone-ship phone-watch phone-ota
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python doctor test-doctor audit-day phone-status phone-ship phone-watch phone-ota
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -63,6 +63,14 @@ test-python:
 
 doctor:
 	/usr/bin/python3 harness_doctor.py
+
+# Who edited what today, what got overwritten, and which commit swallowed whose
+# work. Defaults to today, `make audit-day DAY=2026-12-30` for another day, and
+# `make audit-day AUDIT_ARGS=--json` for the machine readable form. Exits
+# non-zero when something needs a look, so it can be scheduled.
+DAY ?= today
+audit-day:
+	python3 scripts/agy_edit_audit.py --day $(DAY) $(AUDIT_ARGS)
 
 test-doctor:
 	/usr/bin/python3 -m unittest discover -s tests -p "test_*.py" -v
