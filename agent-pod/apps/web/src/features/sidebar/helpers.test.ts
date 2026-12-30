@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { Project, RateLimitInfo, Session } from '@pod/protocol';
 import { buildSidebarModel, type SidebarSettings } from '../../lib/sessions.ts';
 import {
+  quotaRows,
   remoteAccessLabel,
-  resetsIn,
   rowAfterMove,
   seeAllToggle,
   tabStopRow,
+  timeLeft,
   usageMeters,
   visibleRowOrder,
 } from './helpers.ts';
@@ -210,28 +211,28 @@ describe('seeAllToggle', () => {
   });
 });
 
-describe('resetsIn', () => {
+describe('timeLeft', () => {
   const now = 1_700_000_000_000;
   const minutes = (n: number) => now + n * 60_000;
 
   it('formats minutes, hours and days', () => {
-    expect(resetsIn(minutes(12), now)).toBe('resets in 12m');
-    expect(resetsIn(minutes(60), now)).toBe('resets in 1h');
-    expect(resetsIn(minutes(125), now)).toBe('resets in 2h 5m');
-    expect(resetsIn(minutes(24 * 60), now)).toBe('resets in 1d');
-    expect(resetsIn(minutes(3 * 24 * 60 + 4 * 60 + 20), now)).toBe('resets in 3d 4h');
+    expect(timeLeft(minutes(12), now)).toBe('12m');
+    expect(timeLeft(minutes(60), now)).toBe('1h');
+    expect(timeLeft(minutes(125), now)).toBe('2h 5m');
+    expect(timeLeft(minutes(24 * 60), now)).toBe('1d');
+    expect(timeLeft(minutes(3 * 24 * 60 + 4 * 60 + 20), now)).toBe('3d 4h');
   });
 
   it('rounds up so the last minute never reads as zero', () => {
-    expect(resetsIn(now + 1_000, now)).toBe('resets in 1m');
-    expect(resetsIn(now + 61_000, now)).toBe('resets in 2m');
+    expect(timeLeft(now + 1_000, now)).toBe('1m');
+    expect(timeLeft(now + 61_000, now)).toBe('2m');
   });
 
   it('says nothing when the time is unknown or already passed', () => {
-    expect(resetsIn(null, now)).toBeNull();
-    expect(resetsIn(undefined, now)).toBeNull();
-    expect(resetsIn(now, now)).toBeNull();
-    expect(resetsIn(now - 5_000, now)).toBeNull();
+    expect(timeLeft(null, now)).toBeNull();
+    expect(timeLeft(undefined, now)).toBeNull();
+    expect(timeLeft(now, now)).toBeNull();
+    expect(timeLeft(now - 5_000, now)).toBeNull();
   });
 });
 
@@ -257,8 +258,8 @@ describe('usageMeters', () => {
 
   it('shows the five-hour window and the week, each with its own reset', () => {
     expect(usageMeters(limit(), now)).toEqual([
-      { label: '5h', hint: 'Five-hour session limit', percent: 42, tone: 'normal', resets: 'resets in 1h 30m' },
-      { label: 'Week', hint: 'Seven-day limit', percent: 18, tone: 'normal', resets: 'resets in 3d' },
+      { label: '5h', hint: 'Five-hour session limit', percent: 42, tone: 'normal', left: '1h 30m' },
+      { label: 'Wk', hint: 'Seven-day limit', percent: 18, tone: 'normal', left: '3d' },
     ]);
   });
 
@@ -269,7 +270,7 @@ describe('usageMeters', () => {
 
   it('falls back to one unnamed meter when no window is reported', () => {
     expect(usageMeters(limit({ fiveHour: null, sevenDay: null, limitType: null }), now)).toEqual([
-      { label: 'Usage', hint: 'Usage limit', percent: 42, tone: 'normal', resets: 'resets in 1h 30m' },
+      { label: '', hint: 'Usage limit', percent: 42, tone: 'normal', left: '1h 30m' },
     ]);
   });
 
@@ -297,6 +298,40 @@ describe('usageMeters', () => {
       usageMeters(limit({ fiveHour: { utilization: value, resetsAt: null } }), now)[0]?.percent;
     expect(percent(1.4)).toBe(100);
     expect(percent(-0.2)).toBe(0);
+  });
+});
+
+describe('quotaRows', () => {
+  const now = 1_700_000_000_000;
+  const bucket = (label: string, usedPercent: number, minutes: number | null = null) => ({
+    id: label,
+    label,
+    usedPercent,
+    remainingPercent: 100 - usedPercent,
+    resetsAt: minutes === null ? null : now + minutes * 60_000,
+  });
+
+  it('puts both windows of a pool on one row', () => {
+    const rows = quotaRows([bucket('Gemini 5h', 44, 181), bucket('Gemini Week', 36, 6 * 24 * 60), bucket('Claude 3P 5h', 0)], now);
+    expect(rows).toEqual([
+      {
+        label: 'Gemini',
+        meters: [
+          { label: '5h', hint: 'Gemini, five-hour limit', percent: 44, tone: 'normal', left: '3h 1m' },
+          { label: 'Wk', hint: 'Gemini, weekly limit', percent: 36, tone: 'normal', left: '6d' },
+        ],
+      },
+      { label: 'Claude 3P', meters: [{ label: '5h', hint: 'Claude 3P, five-hour limit', percent: 0, tone: 'normal', left: null }] },
+    ]);
+  });
+
+  it('colors a pool that runs low and one that ran out', () => {
+    const tones = quotaRows([bucket('Gemini 5h', 85), bucket('Gemini Week', 100)], now)[0]?.meters.map((meter) => meter.tone);
+    expect(tones).toEqual(['warn', 'full']);
+  });
+
+  it('is empty without quotas', () => {
+    expect(quotaRows(undefined, now)).toEqual([]);
   });
 });
 

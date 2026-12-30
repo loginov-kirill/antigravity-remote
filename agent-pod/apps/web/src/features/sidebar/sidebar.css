@@ -569,6 +569,7 @@
 /* ---- Dock -------------------------------------------------------------- */
 
 .sb-dock {
+  container: sb-dock / inline-size;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -588,7 +589,7 @@
   padding: 0 6px;
 }
 .sb-dock-gear {
-  margin: -2px -4px -2px auto;
+  margin: -2px -4px -2px 0;
 }
 .sb-dock-num {
   font-family: var(--font-mono);
@@ -606,24 +607,45 @@
   color: var(--tint);
 }
 
-.sb-dock-usage {
-  padding-bottom: 4px;
+/* A limits line: the pool, then its two windows, in the same columns on every line. */
+.sb-limit {
+  display: grid;
+  grid-template-columns: 57px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 0 6px 5px;
 }
-.sb-dock-window {
-  min-width: 36px;
-}
-.sb-dock-usage[data-tone='warn'] {
+.sb-limit-cell[data-tone='warn'] {
   --usage-c: var(--pod-waiting);
 }
-.sb-dock-usage[data-tone='full'] {
+.sb-limit-cell[data-tone='full'] {
   --usage-c: var(--pod-error);
 }
-.sb-dock-percent {
+.sb-limit-text {
+  display: flex;
+  gap: 4px;
+  overflow: hidden;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.sb-limit-window,
+.sb-limit-left {
+  color: var(--sb-ink-muted);
+}
+.sb-limit-left {
+  margin-left: auto;
+}
+.sb-limit-percent {
   color: var(--usage-c, var(--sb-ink));
+  font-size: 10.5px;
+}
+/* A narrow sidebar has no room for the reset times. The tooltip still has them. */
+@container sb-dock (max-width: 255px) {
+  .sb-limit-left {
+    display: none;
+  }
 }
 .sb-meter {
   height: 3px;
-  margin: 0 6px;
   overflow: hidden;
   border-radius: 9999px;
   background: color-mix(in srgb, var(--sb-ink) 10%, transparent);
@@ -637,8 +659,10 @@
 }
 
 .sb-dock-remote {
-  width: 100%;
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 9999px;
   color: inherit;
   font-size: inherit;
   line-height: inherit;
@@ -648,7 +672,6 @@
     color 120ms ease;
 }
 .sb-dock-remote:hover {
-  background: var(--sb-surface-elevated);
   color: var(--sb-ink);
 }
 
@@ -701,7 +724,7 @@
     height: 30px;
   }
   .sb-dock-gear {
-    margin: 0 -6px 0 auto;
+    margin: 0 -6px 0 0;
   }
 }
 

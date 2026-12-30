@@ -1,4 +1,4 @@
-import type { Id, RateLimitInfo, RemoteAccessInfo } from '@pod/protocol';
+import type { AntigravityQuotaBucket, Id, RateLimitInfo, RemoteAccessInfo } from '@pod/protocol';
 import { mustShow, type ProjectGroup, type SidebarModel } from '../../lib/sessions.ts';
 
 /** Which collapsible parts of the list are open. Project headers carry their own flag. */
@@ -75,40 +75,46 @@ export function seeAllToggle(
 export type UsageTone = 'normal' | 'warn' | 'full';
 
 export interface UsageMeter {
-  /** "5h" for the session window, "Week" for the seven-day one, "Usage" for a lone total. */
+  /** "5h" for the session window, "Wk" for the seven-day one, empty for a lone total. */
   label: string;
   /** What the label stands for, spelled out for the tooltip. */
   hint: string;
   /** 0..100, whole number. */
   percent: number;
   tone: UsageTone;
-  /** "resets in 2h 5m", or null when the reset time is unknown or already passed. */
-  resets: string | null;
+  /** Time until the reset, "2h 5m", or null when it is unknown or already passed. */
+  left: string | null;
 }
 
-/** "resets in 12m", "resets in 2h 5m", "resets in 3d 4h". Rounds up so it never reads "0m". */
-export function resetsIn(resetsAt: number | null | undefined, now: number): string | null {
+/** One line of the limits table in the dock: a pool with its windows side by side. */
+export interface UsageRow {
+  label: string;
+  meters: UsageMeter[];
+}
+
+/** "12m", "2h 5m", "3d 4h". Rounds up so it never reads "0m". */
+export function timeLeft(resetsAt: number | null | undefined, now: number): string | null {
   if (resetsAt === null || resetsAt === undefined || !Number.isFinite(resetsAt)) return null;
   const minutes = Math.ceil((resetsAt - now) / 60_000);
   if (minutes <= 0) return null;
-  if (minutes < 60) return `resets in ${minutes}m`;
+  if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   const restMinutes = minutes % 60;
-  if (hours < 24) return restMinutes ? `resets in ${hours}h ${restMinutes}m` : `resets in ${hours}h`;
+  if (hours < 24) return restMinutes ? `${hours}h ${restMinutes}m` : `${hours}h`;
   const days = Math.floor(hours / 24);
   const restHours = hours % 24;
-  return restHours ? `resets in ${days}d ${restHours}h` : `resets in ${days}d`;
+  return restHours ? `${days}d ${restHours}h` : `${days}d`;
 }
 
 function meterOf(label: string, hint: string, utilization: number, rejected: boolean, resetsAt: number | null, now: number): UsageMeter {
   const ratio = Math.min(1, Math.max(0, utilization));
   const tone: UsageTone = rejected ? 'full' : ratio > 0.8 ? 'warn' : 'normal';
-  return { label, hint, percent: Math.round(ratio * 100), tone, resets: resetsIn(resetsAt, now) };
+  return { label, hint, percent: Math.round(ratio * 100), tone, left: timeLeft(resetsAt, now) };
 }
 
 const WINDOWS = [
   { key: 'fiveHour', label: '5h', hint: 'Five-hour session limit' },
-  { key: 'sevenDay', label: 'Week', hint: 'Seven-day limit' },
+  { key: 'sevenDay', label: 'Wk', hint: 'Seven-day limit' },
 ] as const;
 
 /** The window a reported limit type belongs to. Opus and overage caps are weekly too. */
@@ -121,7 +127,7 @@ function blockedWindow(limitType: string | null): 'fiveHour' | 'sevenDay' | null
 /**
  * The usage meters in the dock: the five-hour session window and the week,
  * as far as Claude Code reports them. Older versions report one number with
- * no window attached, which becomes a single "Usage" meter. Empty when
+ * no window attached, which becomes a single unlabeled meter. Empty when
  * nothing has been reported yet.
  */
 export function usageMeters(rateLimit: RateLimitInfo | null | undefined, now: number): UsageMeter[] {
@@ -139,7 +145,29 @@ export function usageMeters(rateLimit: RateLimitInfo | null | undefined, now: nu
   if (meters.length > 0) return meters;
   const { utilization } = rateLimit;
   if (utilization === null || utilization === undefined || !Number.isFinite(utilization)) return [];
-  return [meterOf('Usage', 'Usage limit', utilization, rejected, rateLimit.resetsAt, now)];
+  return [meterOf('', 'Usage limit', utilization, rejected, rateLimit.resetsAt, now)];
+}
+
+/**
+ * The Antigravity limits as table rows, one per model pool. The daemon labels
+ * a bucket "<pool> 5h" or "<pool> Week".
+ */
+export function quotaRows(quotas: readonly AntigravityQuotaBucket[] | null | undefined, now: number): UsageRow[] {
+  const rows: UsageRow[] = [];
+  for (const bucket of quotas ?? []) {
+    const [, pool = bucket.label, window = ''] = /^(.+) (5h|Week)$/.exec(bucket.label) ?? [];
+    const meter: UsageMeter = {
+      label: window === 'Week' ? 'Wk' : window,
+      hint: window === 'Week' ? `${pool}, weekly limit` : window ? `${pool}, five-hour limit` : pool,
+      percent: bucket.usedPercent,
+      tone: bucket.usedPercent >= 98 ? 'full' : bucket.usedPercent > 80 ? 'warn' : 'normal',
+      left: timeLeft(bucket.resetsAt, now),
+    };
+    const row = rows.find((entry) => entry.label === pool);
+    if (row) row.meters.push(meter);
+    else rows.push({ label: pool, meters: [meter] });
+  }
+  return rows;
 }
 
 export interface RemoteAccessLabel {

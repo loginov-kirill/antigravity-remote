@@ -4,15 +4,40 @@ import { hotkeyLabel, useNow } from '../../lib/hooks.ts';
 import { useData } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
 import { launchAntigravity } from '../antigravity/actions.ts';
-import { remoteAccessLabel, resetsIn, usageMeters, type UsageTone } from './helpers.ts';
+import { quotaRows, remoteAccessLabel, usageMeters, type UsageRow } from './helpers.ts';
 
-function agQuotaTone(usedPercent: number): UsageTone {
-  if (usedPercent >= 98) return 'full';
-  if (usedPercent >= 80) return 'warn';
-  return 'normal';
+/** One pool per line: its name, then the five-hour and the weekly window next to each other. */
+function LimitRow({ label, meters }: UsageRow) {
+  return (
+    <div className="sb-limit">
+      <span className="truncate">{label}</span>
+      {meters.map((meter) => {
+        const hint = `${meter.hint}: ${meter.percent}% used${meter.left ? `, resets in ${meter.left}` : ''}`;
+        return (
+          <div key={meter.label} className="sb-limit-cell" data-tone={meter.tone} title={hint}>
+            <div className="sb-limit-text">
+              {meter.label ? <span className="sb-limit-window">{meter.label}</span> : null}
+              <span className="sb-dock-num sb-limit-percent">{meter.percent}%</span>
+              {meter.left ? <span className="sb-limit-left">{meter.left}</span> : null}
+            </div>
+            <div
+              className="sb-meter"
+              role="meter"
+              aria-label={hint}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={meter.percent}
+            >
+              <i style={{ width: `${meter.percent}%` }} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
-/** The compact status block under the list: connection, Claude Code, Antigravity, usage, remote access. */
+/** The compact status block under the list: connection, remote access, Claude Code and Antigravity with their limits. */
 export function SidebarDock() {
   const online = useData((s) => s.connection === 'online');
   const claude = useData((s) => s.host?.claude);
@@ -26,7 +51,6 @@ export function SidebarDock() {
   const meters = usageMeters(rateLimit, now);
   const access = remoteAccessLabel(remote, platform);
   const runningAgClients = antigravity?.clients?.filter((c) => c.running).length ?? (antigravity?.running ? 1 : 0);
-  const agQuotas = antigravity?.quotas ?? [];
 
   return (
     <div className="sb-dock">
@@ -35,6 +59,14 @@ export function SidebarDock() {
         <span className="truncate" role="status">
           {online ? 'Connected' : 'Reconnecting'}
         </span>
+        <button
+          type="button"
+          className="sb-dock-remote sb-dock-end"
+          title={`Remote access: ${access.text}. Pair a phone`}
+          onClick={() => ui().openDialog({ kind: 'pairing' })}
+        >
+          {access.on ? <span className="tint-pill sb-pill sb-pill-on">{access.text}</span> : access.text}
+        </button>
         <button
           type="button"
           className="icon-btn sm sb-dock-gear"
@@ -59,25 +91,7 @@ export function SidebarDock() {
         )}
       </div>
 
-      {meters.map((meter) => (
-        <div key={meter.label} className="sb-dock-usage" data-tone={meter.tone} title={meter.hint}>
-          <div className="sb-dock-row">
-            <span className="sb-dock-window">{meter.label}</span>
-            <span className="sb-dock-num sb-dock-percent">{meter.percent}%</span>
-            {meter.resets ? <span className="truncate sb-dock-end">{meter.resets}</span> : null}
-          </div>
-          <div
-            className="sb-meter"
-            role="meter"
-            aria-label={meter.hint}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={meter.percent}
-          >
-            <i style={{ width: `${meter.percent}%` }} />
-          </div>
-        </div>
-      ))}
+      {meters.length ? <LimitRow label="Usage" meters={meters} /> : null}
 
       {agMirror && antigravity?.found ? (
         <>
@@ -100,46 +114,11 @@ export function SidebarDock() {
               </button>
             )}
           </div>
-          {agQuotas.map((bucket) => {
-            const resets = resetsIn(bucket.resetsAt, now);
-            const tone = agQuotaTone(bucket.usedPercent);
-            const hint = `${bucket.label}: ${bucket.usedPercent}% used (${bucket.remainingPercent}% remaining)`;
-            return (
-              <div key={bucket.id} className="sb-dock-usage" data-tone={tone} title={hint}>
-                <div className="sb-dock-row">
-                  <span className="sb-dock-window">{bucket.label}</span>
-                  <span className="sb-dock-num sb-dock-percent">{bucket.usedPercent}%</span>
-                  {resets ? <span className="truncate sb-dock-end">{resets}</span> : null}
-                </div>
-                <div
-                  className="sb-meter"
-                  role="meter"
-                  aria-label={hint}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={bucket.usedPercent}
-                >
-                  <i style={{ width: `${bucket.usedPercent}%` }} />
-                </div>
-              </div>
-            );
-          })}
+          {quotaRows(antigravity.quotas, now).map((row) => (
+            <LimitRow key={row.label} {...row} />
+          ))}
         </>
       ) : null}
-
-      <button
-        type="button"
-        className="sb-dock-row sb-dock-remote"
-        title="Pair a phone"
-        onClick={() => ui().openDialog({ kind: 'pairing' })}
-      >
-        <span className="truncate">Remote access</span>
-        {access.on ? (
-          <span className="tint-pill sb-pill sb-pill-on sb-dock-end">{access.text}</span>
-        ) : (
-          <span className="truncate sb-dock-end">{access.text}</span>
-        )}
-      </button>
     </div>
   );
 }

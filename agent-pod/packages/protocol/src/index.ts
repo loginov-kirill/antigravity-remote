@@ -833,6 +833,7 @@ export interface AntigravityClientInfo {
 /** One model quota window reported by the Antigravity language server. */
 export interface AntigravityQuotaBucket {
   id: string;
+  /** The model pool and its window: "Gemini 5h", "Gemini Week". */
   label: string;
   /** 0..100 */
   usedPercent: number;

@@ -86,40 +86,47 @@ function shortPoolLabel(name: string): string {
   return name.replace(/\s+models?$/i, '').trim() || 'Quota';
 }
 
-/** Parse quota windows out of RetrieveUserQuotaSummary or GetUserStatus responses. */
+/** A share left, 0..100. Proto3 JSON omits zero, so a bucket with only a reset time is used up. */
+function remainingPercentOf(fraction: unknown, resetsAt: number | null): number | null {
+  if (typeof fraction === 'number' && Number.isFinite(fraction)) return Math.round(Math.max(0, Math.min(1, fraction)) * 100);
+  return resetsAt === null ? null : 0;
+}
+
+/**
+ * Parse quota windows out of RetrieveUserQuotaSummary, which has a five-hour
+ * and a weekly bucket per model group, or out of GetUserStatus, which only
+ * knows the five-hour one. Labels read "<pool> 5h" or "<pool> Week".
+ */
 export function parseQuotaSummary(
   summary: Record<string, unknown> | null,
   userStatus?: Record<string, unknown> | null,
 ): AntigravityQuotaBucket[] {
   const buckets: AntigravityQuotaBucket[] = [];
-  const groups = Array.isArray(summary?.quotaGroups) ? (summary.quotaGroups as Record<string, unknown>[]) : [];
+  const response = (summary?.response ?? summary) as Record<string, unknown> | null;
+  const groups = Array.isArray(response?.groups) ? (response.groups as Record<string, unknown>[]) : [];
   for (const group of groups) {
-    const poolName = typeof group?.name === 'string' ? group.name.trim() : '';
+    const poolName = typeof group?.displayName === 'string' ? group.displayName.trim() : '';
     if (!poolName) continue;
-    const shortPool = shortPoolLabel(poolName);
-    const rawBuckets = Array.isArray(group.buckets) ? (group.buckets as Record<string, unknown>[]) : [];
-    for (const bucket of rawBuckets) {
-      const frac = typeof bucket?.remainingFraction === 'number' ? Math.max(0, Math.min(1, bucket.remainingFraction)) : null;
-      const remPct =
-        typeof bucket?.remainingPercent === 'number'
-          ? Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)))
-          : frac !== null
-            ? Math.round(frac * 100)
-            : null;
-      if (remPct === null) continue;
-      const windowRaw = typeof bucket?.window === 'string' ? bucket.window.toLowerCase() : '';
-      const winShort = windowRaw === 'weekly' || windowRaw.includes('week') ? 'Week' : '5h';
-      const id = typeof bucket?.id === 'string' && bucket.id ? bucket.id : `${shortPool}-${winShort}`;
-      buckets.push({
-        id,
-        label: `${shortPool} ${winShort}`,
-        remainingPercent: remPct,
-        usedPercent: Math.max(0, Math.min(100, 100 - remPct)),
-        resetsAt: parseIsoMs(bucket?.resetTime),
+    const pool = shortPoolLabel(poolName);
+    const windows: AntigravityQuotaBucket[] = [];
+    for (const bucket of Array.isArray(group.buckets) ? (group.buckets as Record<string, unknown>[]) : []) {
+      const resetsAt = parseIsoMs(bucket?.resetTime);
+      const remainingPercent = remainingPercentOf(bucket?.remainingFraction, resetsAt);
+      if (remainingPercent === null) continue;
+      const window = typeof bucket?.window === 'string' && bucket.window.toLowerCase().includes('week') ? 'Week' : '5h';
+      windows.push({
+        id: typeof bucket?.bucketId === 'string' && bucket.bucketId ? bucket.bucketId : `${pool}-${window}`,
+        label: `${pool} ${window}`,
+        remainingPercent,
+        usedPercent: 100 - remainingPercent,
+        resetsAt,
       });
     }
+    // The app lists the week first. The short window comes first here, as in the Claude Code limits.
+    windows.sort((a, b) => Number(a.label.endsWith('Week')) - Number(b.label.endsWith('Week')));
+    buckets.push(...windows);
   }
-  if (buckets.length) return buckets.slice(0, 4);
+  if (buckets.length) return buckets;
 
   // Fallback: per-model quotaInfo embedded in GetUserStatus.
   const user = ((userStatus?.userStatus ?? userStatus) ?? {}) as Record<string, unknown>;
