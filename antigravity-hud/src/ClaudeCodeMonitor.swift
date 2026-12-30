@@ -1367,6 +1367,8 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
     private var recordCache: [String: (mtime: Date, size: Int, record: Record?)] = [:]
     private var transcriptCache: [String: (mtime: Date, size: Int64, summary: TranscriptSummary?)] = [:]
     private var sessionIdToPath: [String: String] = [:]
+    private var cachedSearchIndex: [String: ChatSearchClaudeEntry]?
+    private var lastSearchIndexUptime: TimeInterval = -1_000.0
     private let lock = NSLock()
 
     private static let syntheticPrefixes: [String] = [
@@ -1409,6 +1411,36 @@ final class ClaudeCodeSessionReader: @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    /// Session index for chat search: title, cwd and outcome callouts for every
+    /// `~/.claude/projects/<slug>/*.jsonl` transcript. Reuses the same `transcriptCache` the HUD
+    /// poll fills, so a repeat query costs one `stat` per file and no reparsing, and refreshes at
+    /// most every 10 seconds. Never call this on `@MainActor`.
+    func chatSearchEntries() -> [String: ChatSearchClaudeEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        if (nowUptime - lastSearchIndexUptime) < 10.0, let cached = cachedSearchIndex {
+            return cached
+        }
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: transcriptsRoot, isDirectory: &isDir) && isDir.boolValue
+        guard exists else { return [:] }
+        var out: [String: ChatSearchClaudeEntry] = [:]
+        for summary in readTranscripts() {
+            out[summary.sessionId] = ChatSearchClaudeEntry(
+                sessionId: summary.sessionId,
+                title: summary.title,
+                cwd: summary.cwd,
+                summaryText: summary.summaryText ?? "",
+                actionText: summary.actionNeededText ?? "",
+                lastModifiedAt: summary.lastModifiedAt
+            )
+        }
+        cachedSearchIndex = out
+        lastSearchIndexUptime = nowUptime
+        return out
     }
 
     func readSnapshot() -> Snapshot {
@@ -2538,5 +2570,39 @@ final class ClaudeAutomationScheduler {
         let hr = cal.component(.hour, from: d)
         let min = cal.component(.minute, from: d)
         return String(format: "%@, %@ %d %02d:%02d", name, monthShort[mIdx], day, hr, min)
+    }
+}
+
+// MARK: - Chat Search (`~/.claude/projects` Transcripts + Subagent Logs)
+
+extension ClaudeCodeMonitor {
+
+    /// Packages the nonisolated transcript reader plus a snapshot of locally deleted ids into one
+    /// `Sendable` closure, so `WatchBridgeServer` can run the whole JSONL scan inside a detached
+    /// task and never touch `@MainActor` while reading files (LESSONS_LEARNED sections 34 and 49).
+    ///
+    /// Message text comes back through `ClaudeCodeSessionReader`'s own extractors, so search sees
+    /// exactly what the chat view renders instead of a second, divergent JSONL parser.
+    @MainActor
+    func chatSearchRunner() -> @Sendable (ChatSearchRequest, Date) -> ChatSearchOutcome {
+        let transcriptReader: ClaudeCodeSessionReader = self.reader
+        let excluded: Set<String> = self.deletedIds
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let root = "\(home)/.claude/projects"
+        return { request, now in
+            let entries = transcriptReader.chatSearchEntries()
+            let context = ChatSearchClaudeContext(
+                transcriptsRoot: root,
+                entries: entries,
+                excludedIds: excluded
+            )
+            return ChatSearchEngine.scanClaudeCode(
+                request: request,
+                context: context,
+                now: now,
+                extractUserText: { ClaudeCodeSessionReader.extractCleanUserText(from: $0) },
+                extractAssistantText: { ClaudeCodeSessionReader.extractAssistantVisibleText(from: $0) }
+            )
+        }
     }
 }

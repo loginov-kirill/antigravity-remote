@@ -11163,3 +11163,65 @@ actor AntigravityLanguageServerClient {
         }
     }
 }
+
+// MARK: - Chat Search (Live Store + Vault Archive)
+
+extension AntigravityMonitor {
+
+    /// Everything `ChatSearchEngine` needs to search Antigravity off `@MainActor`.
+    /// Reading these in-memory sets costs microseconds; no disk or SQLite work happens here.
+    @MainActor
+    func chatSearchContext() -> ChatSearchAntigravityContext {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var livePaths: [String] = []
+        for dir in candidateDataDirs {
+            let path = "\(dir)/conversation_summaries.db"
+            if !livePaths.contains(path) {
+                livePaths.append(path)
+            }
+        }
+        let vaultPath = "\(home)/.gemini/antigravity/vault/summaries_archive.db"
+        return ChatSearchAntigravityContext(
+            liveSummariesPaths: livePaths,
+            vaultSummariesPath: vaultPath,
+            excludedIds: activeDeletedIds()
+        )
+    }
+
+    /// Runs the Antigravity + vault SQLite scan. Must be called from a detached task, never from
+    /// `@MainActor` (LESSONS_LEARNED sections 34 and 49).
+    nonisolated static func searchChats(
+        request: ChatSearchRequest,
+        context: ChatSearchAntigravityContext,
+        now: Date = Date()
+    ) -> ChatSearchOutcome {
+        ChatSearchEngine.scanAntigravity(request: request, context: context, now: now)
+    }
+
+    /// Fills `projectId` / `projectName` on finished hits with the canonical resolver the rest of
+    /// the bridge uses, so a search row carries the same project label as `/api/status`.
+    /// Only the page about to be serialized (at most `limit` rows) is resolved.
+    @MainActor
+    func resolveChatSearchProjects(_ hits: [ChatSearchHit]) -> [ChatSearchHit] {
+        var out: [ChatSearchHit] = []
+        out.reserveCapacity(hits.count)
+        for var hit in hits {
+            if hit.engine == "claude_code" {
+                let matched = matchProjectForWorkspacePath(hit.workspacePath)
+                hit.projectId = matched.projectId
+                hit.projectName = matched.projectName
+            } else {
+                let workspaceJSON: String = hit.workspacePath.isEmpty
+                    ? ""
+                    : "[\"file://\(hit.workspacePath)\"]"
+                let parsed = parseWorkspaceInfo(workspaceJSON, projectId: hit.projectId)
+                hit.projectName = parsed.projectName
+                if hit.projectId.isEmpty {
+                    hit.projectId = "outside-of-project"
+                }
+            }
+            out.append(hit)
+        }
+        return out
+    }
+}
