@@ -133,6 +133,7 @@ struct HUDRootView: View {
     @ObservedObject var cloudMonitor = CloudFleetMonitor.shared
     @ObservedObject var claudeMonitor = ClaudeCodeMonitor.shared
     @ObservedObject var quotaMonitor = QuotaBurnMonitor.shared
+    @ObservedObject var crashMonitor = CrashReportMonitor.shared
     var onLayoutChanged: () -> Void
     var onRequestKeyboardFocus: () -> Void
     var onComposingStateChanged: (Bool) -> Void
@@ -715,6 +716,10 @@ struct HUDRootView: View {
         return VStack(alignment: .leading, spacing: 5.5) {
             headerBar
 
+            if let crash = crashMonitor.latestUnacknowledged {
+                quietCrashMarkerBar(crash: crash)
+            }
+
             if settings.showQuotaBarInHUD, let primaryBucket = quotaMonitor.primaryBucket {
                 quietQuotaHeaderBar(bucket: primaryBucket)
                 if isQuotaDrawerOpen {
@@ -808,6 +813,70 @@ struct HUDRootView: View {
         )
         .shadow(color: .black.opacity(0.38), radius: 12, x: 0, y: 6)
         .padding(4)
+    }
+
+    // MARK: - Quiet Unacknowledged Crash Marker
+
+    /// Visible but quiet: one muted line that stays until it is acknowledged.
+    /// Reads only locally parsed `.ips` reports and device breadcrumbs.
+    private func quietCrashMarkerBar(crash: CrashRecord) -> some View {
+        let extra = crashMonitor.unacknowledgedCount - 1
+        let accent = Color(red: 0.95, green: 0.42, blue: 0.38)
+
+        return HStack(spacing: 5) {
+            Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(accent.opacity(0.85))
+
+            Text(crashMarkerTitle(crash: crash, extra: extra))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 2)
+
+            Button {
+                crashMonitor.acknowledgeAll()
+                DispatchQueue.main.async { onLayoutChanged() }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 15, height: 15)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Mark crash reports as seen")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(accent.opacity(0.09))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(accent.opacity(0.22), lineWidth: 0.8)
+        )
+        .help(crashMarkerTooltip(crash: crash))
+    }
+
+    private func crashMarkerTitle(crash: CrashRecord, extra: Int) -> String {
+        let base = crash.headline
+        return extra > 0 ? "\(base)  +\(extra) more" : base
+    }
+
+    private func crashMarkerTooltip(crash: CrashRecord) -> String {
+        var lines: [String] = [crash.headline]
+        if !crash.signalName.isEmpty {
+            lines.append(crash.signalName)
+        }
+        if !crash.terminationReason.isEmpty {
+            lines.append(crash.terminationReason)
+        }
+        lines.append(contentsOf: crash.frames.prefix(5))
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Quiet Model Quota & Burn-Rate Bar

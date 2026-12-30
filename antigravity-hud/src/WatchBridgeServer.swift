@@ -497,7 +497,9 @@ final class WatchBridgeServer {
             "chatColors": monitor.chatColorTags,
             "chatDone": monitor.chatDoneStates,
             "walkTalkActive": WalkAndTalkEngine.shared.isSessionActive,
-            "walkTalkSeq": WalkAndTalkEngine.shared.latestEventSeq
+            "walkTalkSeq": WalkAndTalkEngine.shared.latestEventSeq,
+            // Local crash visibility summary. Full list stays behind GET /api/crashes.
+            "recentCrashes": CrashReportMonitor.statusSummaryPayload(limit: 5)
         ]
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if let req = latestPhoneOpenPayload, (nowMs - latestPhoneOpenAtMs) < 30_000 {
@@ -1323,6 +1325,41 @@ final class WatchBridgeServer {
         // and every Claude Code transcript. See `handleChatSearch` for the implementation.
         if req.method == "GET" && req.path == "/api/search" {
             return await handleChatSearch(req)
+        }
+
+        // Local crash visibility routes.
+        // GET /api/crashes?limit=20 returns reports, dirty HUD exits and device breadcrumbs.
+        // POST /api/crashes/device takes one breadcrumb the iPhone or Watch found on relaunch.
+        // POST /api/crashes/ack marks everything currently known as seen.
+        if req.method == "GET" && req.path == "/api/crashes" {
+            let limit = max(1, min(Int(req.query["limit"] ?? "20") ?? 20, 40))
+            let items = CrashReportMonitor.recentSnapshot(limit: limit)
+            return .json([
+                "ok": true,
+                "count": items.count,
+                "unacknowledged": CrashReportMonitor.unacknowledgedSnapshotCount(),
+                "limit": limit,
+                "crashes": items.map { $0.toJSONDictionary() }
+            ])
+        }
+        if req.method == "POST" && req.path == "/api/crashes/device" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] else {
+                return .json(["ok": false, "error": "Invalid request format"], statusCode: 400, statusText: "Bad Request")
+            }
+            let record = CrashReportMonitor.recordDeviceBreadcrumb(
+                device: (obj["device"] as? String) ?? "iphone",
+                shortVersion: (obj["version"] as? String) ?? "",
+                buildVersion: (obj["build"] as? String) ?? "",
+                reason: (obj["reason"] as? String) ?? "",
+                detail: (obj["detail"] as? String) ?? "",
+                appState: (obj["appState"] as? String) ?? "",
+                occurredAtMs: (obj["occurredAtMs"] as? Int64) ?? Int64((obj["occurredAtMs"] as? Int) ?? 0)
+            )
+            return .json(["ok": true, "id": record.id])
+        }
+        if req.method == "POST" && req.path == "/api/crashes/ack" {
+            CrashReportMonitor.acknowledgeAllFromBridge()
+            return .json(["ok": true])
         }
 
         // POST /api/phone/open-chat — Apple Watch widget status-counter relay to iPhone over SSE
