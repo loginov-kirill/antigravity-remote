@@ -4725,18 +4725,31 @@ struct iOSChatDetailView: View {
                         .clipShape(Capsule())
                     }
                     EngineBadge(engine: liveChat.resolvedEngine, hPadding: 5.5, vPadding: 1.5)
-                    Text(client.isConnected ? "\(liveChat.projectName) · \(effectivePhaseLabel)" : "Offline · auto-saved")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(client.isConnected ? AGYTheme.textSecondary : .orange)
-                        .lineLimit(1)
-                    if client.isConnected && liveChat.activeSubagents > 0 {
-                        Text("+\(liveChat.activeSubagents)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.purple)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.purple.opacity(0.18))
-                            .clipShape(Capsule())
+                    // The inline navigation title never fits next to the toolbar icons, so the chat
+                    // title lives here: inside a chat you need its name, not just the project folder.
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let headerTitle = displayChatTitle {
+                            Text(headerTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AGYTheme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        HStack(spacing: 4) {
+                            Text(client.isConnected ? "\(liveChat.projectName) · \(effectivePhaseLabel)" : "Offline · auto-saved")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(client.isConnected ? AGYTheme.textSecondary : .orange)
+                                .lineLimit(1)
+                            if client.isConnected && liveChat.activeSubagents > 0 {
+                                Text("+\(liveChat.activeSubagents)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.purple)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.purple.opacity(0.18))
+                                    .clipShape(Capsule())
+                            }
+                        }
                     }
                     Spacer(minLength: 4)
 
@@ -6579,6 +6592,16 @@ struct iOSChatDetailView: View {
             return AGYTheme.accent
         }
         return statusColor
+    }
+
+    /// Chat title for the slim header, dropped when it carries nothing the row does not already show.
+    private var displayChatTitle: String? {
+        let raw = liveChat.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let placeholders = ["chat", "untitled", "claude code session", "new chat", "no title"]
+        guard !placeholders.contains(raw.lowercased()) else { return nil }
+        guard raw.caseInsensitiveCompare(liveChat.projectName) != .orderedSame else { return nil }
+        return raw
     }
 
     private var effectivePhaseLabel: String {
