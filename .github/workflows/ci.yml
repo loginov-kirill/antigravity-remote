@@ -66,17 +66,37 @@ jobs:
           test -x bin/AntigravityHUD.app/Contents/MacOS/AntigravityHUD
       - name: Typecheck & Build AntigravityRemote (iOS Simulator)
         run: |
-          xcodebuild \
+          # Never pipe xcodebuild into `tail`. A type-check failure prints its
+          # diagnostics thousands of lines before the summary, so the tail kept
+          # only "BUILD FAILED" and the real error never reached the log.
+          if ! xcodebuild \
             -project antigravity-watch/AntigravityWatch.xcodeproj \
             -scheme AntigravityRemote \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
-            build | tail -n 40
+            build > /tmp/ios-build.log 2>&1; then
+            echo "=== diagnostics ==="
+            grep -nE "error:|unable to type-check|Segmentation fault|failed with" /tmp/ios-build.log | head -n 80
+            echo "=== tail ==="
+            tail -n 60 /tmp/ios-build.log
+            exit 1
+          fi
+          tail -n 3 /tmp/ios-build.log
       - name: Typecheck & Build AntigravityWatch (watchOS Simulator)
         run: |
-          xcodebuild \
+          # Never pipe xcodebuild into `tail`. A type-check failure prints its
+          # diagnostics thousands of lines before the summary, so the tail kept
+          # only "BUILD FAILED" and the real error never reached the log.
+          if ! xcodebuild \
             -project antigravity-watch/AntigravityWatch.xcodeproj \
             -scheme AntigravityWatch \
             -destination 'generic/platform=watchOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
-            build | tail -n 40
+            build > /tmp/watch-build.log 2>&1; then
+            echo "=== diagnostics ==="
+            grep -nE "error:|unable to type-check|Segmentation fault|failed with" /tmp/watch-build.log | head -n 80
+            echo "=== tail ==="
+            tail -n 60 /tmp/watch-build.log
+            exit 1
+          fi
+          tail -n 3 /tmp/watch-build.log
