@@ -601,6 +601,13 @@ export class AntigravityManager implements AntigravityService {
       if (patch) this.ctx.db.transcripts.patch(sessionId, item.id, patch);
     }
     if (fresh.length) this.ctx.db.transcripts.append(sessionId, ...fresh);
+    // A notice the mapper no longer writes, because a run of goal nudges now
+    // folds into one line, is emptied. An empty notice renders as nothing.
+    const mappedIds = new Set(mapped.items.map((item) => item.id));
+    for (const item of stored) {
+      if (item.kind !== 'notice' || !item.text || mappedIds.has(item.id)) continue;
+      this.ctx.db.transcripts.patch(sessionId, item.id, { text: '' });
+    }
     this.reconcilePending(sessionId, stored, fresh);
     this.synced.set(sessionId, { file, size: stat.size, mtimeMs: stat.mtimeMs, live });
 

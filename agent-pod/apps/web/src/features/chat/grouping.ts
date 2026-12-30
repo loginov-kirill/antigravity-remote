@@ -69,6 +69,8 @@ export function groupTranscript(items: readonly TranscriptItem[]): Block[] {
   const owners = new Map<string, { step: ActivityStep; block: ActivityBlock }>();
 
   for (const raw of items) {
+    // A notice the mirror emptied (one of a folded run) is not shown at all.
+    if (raw.kind === 'notice' && !raw.text) continue;
     const item = asStep(raw);
     if (!item) {
       if (open) {

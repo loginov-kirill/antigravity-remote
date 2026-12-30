@@ -191,8 +191,61 @@ export function userText(content: string | undefined): string {
 /** A system message without the boilerplate that tells the model how to treat it. */
 function systemText(content: string | undefined): string {
   if (!content) return '';
-  const inner = /<SYSTEM_MESSAGE>([\s\S]*?)<\/SYSTEM_MESSAGE>/.exec(content);
-  return (inner ? (inner[1] ?? '') : content).trim();
+  // The app wraps the message in a line that names the tag it is about to use
+  // ("The following is a <SYSTEM_MESSAGE> not actually sent by the user..."),
+  // so the opening tag of the message itself is the last one, and the closing
+  // tag is missing on long messages.
+  const close = content.lastIndexOf('</SYSTEM_MESSAGE>');
+  const open = content.lastIndexOf('<SYSTEM_MESSAGE>', close === -1 ? content.length : close);
+  const body =
+    open === -1 ? content : content.slice(open + '<SYSTEM_MESSAGE>'.length, close === -1 ? undefined : close);
+  const text = body.trim();
+  // A message from another agent carries a routing header before the words:
+  // "[Message] timestamp=... sender=<uuid> priority=... content=<the message>".
+  const header = /^\[Message\][^\n]*?\scontent=/.exec(text);
+  return header ? text.slice(header[0].length).trim() : text;
+}
+
+/** What a nudge of the `/goal` stop hook says, out of the page of instructions around it. */
+export interface GoalNudge {
+  /** How long the goal has been running, as the hook puts it ("53m 38s"). */
+  elapsed: string | null;
+}
+
+/**
+ * The `/goal` stop hook answers every attempt to finish with the same page of
+ * text, and a stuck agent can trigger it every few seconds. Shown one by one
+ * those steps bury the conversation, so Pod recognises them here and the
+ * mapper folds a run of them into a single line.
+ */
+export function goalNudgeOf(content: string | undefined): GoalNudge | null {
+  if (!content || !/Stop hook blocked termination/.test(content)) return null;
+  const elapsed = /Time spent so far:\s*(.+)/.exec(content)?.[1]?.trim();
+  return { elapsed: elapsed || null };
+}
+
+/**
+ * A background task reports back as
+ * `Task id "<conversation>/task-191" finished with result: Command exited with
+ * code 1.\n\nCommand output: ...`. The conversation id is the chat you are
+ * already in, so the line keeps the task, how it ended and a short tail of
+ * what it printed.
+ */
+export function taskNoticeText(text: string): string | null {
+  const head = /^Task id "[^"]*?(task-\d+)" finished with result:\s*/.exec(text);
+  if (!head) return null;
+  const rest = text.slice(head[0].length).trim();
+  const exit = /^Command exited with code (\d+)\.\s*/.exec(rest);
+  const output = (exit ? rest.slice(exit[0].length) : rest).replace(/^Command output:\s*/, '').trim();
+  const outcome = !exit || exit[1] === '0' ? 'finished' : `failed with code ${exit[1]}`;
+  return output ? `Task ${head[1]} ${outcome}: ${clip(output, 220)}` : `Task ${head[1]} ${outcome}.`;
+}
+
+/** The one line a run of goal nudges collapses into. */
+export function goalNudgeText(count: number, elapsed: string | null): string {
+  const times = count > 1 ? ` ${count} times` : '';
+  const spent = elapsed ? `, ${elapsed} on this goal` : '';
+  return `The goal hook sent the agent back to work${times}${spent}.`;
 }
 
 /** Tool output without the "Created At / Completed At" header lines the app adds. */
@@ -360,6 +413,8 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
   const byIndex = new Map<number, AgStep>();
   for (const step of steps) byIndex.set(step.step_index, step);
   const finishedTasks = collectFinishedTaskIds(steps);
+  // How many goal nudges each folded notice stands for, keyed by its item id.
+  const nudges = new Map<string, number>();
   // Tool results follow their planner step as GENERIC steps, one per call, in call order.
   const consumed = new Set<number>();
 
@@ -463,8 +518,24 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
         break;
       }
       case 'SYSTEM_MESSAGE': {
+        const nudge = goalNudgeOf(step.content);
+        if (nudge) {
+          const previous = items[items.length - 1];
+          if (previous?.kind === 'notice' && previous.code === 'goal_nudge') {
+            const count = (nudges.get(previous.id) ?? 1) + 1;
+            nudges.set(previous.id, count);
+            previous.text = goalNudgeText(count, nudge.elapsed);
+            break;
+          }
+          nudges.set(id, 1);
+          items.push({ id, ts, kind: 'notice', level: 'info', code: 'goal_nudge', text: goalNudgeText(1, nudge.elapsed) });
+          break;
+        }
         const text = systemText(step.content);
-        if (text) items.push({ id, ts, kind: 'notice', level: 'info', code: 'system', text: clip(text, 600) });
+        if (text) {
+          const compact = taskNoticeText(text) ?? clip(text, 600);
+          items.push({ id, ts, kind: 'notice', level: 'info', code: 'system', text: compact });
+        }
         break;
       }
       case 'CHECKPOINT': {
@@ -548,7 +619,10 @@ export function itemPatch(before: TranscriptItem, after: NewTranscriptItem): Par
     return before.text !== after.text ? ({ text: after.text } as Partial<TranscriptItem>) : null;
   }
   if (before.kind === 'notice' && after.kind === 'notice') {
-    return before.text !== after.text ? ({ text: after.text } as Partial<TranscriptItem>) : null;
+    const patch: Partial<TranscriptItem> = {};
+    if (before.text !== after.text) (patch as Partial<typeof before>).text = after.text;
+    if (before.code !== after.code) (patch as Partial<typeof before>).code = after.code;
+    return Object.keys(patch).length ? patch : null;
   }
   return null;
 }

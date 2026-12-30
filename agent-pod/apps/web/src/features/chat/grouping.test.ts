@@ -87,6 +87,11 @@ describe('groupTranscript', () => {
     expect(activity(blocks[2]).steps.map((s) => s.item.id)).toEqual(['b', 't']);
   });
 
+  it('leaves out a notice the mirror emptied, without splitting the group', () => {
+    const blocks = groupTranscript([tool('a'), { ...notice('n'), text: '' }, tool('b')]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity']);
+  });
+
   it('splits groups on notices and user messages', () => {
     const blocks = groupTranscript([tool('a'), notice('n'), tool('b'), user('u'), tool('c')]);
     expect(blocks.map((b) => b.kind)).toEqual(['activity', 'notice', 'activity', 'user', 'activity']);

@@ -3,6 +3,7 @@ import type { QuestionRequest, ToolItem, UserItem } from '@pod/protocol';
 import { parseAnnotations } from '../src/modules/antigravity/annotations.ts';
 import { parseDbTime, parseWorkspaceUris } from '../src/modules/antigravity/summaries.ts';
 import {
+  goalNudgeOf,
   itemPatch,
   mapTranscript,
   parseArgs,
@@ -232,4 +233,74 @@ describe('antigravity index and annotations', () => {
     });
     expect(parseAnnotations('')).toMatchObject({ title: null, lastViewedAt: null });
   });
+
+  it('folds a run of goal nudges into one line and keeps the inter-agent header out', () => {
+    const nudge = (index: number, elapsed: string) => ({
+      step_index: index,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      status: 'DONE',
+      created_at: '2026-12-25T06:45:00Z',
+      content:
+        'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n' +
+        `<SYSTEM_MESSAGE>\nStop hook blocked termination: You are still working toward the user's goal.\n\nTime spent so far: ${elapsed}\nContinuation: #1\n`,
+    });
+    expect(goalNudgeOf(nudge(1, '53m 9s').content)?.elapsed).toBe('53m 9s');
+    expect(goalNudgeOf('<SYSTEM_MESSAGE>\nThe user changed the model.\n</SYSTEM_MESSAGE>')).toBeNull();
+
+    const steps = parseTranscript(lines(USER, nudge(1, '53m 9s'), nudge(2, '53m 13s'), nudge(3, '53m 38s')));
+    const notices = mapTranscript(steps, { sessionId: 'ses_1', cwd: CWD, live: false }).items.filter(
+      (item) => item.kind === 'notice',
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      id: 'ag1',
+      code: 'goal_nudge',
+      text: 'The goal hook sent the agent back to work 3 times, 53m 38s on this goal.',
+    });
+
+    // A nudge with work after it opens a new line rather than counting into the old one.
+    const after = parseTranscript(lines(USER, nudge(1, '1m 2s'), { ...ANSWER, step_index: 2 }, nudge(3, '2m 5s')));
+    const split = mapTranscript(after, { sessionId: 'ses_1', cwd: CWD, live: false }).items.filter(
+      (item) => item.kind === 'notice',
+    );
+    expect(split.map((item) => item.text)).toEqual([
+      'The goal hook sent the agent back to work, 1m 2s on this goal.',
+      'The goal hook sent the agent back to work, 2m 5s on this goal.',
+    ]);
+  });
+
+  it('keeps a background task report to the task, the outcome and a short tail', () => {
+    const report = (index: number, body: string) => ({
+      step_index: index,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      status: 'DONE',
+      created_at: '2026-12-25T06:45:00Z',
+      content: `<SYSTEM_MESSAGE>\n${body}\n</SYSTEM_MESSAGE>`,
+    });
+    const ok = report(1, 'Task id "c1/task-200" finished with result: Command exited with code 0.\n\nCommand output:\n[OK] shots are up to date');
+    const bad = report(2, 'Task id "c1/task-191" finished with result: Command exited with code 1.\n\nCommand output:\nthe gate is closed');
+    const mapped = mapTranscript(parseTranscript(lines(USER, ok, bad)), { sessionId: 'ses_1', cwd: CWD, live: false });
+    expect(mapped.items.filter((item) => item.kind === 'notice').map((item) => item.text)).toEqual([
+      'Task task-200 finished: [OK] shots are up to date',
+      'Task task-191 failed with code 1: the gate is closed',
+    ]);
+  });
+
+  it('shows a message from another agent without its routing header', () => {
+    const message = {
+      step_index: 1,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      status: 'DONE',
+      created_at: '2026-12-25T06:45:00Z',
+      content:
+        'The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-30T04:01:06Z sender=cce0a407-326b priority=MESSAGE_PRIORITY_HIGH content=The screenshots are up to date.\n</SYSTEM_MESSAGE>',
+    };
+    const mapped = mapTranscript(parseTranscript(lines(USER, message)), { sessionId: 'ses_1', cwd: CWD, live: false });
+    const notice = mapped.items.find((item) => item.kind === 'notice');
+    expect(notice).toMatchObject({ code: 'system', text: 'The screenshots are up to date.' });
+  });
+
 });
