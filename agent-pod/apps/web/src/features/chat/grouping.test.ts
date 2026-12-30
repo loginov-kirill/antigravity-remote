@@ -94,6 +94,27 @@ describe('groupTranscript', () => {
     expect(blocks.map((b) => b.kind)).toEqual(['activity']);
   });
 
+  it('keeps background task reports inside the group instead of splitting it', () => {
+    const report = (id: string, text: string, code = 'task'): NoticeItem => ({ ...notice(id), code, text });
+    const blocks = groupTranscript([
+      tool('a', 0),
+      report('n1', "Task task-175 finished: The tool's output was truncated due to being too long.", 'system'),
+      thinking('t', 1000),
+      report('n2', 'Task task-177 failed with code 2: the gate is closed'),
+      tool('b', 60_000),
+      answer('m', 120_000),
+    ]);
+    expect(blocks.map((b) => b.kind)).toEqual(['activity', 'assistant']);
+    const group = activity(blocks[0]);
+    expect(group.steps.map((s) => s.item.id)).toEqual(['a', 'n1', 't', 'n2', 'b']);
+    expect(activityLine(summarizeActivity(group))).toBe('Worked for 2m 0s · 2 tools · 1 failed');
+  });
+
+  it('names a group of nothing but task reports for what it is', () => {
+    const group = activity(groupTranscript([answer('m'), { ...notice('n'), code: 'task', text: 'Task task-9 canceled.' }])[1]);
+    expect(activityLine(summarizeActivity(group))).toBe('1 background task update');
+  });
+
   it('splits groups on notices and user messages', () => {
     const blocks = groupTranscript([tool('a'), notice('n'), tool('b'), user('u'), tool('c')]);
     expect(blocks.map((b) => b.kind)).toEqual(['activity', 'notice', 'activity', 'user', 'activity']);

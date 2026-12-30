@@ -10,9 +10,13 @@ import type {
   UserItem,
 } from '@pod/protocol';
 import { countDiffLines, editedPathOf } from '../../lib/edits.ts';
+import { taskReportOf } from './taskReport.ts';
 
-/** Items that count as work between answers. Assistant text only when a subagent wrote it. */
-export type StepItem = ToolItem | ThinkingItem | AssistantItem;
+/**
+ * Items that count as work between answers. Assistant text only when a subagent
+ * wrote it, a notice only when it is the report of a background task.
+ */
+export type StepItem = ToolItem | ThinkingItem | AssistantItem | NoticeItem;
 
 export interface ActivityStep {
   item: StepItem;
@@ -41,6 +45,7 @@ export type Block =
 function asStep(item: TranscriptItem): StepItem | null {
   if (item.kind === 'thinking' || item.kind === 'tool') return item;
   if (item.kind === 'assistant' && item.parentToolUseId) return item;
+  if (item.kind === 'notice' && taskReportOf(item)) return item;
   return null;
 }
 
@@ -59,8 +64,8 @@ function plainBlock(item: UserItem | AssistantItem | NoticeItem | ResultItem): B
 
 /**
  * Turn the flat transcript into what the conversation shows: user bubbles,
- * answers, notices, results, and one activity group for each run of thinking
- * and tool items. An item produced inside a subagent nests under the tool
+ * answers, notices, results, and one activity group for each run of thinking,
+ * tool items and background task reports. An item produced inside a subagent nests under the tool
  * step that started it, even when that step sits in an earlier group, so a
  * background agent keeps reporting in one place.
  */
@@ -153,6 +158,9 @@ export interface ActivitySummary {
   startTs: number;
   durationMs: number;
   tools: number;
+  thoughts: number;
+  /** Reports of background tasks. */
+  reports: number;
   edits: number;
   subagents: number;
   failed: number;
@@ -165,6 +173,8 @@ export function summarizeActivity(block: ActivityBlock): ActivitySummary {
     startTs: block.items[0]?.ts ?? 0,
     durationMs: 0,
     tools: 0,
+    thoughts: 0,
+    reports: 0,
     edits: 0,
     subagents: 0,
     failed: 0,
@@ -175,6 +185,11 @@ export function summarizeActivity(block: ActivityBlock): ActivitySummary {
   for (const item of block.items) {
     summary.startTs = Math.min(summary.startTs, item.ts);
     end = Math.max(end, item.ts + (item.kind === 'tool' ? (item.elapsedMs ?? 0) : 0));
+    if (item.kind === 'thinking') summary.thoughts += 1;
+    if (item.kind === 'notice') {
+      summary.reports += 1;
+      if (taskReportOf(item)?.outcome === 'failed') summary.failed += 1;
+    }
     if (item.kind !== 'tool') continue;
     summary.tools += 1;
     if (isEditTool(item.name) || item.diff) summary.edits += 1;
@@ -201,7 +216,13 @@ function shortDuration(ms: number): string {
 
 /** The quiet line a finished group collapses to: "Worked for 42s · 6 tools · 2 edits". */
 export function activityLine(summary: ActivitySummary): string {
-  const parts = [`${summary.tools ? 'Worked' : 'Thought'} for ${shortDuration(summary.durationMs)}`];
+  // Reports that came in with no work around them did not take the agent any time.
+  const idle = !summary.tools && !summary.thoughts && summary.reports > 0;
+  const parts = [
+    idle
+      ? plural(summary.reports, 'background task update')
+      : `${summary.tools ? 'Worked' : 'Thought'} for ${shortDuration(summary.durationMs)}`,
+  ];
   if (summary.tools) parts.push(plural(summary.tools, 'tool'));
   if (summary.edits) parts.push(plural(summary.edits, 'edit'));
   if (summary.subagents) parts.push(plural(summary.subagents, 'subagent'));

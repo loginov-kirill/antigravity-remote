@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { Brain, Check, ChevronRight, MessageSquareText, X, type LucideIcon } from 'lucide-react';
+import { Brain, Check, ChevronRight, MessageSquareText, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import type { SessionPhase, SessionTodo, ToolItem } from '@pod/protocol';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { formatDuration } from '../../lib/format.ts';
@@ -17,6 +17,7 @@ import {
   type StepItem,
 } from './grouping.ts';
 import { Markdown } from './Markdown.tsx';
+import { taskReportOf } from './taskReport.ts';
 import { TodoList } from './TodoList.tsx';
 import { toolIcon } from './toolIcons.tsx';
 import { ToolInput } from './ToolInput.tsx';
@@ -79,6 +80,20 @@ function StepDetail({ item }: { item: StepItem }) {
       </div>
     );
   }
+  if (item.kind === 'notice') {
+    const report = taskReportOf(item);
+    return (
+      <div className="chat-step-detail">
+        {report?.detail ? (
+          <pre className="chat-pre chat-output" data-status={report.outcome === 'failed' ? 'error' : undefined} tabIndex={0}>
+            {report.detail}
+          </pre>
+        ) : (
+          <div className="chat-detail-note">No output in this report</div>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="chat-step-detail">
       <ToolInput name={item.name} input={item.input} diff={item.diff} />
@@ -107,11 +122,16 @@ const StepRow = memo(
     let Icon: LucideIcon = Brain;
     let title = 'Thinking';
     let preview = '';
+    const report = taskReportOf(item);
     if (item.kind === 'tool') {
       Icon = toolIcon(item.name);
       title = item.summary || item.name;
     } else if (item.kind === 'thinking') {
       preview = firstLine(item.text);
+    } else if (report) {
+      Icon = SquareTerminal;
+      title = report.title;
+      preview = firstLine(report.detail);
     } else {
       Icon = MessageSquareText;
       title = firstLine(item.text) || 'Message';
@@ -127,6 +147,8 @@ const StepRow = memo(
             {preview ? <span className="chat-step-preview truncate">{preview}</span> : null}
             <span className="chat-step-end">
               {item.kind === 'tool' ? <ToolStatus item={item} live={live} /> : null}
+              {report?.outcome === 'done' ? <Check size={13} className="chat-step-ok" aria-label="Done" /> : null}
+              {report?.outcome === 'failed' ? <X size={13} className="chat-step-fail" aria-label="Failed" /> : null}
               {item.kind === 'thinking' && running ? (
                 <span className="spinner chat-step-spinner" role="img" aria-label="Running" />
               ) : null}

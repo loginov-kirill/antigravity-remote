@@ -396,7 +396,7 @@ export interface ToolItem extends ItemBase {
 export interface NoticeItem extends ItemBase {
   kind: 'notice';
   level: 'info' | 'warn' | 'error';
-  /** init, compact, interrupted, model, permission_mode, rate_limit, retry, error, hook */
+  /** init, compact, interrupted, model, permission_mode, rate_limit, retry, error, hook, task */
   code: string;
   text: string;
 }

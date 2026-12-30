@@ -224,21 +224,35 @@ export function goalNudgeOf(content: string | undefined): GoalNudge | null {
   return { elapsed: elapsed || null };
 }
 
+const TASK_OUTPUT_LIMIT = 2000;
+
 /**
  * A background task reports back as
  * `Task id "<conversation>/task-191" finished with result: Command exited with
- * code 1.\n\nCommand output: ...`. The conversation id is the chat you are
- * already in, so the line keeps the task, how it ended and a short tail of
- * what it printed.
+ * code 1.\n\nCommand output: ...`, as `was canceled with result: ...`, or, while
+ * it runs, as `Background command is still running after 45s: <command>`. The
+ * conversation id is the chat you are already in and the paths point into the
+ * app's own data folder, so the report keeps the task, how it ended and what it
+ * printed. The web app reads this format back in `taskReportOf`.
  */
 export function taskNoticeText(text: string): string | null {
-  const head = /^Task id "[^"]*?(task-\d+)" finished with result:\s*/.exec(text);
+  const running = /^Background command is still running after (\S+?):\s*([\s\S]*)$/.exec(text);
+  if (running) return `Background command still running after ${running[1]}: ${clip((running[2] ?? '').trim(), 400)}`;
+
+  const head = /^Task id "[^"]*?(task-\d+)" (finished|was canceled) with result:\s*/.exec(text);
   if (!head) return null;
-  const rest = text.slice(head[0].length).trim();
-  const exit = /^Command exited with code (\d+)\.\s*/.exec(rest);
-  const output = (exit ? rest.slice(exit[0].length) : rest).replace(/^Command output:\s*/, '').trim();
+  if (head[2] === 'was canceled') return `Task ${head[1]} canceled.`;
+  const rest = text
+    .slice(head[0].length)
+    .replace(/\r/g, '')
+    // A long output comes with a note on where the full text is, before a preview of it.
+    .replace(/^The tool's output was truncated due to being too long\.[^\n]*\s*(?:Here is a preview[^\n]*\s*)?/, '')
+    .replace(/\n+Log: file:\/\/\S+\s*$/, '')
+    .trim();
+  const exit = /^(?:The c|C)ommand exited with code (-?\d+)\.\s*/.exec(rest);
+  const output = (exit ? rest.slice(exit[0].length) : rest).replace(/^(?:Command output|Output):\s*/, '').trim();
   const outcome = !exit || exit[1] === '0' ? 'finished' : `failed with code ${exit[1]}`;
-  return output ? `Task ${head[1]} ${outcome}: ${clip(output, 220)}` : `Task ${head[1]} ${outcome}.`;
+  return output ? `Task ${head[1]} ${outcome}: ${clip(output, TASK_OUTPUT_LIMIT)}` : `Task ${head[1]} ${outcome}.`;
 }
 
 /** The one line a run of goal nudges collapses into. */
@@ -535,8 +549,8 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
         }
         const text = systemText(step.content);
         if (text) {
-          const compact = taskNoticeText(text) ?? clip(text, 600);
-          items.push({ id, ts, kind: 'notice', level: 'info', code: 'system', text: compact });
+          const task = taskNoticeText(text);
+          items.push({ id, ts, kind: 'notice', level: 'info', code: task ? 'task' : 'system', text: task ?? clip(text, 600) });
         }
         break;
       }

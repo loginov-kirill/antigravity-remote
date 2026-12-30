@@ -10,6 +10,7 @@ import {
   parseTranscript,
   resultText,
   summarizeAgTool,
+  taskNoticeText,
   userText,
 } from '../src/modules/antigravity/transcript.ts';
 
@@ -286,6 +287,21 @@ describe('antigravity index and annotations', () => {
       'Task task-200 finished: [OK] shots are up to date',
       'Task task-191 failed with code 1: the gate is closed',
     ]);
+  });
+
+  it('strips file pointers from long, canceled and still running task reports', () => {
+    expect(
+      taskNoticeText(
+        'Task id "c1/task-175" finished with result:\nThe tool\'s output was truncated due to being too long. You can find the full output in a file at file:///data/steps/175/output.txt.\n\nHere is a preview with the middle of the output truncated:\nCommand exited with code 2.\n\nCommand output:\nfirst\r\nlast\r\n\nLog: file:///data/tasks/task-175.log',
+      ),
+    ).toBe('Task task-175 failed with code 2: first\nlast');
+    expect(taskNoticeText('Task id "c1/task-31" finished with result:\n\nThe command exited with code 0.\nOutput:\nOK 200')).toBe(
+      'Task task-31 finished: OK 200',
+    );
+    expect(taskNoticeText('Task id "c1/task-12" was canceled with result:\nTool execution was canceled')).toBe('Task task-12 canceled.');
+    expect(taskNoticeText('Background command is still running after 90s: npm test')).toBe(
+      'Background command still running after 90s: npm test',
+    );
   });
 
   it('shows a message from another agent without its routing header', () => {
