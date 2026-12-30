@@ -14,6 +14,7 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { ENGINE_FILTERS } from '@pod/protocol';
+import { EngineMark } from '../../components/EngineMark.tsx';
 import type { MenuEntry } from '../../components/Menu.tsx';
 import { hotkeyLabel } from '../../lib/hooks.ts';
 import { useData } from '../../state/store.ts';
@@ -147,7 +148,7 @@ export function SidebarTop() {
               aria-pressed={engineFilter === item.id}
               onClick={() => ui().setEngineFilter(item.id)}
             >
-              {item.id === 'antigravity' ? <Orbit size={11} aria-hidden="true" /> : null}
+              {item.id === 'all' ? null : <EngineMark engine={item.id} size={11} decorative />}
               <span>{item.label}</span>
             </button>
           ))}

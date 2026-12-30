@@ -1,0 +1,11 @@
+/* The mark of the agent that owns a conversation. */
+.engine-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--sb-accent);
+  opacity: 0.9;
+}
+.engine-mark[data-engine='antigravity'] {
+  color: var(--pod-info);
+  opacity: 0.85;
+}

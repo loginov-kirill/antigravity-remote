@@ -1,7 +1,8 @@
 import { memo, useMemo } from 'react';
-import { ChevronDown, Orbit, Search, SquarePen } from 'lucide-react';
+import { ChevronDown, Search, SquarePen } from 'lucide-react';
 import { ENGINE_FILTERS, type Id } from '@pod/protocol';
 import { AnalyticsScreen } from '../analytics/AnalyticsScreen.tsx';
+import { EngineMark } from '../../components/EngineMark.tsx';
 import { matchesEngine } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
 import { ui, useUi, type MobileTab } from '../../state/ui.ts';
@@ -101,7 +102,7 @@ export const ListScreen = memo(function ListScreen({ onOpen, onMenu, onHost, onM
               aria-pressed={engineFilter === item.id}
               onClick={() => ui().setEngineFilter(item.id)}
             >
-              {item.id === 'antigravity' ? <Orbit size={12} aria-hidden="true" /> : null}
+              {item.id === 'all' ? null : <EngineMark engine={item.id} decorative />}
               {item.label}
             </button>
           ))}

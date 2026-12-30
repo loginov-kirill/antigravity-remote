@@ -1,8 +1,9 @@
 import { memo, useMemo } from 'react';
 import clsx from 'clsx';
-import { CircleCheck, CircleX, Clock, FolderPlus, GitBranch, Inbox, Orbit, Plus } from 'lucide-react';
+import { CircleCheck, CircleX, Clock, FolderPlus, GitBranch, Inbox, Plus } from 'lucide-react';
 import { phaseRank, relativeTime, type Id, type PendingRequest, type Session, type SessionPhase } from '@pod/protocol';
 import { ContextRing } from '../../components/ContextRing.tsx';
+import { EngineMark } from '../../components/EngineMark.tsx';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { selectSession } from '../../lib/actions.ts';
 import { formatCost, formatDuration } from '../../lib/format.ts';
@@ -84,7 +85,7 @@ const FleetCard = memo(function FleetCard({ session, request, now }: CardProps) 
     >
       <div className="fleet-card-head">
         <PhaseIndicator phase={session.phase} size={8} />
-        {session.engine === 'antigravity' ? <Orbit size={12} className="sb-row-engine" aria-label="Antigravity" /> : null}
+        <EngineMark engine={session.engine} />
         <span className="fleet-card-title truncate">{session.title || 'Untitled session'}</span>
         {session.comparisonId ? (
           <span className="tint-pill cmp-pill" title="One run of a comparison">

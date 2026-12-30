@@ -9,6 +9,7 @@ import { clsx } from 'clsx';
 import { Archive, ArchiveRestore, ArrowRightLeft, GitBranch, MailOpen, Orbit, Pencil, Pin, PinOff, Tag, Trash2 } from 'lucide-react';
 import { relativeTime, type Id } from '@pod/protocol';
 import { LabelPicker } from '../../components/LabelPicker.tsx';
+import { EngineMark } from '../../components/EngineMark.tsx';
 import type { MenuEntry } from '../../components/Menu.tsx';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { Popover } from '../../components/Popover.tsx';
@@ -316,11 +317,7 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
             <span className="sb-row-title truncate" title={title}>
               {title}
             </span>
-            {session.engine === 'antigravity' ? (
-              <span className="sb-row-branch sb-row-engine" role="img" aria-label="Antigravity conversation" title="Antigravity">
-                <Orbit size={11} />
-              </span>
-            ) : null}
+            <EngineMark engine={session.engine} />
             {worktree ? (
               <span className="sb-row-branch" role="img" aria-label={`Worktree ${worktree}`} title={worktree}>
                 <GitBranch size={11} />

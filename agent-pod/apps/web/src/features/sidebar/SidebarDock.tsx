@@ -1,4 +1,5 @@
-import { Orbit, Play, Settings } from 'lucide-react';
+import { Play, Settings } from 'lucide-react';
+import { EngineMark } from '../../components/EngineMark.tsx';
 import { hotkeyLabel, useNow } from '../../lib/hooks.ts';
 import { useData } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
@@ -47,9 +48,12 @@ export function SidebarDock() {
 
       <div className="sb-dock-row">
         {claude?.found ? (
-          <span className="truncate">
-            Claude Code{claude.version ? <span className="sb-dock-num"> {claude.version}</span> : null}
-          </span>
+          <>
+            <EngineMark engine="claude" decorative />
+            <span className="truncate">
+              Claude Code{claude.version ? <span className="sb-dock-num"> {claude.version}</span> : null}
+            </span>
+          </>
         ) : (
           <span className="truncate sb-dock-warn">Claude Code not found</span>
         )}
@@ -78,7 +82,7 @@ export function SidebarDock() {
       {agMirror && antigravity?.found ? (
         <>
           <div className="sb-dock-row sb-dock-ag">
-            <Orbit size={12} className="sb-row-engine" aria-hidden="true" />
+            <EngineMark engine="antigravity" decorative />
             <span className="truncate">Antigravity</span>
             {antigravity.running ? (
               <span className="tint-pill sb-pill sb-pill-on sb-dock-end">

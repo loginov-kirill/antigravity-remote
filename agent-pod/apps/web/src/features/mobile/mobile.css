@@ -894,12 +894,6 @@
   color: var(--sb-ink-muted);
 }
 
-/* The mark of a conversation that lives in the Antigravity app. */
-.m-row-engine {
-  flex-shrink: 0;
-  color: var(--pod-info);
-}
-
 /* Check result in the phone's session bar. */
 .m-bar-check {
   display: inline-flex;

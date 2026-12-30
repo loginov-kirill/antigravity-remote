@@ -1,6 +1,7 @@
 import { memo } from 'react';
-import { Check, Orbit, Pin } from 'lucide-react';
+import { Check, Pin } from 'lucide-react';
 import type { Id, Session } from '@pod/protocol';
+import { EngineMark } from '../../components/EngineMark.tsx';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { sessionStatusText } from '../../lib/sessions.ts';
 import { useLongPress } from './useLongPress.ts';
@@ -45,7 +46,7 @@ export const SessionRow = memo(function SessionRow({ session, projectName, time,
         <span className="m-row-title">
           {session.label ? <i className="m-row-label" aria-hidden="true" /> : null}
           {session.pinned ? <Pin className="m-row-pin" size={12} aria-label="Pinned" /> : null}
-          {session.engine === 'antigravity' ? <Orbit className="m-row-engine" size={12} aria-label="Antigravity" /> : null}
+          <EngineMark engine={session.engine} />
           <span className="truncate">{session.title || 'Untitled session'}</span>
         </span>
         <span className="m-row-sub">

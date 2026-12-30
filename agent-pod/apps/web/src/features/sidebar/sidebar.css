@@ -747,12 +747,6 @@
 }
 
 
-/* The mark of a conversation that lives in the Antigravity app. */
-.sb-row-engine {
-  color: var(--pod-info);
-  opacity: 0.85;
-}
-
 /* Compact 3-way engine filter under "New session": All · Claude · Antigravity */
 .sb-engines {
   display: flex;
