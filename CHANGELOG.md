@@ -135,6 +135,25 @@ cloud. The phone also stops depending on the Mac being awake.
   fabricated error, and a chat stays attributed to you after a background task
   reports into it.
 
+### Desktop and phone cockpit (`agent-pod`)
+
+- **One window for both runtimes.** The Pod cockpit moved into this repo under
+  `agent-pod/`. Claude Code sessions and Antigravity conversations sit in the
+  same sidebar, inbox and composer, with the same phases: working, waiting for
+  you, done and unread, failed. Claude sessions run the installed `claude`
+  binary through the official Agent SDK; Antigravity conversations are read
+  from the app's own store and steered in the running app.
+- **Antigravity across several signed-in clients.** Per-profile DevTools port
+  discovery, a sticky window binding per conversation, quota buckets, slash
+  commands and the environment per workspace, and HUD colour labels kept in
+  step both ways.
+- **Starting an Antigravity session no longer needs the folder opened by hand.**
+  A folder the app has never seen is registered as a project of the app on the
+  spot. Only a folder that is not on disk is refused.
+- **`make pod`, `make pod-pair`, `make pod-test`, `make pod-app`** with
+  `POD_PORT` and `POD_HOME`, so a second instance can run next to the one that
+  already serves live sessions.
+
 ### Security
 
 - **The bridge authenticates by the TCP peer address, not the `Host` header.**
