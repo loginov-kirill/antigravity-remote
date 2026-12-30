@@ -150,9 +150,13 @@ cloud. The phone also stops depending on the Mac being awake.
 - **Starting an Antigravity session no longer needs the folder opened by hand.**
   A folder the app has never seen is registered as a project of the app on the
   spot. Only a folder that is not on disk is refused.
-- **`make pod`, `make pod-pair`, `make pod-test`, `make pod-app`** with
-  `POD_PORT` and `POD_HOME`, so a second instance can run next to the one that
-  already serves live sessions.
+- **A chat under `/goal` stays readable.** A run of stop-hook nudges folds into
+  one line that counts them, system messages lose the boilerplate first line
+  the app wraps them in, and a background task report keeps the task, how it
+  ended and a short tail of its output.
+- **`make pod`, `make pod-pair`, `make pod-test`, `make pod-app`,
+  `make pod-install-app`** with `POD_PORT` and `POD_HOME`, so a second instance
+  can run next to the one that already serves live sessions.
 
 ### Security
 

@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota pod pod-install pod-build pod-pair pod-test pod-app
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -134,3 +134,11 @@ pod-test:
 # The native Mac shell around the cockpit.
 pod-app:
 	$(MAKE) -C agent-pod/apps/desktop app
+
+# Put the built shell in /Applications, over an older copy. Quit a running Pod
+# first: the app stops the daemon it started, and a session started from Pod
+# runs as a child of that daemon.
+pod-install-app: pod-app
+	rm -rf /Applications/Pod.app
+	cp -R agent-pod/apps/desktop/build/Pod.app /Applications/Pod.app
+	@echo "Installed /Applications/Pod.app (daemon from $(CURDIR)/agent-pod)"
