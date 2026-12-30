@@ -1063,8 +1063,19 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(acct["account"]["email"], "cloud-founder@example.com")
         self.assertTrue(any(q["id"] == "carbon" and q["remainingPercent"] == 82 for q in acct["modelQuotas"]))
 
-        _, _, an_b = await self._http("/api/analytics?days=7&refresh=1")
-        an = json.loads(an_b)
+        # The analytics rollup is fed by the bridge's background transcript scan.
+        # On a loaded machine that scan can still be running here, so poll
+        # instead of reading the counters once (seen as totalChats == 0).
+        analytics: Dict[str, Any] = {}
+
+        async def _analytics_indexed() -> bool:
+            nonlocal analytics
+            _, _, raw = await self._http("/api/analytics?days=7&refresh=1")
+            analytics = json.loads(raw)
+            return bool(analytics.get("ok")) and analytics["allTime"]["totalChats"] >= 1
+
+        await self._wait_until(_analytics_indexed, timeout=15.0)
+        an = analytics
         self.assertTrue(an["ok"])
         self.assertGreaterEqual(an["allTime"]["totalChats"], 1)
         self.assertGreaterEqual(an["today"]["totalMessages"], 2)
