@@ -12,6 +12,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    # Without pipefail, `xcodebuild ... | tail` reports tail's exit code, so a
+    # real compile error used to leave the build step green.
+    shell: bash -euo pipefail {0}
+
 jobs:
   # Fast, always-available signal: the hosted macOS pool regularly fails to
   # hand out a runner at all, so the Python suites are the only gate that is
@@ -35,10 +41,15 @@ jobs:
       - name: cloud-hetzner unit tests
         run: python3 -m unittest discover -s cloud-hetzner/tests -v
 
-  build-macos-hud:
-    name: macOS HUD & Bridge (Swift)
+  # One job, not two. The hosted macOS arm64 pool frequently hands out a single
+  # runner per push and then starves the second with "The job was not acquired
+  # by Runner of type hosted", which failed main for a queue problem rather than
+  # for anything in the code. Building the HUD and the three app targets in the
+  # same job halves the runner demand and costs a few serial minutes instead.
+  build-apple-targets:
+    name: macOS HUD, iOS App, Widgets, Share Extension & watchOS (Swift)
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Compile AntigravityHUD.app
@@ -47,13 +58,6 @@ jobs:
           make clean
           make
           test -x bin/AntigravityHUD.app/Contents/MacOS/AntigravityHUD
-
-  build-ios-remote:
-    name: iOS App, Widgets, Share Extension & watchOS
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
       - name: Typecheck & Build AntigravityRemote (iOS Simulator)
         run: |
           xcodebuild \
