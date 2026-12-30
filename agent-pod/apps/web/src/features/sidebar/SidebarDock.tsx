@@ -1,7 +1,10 @@
-import { Play, Settings } from 'lucide-react';
+import { Play, RefreshCw, Settings } from 'lucide-react';
+import { useState } from 'react';
 import { EngineMark } from '../../components/EngineMark.tsx';
+import { guard } from '../../lib/actions.ts';
+import { api } from '../../lib/api.ts';
 import { hotkeyLabel, useNow } from '../../lib/hooks.ts';
-import { useData } from '../../state/store.ts';
+import { data, useData } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
 import { launchAntigravity } from '../antigravity/actions.ts';
 import { quotaRows, remoteAccessLabel, usageMeters, type UsageRow } from './helpers.ts';
@@ -34,6 +37,37 @@ function LimitRow({ label, meters }: UsageRow) {
         );
       })}
     </div>
+  );
+}
+
+/** Reads the limits of both engines again. They also refresh on their own, just not this second. */
+function RefreshLimits({ antigravity }: { antigravity: boolean }) {
+  const [busy, setBusy] = useState(false);
+
+  const refresh = async () => {
+    setBusy(true);
+    const [account, info] = await Promise.all([
+      guard(api.claude.refreshLimits(), 'Could not refresh the Claude Code limits'),
+      antigravity ? guard(api.antigravity.refreshLimits(), 'Could not refresh the Antigravity limits') : undefined,
+    ]);
+    if (account) useData.setState({ account });
+    const { host } = data();
+    if (info && host) useData.setState({ host: { ...host, antigravity: info } });
+    setBusy(false);
+  };
+
+  return (
+    <button
+      type="button"
+      className="icon-btn sm sb-dock-refresh"
+      title="Refresh limits"
+      aria-label="Refresh limits"
+      aria-busy={busy}
+      disabled={busy}
+      onClick={() => void refresh()}
+    >
+      <RefreshCw size={12} />
+    </button>
   );
 }
 
@@ -89,6 +123,7 @@ export function SidebarDock() {
         ) : (
           <span className="truncate sb-dock-warn">Claude Code not found</span>
         )}
+        <RefreshLimits antigravity={Boolean(agMirror && antigravity?.running)} />
       </div>
 
       {meters.length ? <LimitRow label="Usage" meters={meters} /> : null}

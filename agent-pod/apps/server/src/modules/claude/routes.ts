@@ -325,6 +325,11 @@ export function registerRoutes(app: FastifyInstance, manager: SessionManager, ct
 
   app.get(`${claude}/account`, async (): Promise<AccountInfo> => manager.catalog.accountFresh());
 
+  app.post(`${claude}/limits/refresh`, async (): Promise<AccountInfo> => {
+    await manager.catalog.refreshLimits();
+    return manager.catalog.accountFresh();
+  });
+
   app.get(`${claude}/environment`, async (req): Promise<ClaudeEnvironment> => {
     return manager.environment(queryString(req.query, 'workspaceId'));
   });

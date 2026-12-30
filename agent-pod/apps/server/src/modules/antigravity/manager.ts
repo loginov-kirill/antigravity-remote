@@ -550,8 +550,9 @@ export class AntigravityManager implements AntigravityService {
       let quotasChanged = false;
       if (probe.running && this.deps.bridge.quotas && now - this.quotasAt >= 45_000) {
         this.quotasAt = now;
-        const nextQuotas = await this.deps.bridge.quotas().catch(() => this.quotas);
-        if (JSON.stringify(nextQuotas) !== JSON.stringify(this.quotas)) {
+        const nextQuotas = await this.deps.bridge.quotas().catch(() => []);
+        // An empty answer is a missed call, not an account without limits.
+        if (nextQuotas.length && JSON.stringify(nextQuotas) !== JSON.stringify(this.quotas)) {
           this.quotas = nextQuotas;
           quotasChanged = true;
         }
@@ -1228,6 +1229,14 @@ export class AntigravityManager implements AntigravityService {
   }
 
   /** Re-read the index now, for the status route. */
+  /** Read the quota windows now instead of at the next poll. */
+  async refreshQuotas(): Promise<AntigravityInfo> {
+    this.quotasAt = 0;
+    this.running.at = 0;
+    await this.refreshRunning();
+    return this.info();
+  }
+
   async rescan(): Promise<AntigravityInfo> {
     this.running.at = 0;
     if (this.enabled && !this.db) this.begin();

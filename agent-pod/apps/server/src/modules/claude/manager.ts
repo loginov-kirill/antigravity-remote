@@ -63,6 +63,8 @@ const LAZY_SAVE_MS = 300;
 const GIT_REFRESH_MS = 600;
 const INTERRUPT_TIMEOUT_MS = 8_000;
 const SWEEP_MS = 30_000;
+/** How often to check whether the plan limits went stale. */
+const LIMITS_CHECK_MS = 15_000;
 /** How long `stop` waits for closed processes to end. The SDK force-kills after about 2 s. */
 const STOP_WAIT_MS = 5_000;
 const ONE_SHOT_TIMEOUT_MS = 60_000;
@@ -227,6 +229,7 @@ export class SessionManager implements SessionService {
   private readonly timers = new Set<NodeJS.Timeout>();
   private readonly oneShots = new Set<AbortController>();
   private sweepTimer: NodeJS.Timeout | null = null;
+  private limitsTimer: NodeJS.Timeout | null = null;
   private stopped = false;
 
   constructor(
@@ -275,6 +278,9 @@ export class SessionManager implements SessionService {
   start(): void {
     this.stopped = false;
     this.recover();
+    if (this.limitsTimer) clearInterval(this.limitsTimer);
+    this.limitsTimer = setInterval(() => this.catalog.refreshStaleLimits(), LIMITS_CHECK_MS);
+    this.limitsTimer.unref();
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = setInterval(() => this.sweep(), Math.min(SWEEP_MS, Math.max(1_000, this.deps.idleMs / 2)));
     this.sweepTimer.unref();
@@ -287,6 +293,8 @@ export class SessionManager implements SessionService {
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.limitsTimer) clearInterval(this.limitsTimer);
+    this.limitsTimer = null;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
     for (const timer of [...this.lazyTimers.values(), ...this.gitTimers.values(), ...this.timers]) clearTimeout(timer);

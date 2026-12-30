@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { HostInfo, Project, QuestionRequest, ServerEvent, Session, Snapshot, TranscriptPage, Workspace } from '@pod/protocol';
+import type { AntigravityInfo, HostInfo, Project, QuestionRequest, ServerEvent, Session, Snapshot, TranscriptPage, Workspace } from '@pod/protocol';
 import type { GitService } from '../src/core/context.ts';
 import type { AntigravityBridge } from '../src/modules/antigravity/bridge.ts';
 import { createAntigravityModule, managerOf } from '../src/modules/antigravity/index.ts';
@@ -241,6 +241,7 @@ function claudeStub() {
     },
     oneShot: async () => '',
     probe: async () => ({ models: [], account: null }),
+    planLimits: async () => null,
     listSessions: async () => [],
     sessionInfo: async () => undefined,
     sessionMessages: async () => [],
@@ -325,6 +326,21 @@ const agSessions = (app: TestApp) => app.ctx.db.sessions.filter((s) => s.engine 
 // ---------------------------------------------------------------------------
 
 describe('antigravity mirror', () => {
+  it('reads the quota windows on request and keeps them through a missed call', async () => {
+    const bridge = new FakeBridge();
+    let used = 40;
+    let missed = false;
+    const quotas = async () =>
+      missed ? [] : [{ id: 'gemini-5h', label: 'Gemini 5h', usedPercent: used, remainingPercent: 100 - used, resetsAt: null }];
+    const { app } = await boot(Object.assign(bridge, { quotas }));
+    const refresh = async () => (await app.call<AntigravityInfo>('POST', '/api/antigravity/limits/refresh')).body.quotas?.[0]?.usedPercent;
+    expect(await refresh()).toBe(40);
+    used = 55;
+    expect(await refresh()).toBe(55);
+    missed = true;
+    expect(await refresh()).toBe(55);
+  });
+
   it('mirrors recent conversations as sessions in the project of their folder', async () => {
     const { app, f, manager } = await boot();
     const modifiedAt = Date.now() - 3600_000;

@@ -65,11 +65,26 @@ export interface ProbeStart {
 }
 
 /** Every call into the Agent SDK goes through this, so tests can replace it. */
+export interface PlanLimitWindow {
+  /** 0..100. */
+  utilization: number | null;
+  utilization_precise?: number | null;
+  /** ISO 8601. */
+  resets_at: string | null;
+}
+
+export interface PlanLimits {
+  five_hour?: PlanLimitWindow | null;
+  seven_day?: PlanLimitWindow | null;
+}
+
 export interface ClaudeSdk {
   start(opts: QueryStart): LiveQuery;
   oneShot(opts: OneShotStart): Promise<string>;
   /** Models and account as a bare process reports them, without starting a conversation. */
   probe(opts: ProbeStart): Promise<{ models: SdkModelInfo[]; account: SdkAccountInfo | null }>;
+  /** The plan limits as `/usage` shows them, read by a bare process. Null when the login has no plan limits. */
+  planLimits(opts: ProbeStart): Promise<PlanLimits | null>;
   listSessions(dir: string): Promise<SDKSessionInfo[]>;
   sessionInfo(claudeSessionId: string, dir?: string): Promise<SDKSessionInfo | undefined>;
   sessionMessages(claudeSessionId: string, dir?: string): Promise<SessionMessage[]>;

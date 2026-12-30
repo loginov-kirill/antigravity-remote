@@ -1314,6 +1314,7 @@ export type UpdateAutomationBody = Partial<Omit<CreateAutomationBody, 'projectId
  *   GET    /api/claude/models                          -> ModelInfo[]
  *   GET    /api/claude/commands?workspaceId=           -> SlashCommandInfo[]
  *   GET    /api/claude/account                         -> AccountInfo
+ *   POST   /api/claude/limits/refresh                  -> AccountInfo   (read the plan limits now)
  *   GET    /api/claude/environment?workspaceId=        -> ClaudeEnvironment
  *   GET    /api/claude/importable?projectId=           -> ImportableSession[]
  *
@@ -1322,6 +1323,7 @@ export type UpdateAutomationBody = Partial<Omit<CreateAutomationBody, 'projectId
  *   GET    /api/antigravity/models                     -> ModelInfo[]
  *   GET    /api/antigravity/commands                   -> SlashCommandInfo[]
  *   GET    /api/antigravity/environment?workspaceId=   -> ClaudeEnvironment
+ *   POST   /api/antigravity/limits/refresh             -> AntigravityInfo   (read the quota windows now)
  *   POST   /api/antigravity/launch                     -> AntigravityInfo
  *   POST   /api/antigravity/sessions/:id/open          -> { ok: true }   (show the conversation in the app)
  *   POST   /api/antigravity/rescan                     -> AntigravityInfo

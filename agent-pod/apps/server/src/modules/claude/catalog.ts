@@ -26,7 +26,7 @@ import {
 } from './environment.ts';
 import { readFrontMatter } from './front-matter.ts';
 import { asRecord, clip } from './text.ts';
-import type { ClaudeDeps, LiveQuery } from './types.ts';
+import type { ClaudeDeps, LiveQuery, PlanLimits, PlanLimitWindow } from './types.ts';
 
 const log = createLogger('claude');
 
@@ -129,6 +129,38 @@ export function toRateLimit(raw: unknown, now: number = Date.now()): RateLimitIn
   };
 }
 
+function toPlanWindow(raw: PlanLimitWindow | null | undefined): RateLimitWindow | null {
+  const used = raw?.utilization;
+  if (typeof used !== 'number' || !Number.isFinite(used)) return null;
+  // The precise figure can read just under 100 on a blocked account, so a full window keeps the whole number.
+  const percent = used < 100 && typeof raw?.utilization_precise === 'number' ? raw.utilization_precise : used;
+  const resetsAt = raw?.resets_at ? Date.parse(raw.resets_at) : Number.NaN;
+  return { utilization: Math.min(1, Math.max(0, percent / 100)), resetsAt: Number.isFinite(resetsAt) ? resetsAt : null };
+}
+
+/**
+ * Rate limit state from the plan limits. They carry no verdict, so a warning
+ * or a refusal from the last request stands until its window resets.
+ */
+export function limitsToRateLimit(limits: PlanLimits, previous: RateLimitInfo | null, now: number = Date.now()): RateLimitInfo | null {
+  const fiveHour = toPlanWindow(limits.five_hour);
+  const sevenDay = toPlanWindow(limits.seven_day);
+  const windows = [fiveHour, sevenDay].filter((window): window is RateLimitWindow => window !== null);
+  if (windows.length === 0) return null;
+  const utilization = Math.max(...windows.map((window) => window.utilization));
+  const stands = previous !== null && previous.status !== 'allowed' && previous.resetsAt !== null && previous.resetsAt > now;
+  const fullest = windows.find((window) => window.utilization === utilization);
+  return {
+    status: stands ? previous.status : 'allowed',
+    utilization,
+    resetsAt: stands ? previous.resetsAt : (fullest?.resetsAt ?? null),
+    limitType: stands ? previous.limitType : null,
+    fiveHour,
+    sevenDay,
+    updatedAt: now,
+  };
+}
+
 function firstBodyLine(text: string): string {
   const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
   for (const line of body.split('\n')) {
@@ -198,6 +230,9 @@ export async function scanCommands(homeDir: string, cwd: string | null): Promise
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Plan limits older than this are read again in the background. */
+const LIMITS_STALE_MS = 5 * 60_000;
+
 const EMPTY_ACCOUNT: AccountInfo = {
   email: null,
   organization: null,
@@ -220,6 +255,8 @@ export class Catalog {
   private rateLimit: RateLimitInfo | null = null;
   private probing: Promise<void> | null = null;
   private lastProbeAt = 0;
+  private readingLimits: Promise<void> | null = null;
+  private limitsAskedAt = 0;
 
   constructor(
     private readonly ctx: AppContext,
@@ -337,6 +374,35 @@ export class Catalog {
     this.rateLimit = info;
     this.ctx.bus.publish({ type: 'account', account: this.account() });
     return { info, statusChanged };
+  }
+
+  /**
+   * Read the plan limits now. Requests only report them while Claude is
+   * working in Pod, so use elsewhere and resets would go unnoticed.
+   */
+  refreshLimits(): Promise<void> {
+    this.readingLimits ??= this.readLimits().finally(() => {
+      this.readingLimits = null;
+    });
+    return this.readingLimits;
+  }
+
+  private async readLimits(): Promise<void> {
+    this.limitsAskedAt = Date.now();
+    const claude = await this.deps.detectClaude(this.ctx.env);
+    if (!claude.found || !claude.path) return;
+    const limits = await this.deps.sdk.planLimits({ cwd: this.ctx.config.dataDir, env: this.ctx.env, executable: claude.path });
+    const info = limits && limitsToRateLimit(limits, this.rateLimit);
+    if (!info) return;
+    this.rateLimit = info;
+    this.ctx.bus.publish({ type: 'account', account: this.account() });
+  }
+
+  /** The background refresh: only while someone is looking, and only when nothing newer came in. */
+  refreshStaleLimits(now: number = Date.now()): void {
+    if (this.ctx.bus.clientCount === 0) return;
+    if (now - Math.max(this.limitsAskedAt, this.rateLimit?.updatedAt ?? 0) < LIMITS_STALE_MS) return;
+    this.refreshLimits().catch((err: unknown) => log.debug('Could not read the usage limits', err));
   }
 
   /** Learn from a session process that just started: it knows the real lists for its workspace. */

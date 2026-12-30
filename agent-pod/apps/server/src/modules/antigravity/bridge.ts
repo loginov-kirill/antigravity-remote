@@ -506,7 +506,6 @@ export class CdpBridge implements AntigravityBridge {
   private readonly locator: CdpLocator;
   private readonly rpc: LanguageServerClient;
   private modelsCache: { at: number; models: ModelInfo[] } | null = null;
-  private quotasCache: { at: number; quotas: AntigravityQuotaBucket[] } | null = null;
 
   constructor(private readonly opts: BridgeOptions) {
     this.locator = new CdpLocator(opts.portFiles, opts.homeDir);
@@ -517,11 +516,8 @@ export class CdpBridge implements AntigravityBridge {
     return this.locator.clients();
   }
 
-  async quotas(): Promise<AntigravityQuotaBucket[]> {
-    if (this.quotasCache && Date.now() - this.quotasCache.at < 45_000) return this.quotasCache.quotas;
-    const quotas = await this.rpc.quotas();
-    if (quotas.length) this.quotasCache = { at: Date.now(), quotas };
-    return quotas;
+  quotas(): Promise<AntigravityQuotaBucket[]> {
+    return this.rpc.quotas();
   }
 
   async launch(): Promise<void> {

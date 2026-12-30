@@ -591,6 +591,12 @@
 .sb-dock-gear {
   margin: -2px -4px -2px 0;
 }
+.sb-dock-refresh {
+  margin: -2px -4px -2px auto;
+}
+.sb-dock-refresh[aria-busy='true'] svg {
+  animation: pod-spin 0.7s linear infinite;
+}
 .sb-dock-num {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -725,6 +731,9 @@
   }
   .sb-dock-gear {
     margin: 0 -6px 0 0;
+  }
+  .sb-dock-refresh {
+    margin: -8px -6px -8px auto;
   }
 }
 

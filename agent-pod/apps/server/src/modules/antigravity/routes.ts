@@ -31,6 +31,8 @@ export function registerRoutes(app: FastifyInstance, manager: AntigravityManager
 
   app.post(`${base}/rescan`, async (): Promise<AntigravityInfo> => manager.rescan());
 
+  app.post(`${base}/limits/refresh`, async (): Promise<AntigravityInfo> => manager.refreshQuotas());
+
   app.post(`${base}/launch`, async (): Promise<AntigravityInfo> => manager.launch());
 
   app.get(`${base}/models`, async (): Promise<ModelInfo[]> => manager.models());

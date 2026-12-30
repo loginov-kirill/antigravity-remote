@@ -23,7 +23,8 @@ import { readUsage } from '../src/core/usage-log.ts';
 import { createClaudeModule, managerOf } from '../src/modules/claude/index.ts';
 import { InputQueue } from '../src/modules/claude/input-queue.ts';
 import type { SessionManager } from '../src/modules/claude/manager.ts';
-import type { ClaudeSdk, LiveQuery, QueryStart } from '../src/modules/claude/types.ts';
+import { limitsToRateLimit, toRateLimit } from '../src/modules/claude/catalog.ts';
+import type { ClaudeSdk, LiveQuery, PlanLimits, QueryStart } from '../src/modules/claude/types.ts';
 import { createTestApp, type TestApp } from './helpers.ts';
 
 // ---------------------------------------------------------------------------
@@ -141,6 +142,7 @@ interface Harness {
   refreshSummary: ReturnType<typeof vi.fn>;
   conversations: StoredConversation[];
   probes: { count: number };
+  limits: { count: number; next: PlanLimits | null; error: Error | null };
   claude: { found: boolean };
   home: string;
 }
@@ -164,6 +166,7 @@ async function boot(opts: { idleMs?: number; isGitRepo?: boolean } = {}): Promis
   const queries: FakeQuery[] = [];
   const conversations: StoredConversation[] = [];
   const probes = { count: 0 };
+  const limits: Harness['limits'] = { count: 0, next: null, error: null };
   const claude = { found: true };
   const home = tempDir('pod-home-');
 
@@ -180,6 +183,11 @@ async function boot(opts: { idleMs?: number; isGitRepo?: boolean } = {}): Promis
         models: [{ value: 'default', displayName: 'Default (probe)', description: '', supportsEffort: true, supportedEffortLevels: ['low'] }],
         account: { email: 'probe@example.com', subscriptionType: 'Pro' },
       };
+    },
+    planLimits: async () => {
+      limits.count++;
+      if (limits.error) throw limits.error;
+      return limits.next;
     },
     listSessions: async (dir) => conversations.filter((conversation) => conversation.cwd === dir),
     sessionInfo: async (id) => conversations.find((conversation) => conversation.sessionId === id),
@@ -259,6 +267,7 @@ async function boot(opts: { idleMs?: number; isGitRepo?: boolean } = {}): Promis
     refreshSummary,
     conversations,
     probes,
+    limits,
     claude,
     home,
   };
@@ -1474,6 +1483,56 @@ describe('importing and the catalog', () => {
     expect(earlier.body.items.map((item) => item.seq)).toEqual([2, 3]);
     expect((await h.t.call('GET', `/api/sessions/${created.id}/transcript?limit=0`)).status).toBe(400);
     expect((await h.t.call('GET', '/api/sessions/ses_nope/transcript')).status).toBe(404);
+  });
+
+  it('reads the plan limits on request and tells every client', async () => {
+    const h = await boot();
+    h.limits.next = {
+      five_hour: { utilization: 11, utilization_precise: 10.5, resets_at: '2099-01-01T05:00:00Z' },
+      seven_day: { utilization: 100, utilization_precise: 99.9, resets_at: null },
+    };
+    const res = await h.t.call<AccountInfo>('POST', '/api/claude/limits/refresh');
+    expect(res.status).toBe(200);
+    expect(res.body.rateLimit).toMatchObject({
+      status: 'allowed',
+      utilization: 1,
+      fiveHour: { utilization: 0.105, resetsAt: Date.parse('2099-01-01T05:00:00Z') },
+      sevenDay: { utilization: 1, resetsAt: null },
+    });
+    expect(h.events.some((event) => event.type === 'account' && event.account?.rateLimit?.fiveHour?.utilization === 0.105)).toBe(true);
+  });
+
+  it('keeps a refusal from the last request until its window resets', () => {
+    const now = 1_700_000_000_000;
+    const refused = toRateLimit({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: now / 1000 + 60 }, now);
+    const limits: PlanLimits = { five_hour: { utilization: 100, resets_at: null } };
+    expect(limitsToRateLimit(limits, refused, now)).toMatchObject({ status: 'rejected', limitType: 'five_hour' });
+    expect(limitsToRateLimit(limits, refused, now + 120_000)).toMatchObject({ status: 'allowed', limitType: null });
+  });
+
+  it('keeps the last numbers when the limits cannot be read', async () => {
+    const h = await boot();
+    h.limits.next = { five_hour: { utilization: 20, resets_at: null } };
+    await h.t.call('POST', '/api/claude/limits/refresh');
+    h.limits.error = new Error('offline');
+    expect((await h.t.call('POST', '/api/claude/limits/refresh')).status).toBeGreaterThanOrEqual(500);
+    expect(h.manager.account()?.rateLimit?.fiveHour?.utilization).toBe(0.2);
+  });
+
+  it('refreshes stale limits in the background only while a client is connected', async () => {
+    const h = await boot();
+    h.limits.next = { five_hour: { utilization: 20, resets_at: null } };
+    h.manager.catalog.refreshStaleLimits();
+    expect(h.limits.count).toBe(0);
+
+    const watching = vi.spyOn(h.t.ctx.bus, 'clientCount', 'get').mockReturnValue(1);
+    h.manager.catalog.refreshStaleLimits();
+    await waitFor(() => h.manager.account()?.rateLimit?.fiveHour?.utilization === 0.2, 'the limits');
+    h.manager.catalog.refreshStaleLimits();
+    expect(h.limits.count).toBe(1);
+    h.manager.catalog.refreshStaleLimits(Date.now() + 6 * 60_000);
+    await waitFor(() => h.limits.count === 2, 'the second read');
+    watching.mockRestore();
   });
 
   it('lists models from a probe, then from a live process, with a cache on disk', async () => {

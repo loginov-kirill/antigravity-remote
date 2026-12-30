@@ -10,7 +10,7 @@ import {
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import { InputQueue } from './input-queue.ts';
-import type { ClaudeSdk, LiveQuery, OneShotStart, ProbeStart, QueryStart } from './types.ts';
+import type { ClaudeSdk, LiveQuery, OneShotStart, PlanLimits, ProbeStart, QueryStart } from './types.ts';
 
 /**
  * Launch options for an interactive session. The point of Pod is to run the
@@ -134,11 +134,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/**
- * Start a bare process, read what it reports while initializing, and end it.
- * No message is ever sent, so nothing reaches the API.
- */
-async function probe(opts: ProbeStart): Promise<{ models: SdkModelInfo[]; account: SdkAccountInfo | null }> {
+/** Start a bare process, ask it something, and end it. No message is ever sent, so no tokens are used. */
+async function askBare<T>(opts: ProbeStart, ask: (running: Query) => Promise<T>, what: string): Promise<T> {
   const input = new InputQueue<SDKUserMessage>();
   const running = query({
     prompt: input,
@@ -164,8 +161,7 @@ async function probe(opts: ProbeStart): Promise<{ models: SdkModelInfo[]; accoun
     }
   })();
   try {
-    const init = await withTimeout(running.initializationResult(), 30_000, 'Reading Claude Code capabilities');
-    return { models: init.models ?? [], account: init.account ?? null };
+    return await withTimeout(ask(running), 30_000, what);
   } finally {
     input.end();
     running.close();
@@ -173,10 +169,26 @@ async function probe(opts: ProbeStart): Promise<{ models: SdkModelInfo[]; accoun
   }
 }
 
+async function probe(opts: ProbeStart): Promise<{ models: SdkModelInfo[]; account: SdkAccountInfo | null }> {
+  const init = await askBare(opts, (running) => running.initializationResult(), 'Reading Claude Code capabilities');
+  return { models: init.models ?? [], account: init.account ?? null };
+}
+
+async function planLimits(opts: ProbeStart): Promise<PlanLimits | null> {
+  const usage = await askBare(
+    opts,
+    // Skipping behaviors avoids a scan of every recent transcript.
+    (running) => running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+    'Reading the usage limits',
+  );
+  return usage.rate_limits_available ? usage.rate_limits : null;
+}
+
 export const realSdk: ClaudeSdk = {
   start: (opts) => wrap(query({ prompt: opts.input, options: buildOptions(opts) })),
   oneShot,
   probe,
+  planLimits,
   listSessions: (dir) => listSessions({ dir }),
   sessionInfo: (claudeSessionId, dir) => getSessionInfo(claudeSessionId, dir ? { dir } : undefined),
   sessionMessages: (claudeSessionId, dir) => getSessionMessages(claudeSessionId, dir ? { dir } : undefined),
