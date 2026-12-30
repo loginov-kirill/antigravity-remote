@@ -82,6 +82,42 @@ export function isUserProject(project: Project): boolean {
   return !project.isChats;
 }
 
+/**
+ * The newest chat nothing was ever sent in. "New chat" opens it again instead
+ * of stacking up empty rows. A chat the user renamed, pinned or labelled is
+ * theirs to keep, and `isBusy` leaves out the ones with an unsent draft or a
+ * first message still on its way.
+ */
+export function findBlankChat(
+  projects: Project[],
+  sessions: Session[],
+  isBusy: (id: Id) => boolean = () => false,
+): Session | null {
+  const chatsProjectId = projects.find((project) => project.isChats)?.id;
+  if (!chatsProjectId) return null;
+  let newest: Session | null = null;
+  for (const session of sessions) {
+    if (
+      session.projectId !== chatsProjectId ||
+      (session.engine ?? 'claude') !== 'claude' ||
+      session.origin !== 'user' ||
+      session.titleSource !== 'auto' ||
+      session.phase !== 'idle' ||
+      session.claudeSessionId !== null ||
+      session.transcriptLength > 0 ||
+      session.queue.length > 0 ||
+      session.label !== null ||
+      session.pinned ||
+      session.archived ||
+      isBusy(session.id)
+    ) {
+      continue;
+    }
+    if (!newest || session.createdAt > newest.createdAt) newest = session;
+  }
+  return newest;
+}
+
 /** A session the collapsed list must never hide. */
 export function mustShow(session: Session, selectedSessionId: Id | null): boolean {
   return (

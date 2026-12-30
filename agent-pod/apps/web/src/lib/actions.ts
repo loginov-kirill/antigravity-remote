@@ -13,6 +13,7 @@ import {
 import { data, useData } from '../state/store.ts';
 import { ui } from '../state/ui.ts';
 import { api, describeError } from './api.ts';
+import { findBlankChat } from './sessions.ts';
 
 /**
  * Shared user actions. Features call these instead of the API directly, so
@@ -112,9 +113,29 @@ export async function createSession(body: CreateSessionBody): Promise<Session | 
   return session;
 }
 
-/** Start a chat that belongs to no project. The daemon keeps these together, outside every folder. */
-export async function newChat(): Promise<Session | undefined> {
-  return createSession({});
+let startingChat: Promise<Session | undefined> | null = null;
+
+/**
+ * Start a chat that belongs to no project. The daemon keeps these together, outside every folder.
+ * An empty chat that is already there is opened again, and clicks made while one is being created
+ * share it, so pressing the button repeatedly never leaves more than one empty chat.
+ */
+export function newChat(): Promise<Session | undefined> {
+  if (startingChat) return startingChat;
+  const { projects, sessions } = data();
+  const blank = findBlankChat(
+    Object.values(projects),
+    Object.values(sessions),
+    (id) => Boolean(ui().drafts[id]?.trim()) || Boolean(usePendingSends.getState().bySession[id]),
+  );
+  if (blank) {
+    selectSession(blank.id);
+    return Promise.resolve(blank);
+  }
+  startingChat = createSession({}).finally(() => {
+    startingChat = null;
+  });
+  return startingChat;
 }
 
 export interface SendOptions {

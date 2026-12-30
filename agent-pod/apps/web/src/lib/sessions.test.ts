@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Project, Session } from '@pod/protocol';
-import { buildActiveModel, buildSidebarModel, fuzzyScore, type SidebarSettings } from './sessions.ts';
+import { buildActiveModel, buildSidebarModel, findBlankChat, fuzzyScore, type SidebarSettings } from './sessions.ts';
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
   id,
@@ -280,3 +280,32 @@ describe('fuzzyScore', () => {
   });
 });
 
+describe('findBlankChat', () => {
+  const projects = [project('p'), project('chats', { isChats: true })];
+
+  it('returns the newest chat nothing was sent in', () => {
+    const list = [
+      session('old', 'chats', { createdAt: 1 }),
+      session('new', 'chats', { createdAt: 3 }),
+      session('mid', 'chats', { createdAt: 2 }),
+    ];
+    expect(findBlankChat(projects, list)?.id).toBe('new');
+    expect(findBlankChat(projects, list, (id) => id === 'new')?.id).toBe('mid');
+  });
+
+  it('leaves alone chats that are used, kept by the user or live elsewhere', () => {
+    const list = [
+      session('project', 'p'),
+      session('talked', 'chats', { transcriptLength: 2 }),
+      session('resumed', 'chats', { claudeSessionId: 'c' }),
+      session('running', 'chats', { phase: 'running' }),
+      session('renamed', 'chats', { titleSource: 'user' }),
+      session('pinned', 'chats', { pinned: true }),
+      session('labelled', 'chats', { label: 'red' }),
+      session('archived', 'chats', { archived: true }),
+      session('foreign', 'chats', { engine: 'antigravity' }),
+    ];
+    expect(findBlankChat(projects, list)).toBeNull();
+    expect(findBlankChat([project('p')], [session('a', 'p')])).toBeNull();
+  });
+});
