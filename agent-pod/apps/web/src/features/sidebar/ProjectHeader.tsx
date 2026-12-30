@@ -1,8 +1,9 @@
 import { memo, useState } from 'react';
-import { ChevronRight, Columns3, Download, GitBranch, MoreHorizontal, Plus, Settings, SquarePen } from 'lucide-react';
+import { ChevronRight, Columns3, Download, GitBranch, MoreHorizontal, Orbit, Plus, Settings, SquarePen } from 'lucide-react';
 import type { Id } from '@pod/protocol';
 import type { MenuEntry } from '../../components/Menu.tsx';
 import { updateProject } from '../../lib/actions.ts';
+import { useData } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
 import { SidebarMenu, type MenuOpen } from './SidebarMenu.tsx';
 
@@ -28,6 +29,7 @@ export const ProjectHeader = memo(function ProjectHeader({
   seeAllNext,
 }: ProjectHeaderProps) {
   const [menu, setMenu] = useState<MenuOpen<HTMLElement> | null>(null);
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
 
   const items: MenuEntry[] = [
     {
@@ -35,6 +37,15 @@ export const ProjectHeader = memo(function ProjectHeader({
       icon: <SquarePen />,
       onSelect: () => ui().openDialog({ kind: 'new-session', projectId }),
     },
+    ...(antigravityFound
+      ? [
+          {
+            label: 'New Antigravity session',
+            icon: <Orbit />,
+            onSelect: () => ui().openDialog({ kind: 'new-session', projectId, engine: 'antigravity' }),
+          } satisfies MenuEntry,
+        ]
+      : []),
     {
       label: 'New worktree',
       icon: <GitBranch />,

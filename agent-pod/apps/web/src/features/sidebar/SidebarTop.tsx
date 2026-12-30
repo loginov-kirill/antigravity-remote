@@ -5,6 +5,7 @@ import {
   FolderPlus,
   Inbox,
   LayoutGrid,
+  Orbit,
   PanelLeftClose,
   Plus,
   Search,
@@ -12,6 +13,7 @@ import {
   Smartphone,
   SquarePen,
 } from 'lucide-react';
+import { ENGINE_FILTERS } from '@pod/protocol';
 import type { MenuEntry } from '../../components/Menu.tsx';
 import { hotkeyLabel } from '../../lib/hooks.ts';
 import { useData } from '../../state/store.ts';
@@ -26,14 +28,25 @@ const VIEW_ICONS = { automations: CalendarClock, analytics: BarChart3, inbox: In
 export function SidebarTop() {
   const online = useData((s) => s.connection === 'online');
   const hostName = useData((s) => s.host?.name);
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
   const waiting = useData((s) => s.requests.length);
   const view = useUi((s) => s.view);
+  const engineFilter = useUi((s) => s.engineFilter);
   const [menu, setMenu] = useState<MenuOpen<HTMLElement> | null>(null);
 
   const newSession = () => ui().openDialog({ kind: 'new-session' });
 
   const items: MenuEntry[] = [
     { label: 'New session', icon: <SquarePen />, hint: hotkeyLabel('mod+n'), onSelect: newSession },
+    ...(antigravityFound
+      ? [
+          {
+            label: 'New Antigravity session',
+            icon: <Orbit />,
+            onSelect: () => ui().openDialog({ kind: 'new-session', engine: 'antigravity' }),
+          } satisfies MenuEntry,
+        ]
+      : []),
     { label: 'Add project', icon: <FolderPlus />, onSelect: () => ui().openDialog({ kind: 'add-project' }) },
     { type: 'separator' },
     {
@@ -123,6 +136,23 @@ export function SidebarTop() {
         <span className="truncate">New session</span>
         <span className="sb-new-hint">{hotkeyLabel('mod+n')}</span>
       </button>
+
+      {antigravityFound ? (
+        <div className="sb-engines" role="group" aria-label="Filter by agent">
+          {ENGINE_FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={engineFilter === item.id ? 'sb-engine-btn active' : 'sb-engine-btn'}
+              aria-pressed={engineFilter === item.id}
+              onClick={() => ui().setEngineFilter(item.id)}
+            >
+              {item.id === 'antigravity' ? <Orbit size={11} aria-hidden="true" /> : null}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {waiting > 0 && view !== 'inbox' ? (
         <button type="button" className="sb-inbox" onClick={() => ui().setView('inbox')}>

@@ -233,6 +233,26 @@ describe('sidebar sorting', () => {
     const groups = Object.fromEntries(model.projects.map((group) => [group.project.id, group.lastStartedAt]));
     expect(groups).toEqual({ p: 40, empty: 0 });
   });
+
+  it('filters sessions by engine across projects, pins and active lists', () => {
+    const sessions = [
+      session('cc-1', 'p', { engine: 'claude', phase: 'running' }),
+      session('ag-1', 'p', { engine: 'antigravity', phase: 'running' }),
+      session('ag-pin', 'p', { engine: 'antigravity', pinned: true }),
+    ];
+    const agOnly = buildSidebarModel({
+      projects: [project('p')],
+      sessions,
+      settings,
+      selectedSessionId: null,
+      engineFilter: 'antigravity',
+    });
+    expect(agOnly.pinned.map((s) => s.id)).toEqual(['ag-pin']);
+    expect(agOnly.projects[0]?.sessions.map((s) => s.id)).toEqual(['ag-1']);
+
+    const ccActive = buildActiveModel(sessions, 40, 'claude');
+    expect(ccActive.active.map((s) => s.id)).toEqual(['cc-1']);
+  });
 });
 
 describe('buildActiveModel', () => {

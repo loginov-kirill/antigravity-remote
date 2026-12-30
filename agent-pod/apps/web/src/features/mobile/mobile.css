@@ -913,3 +913,30 @@
 .m-bar-check[data-state='failed'] {
   color: var(--pod-error);
 }
+
+.m-engines {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 8px;
+  flex-shrink: 0;
+}
+.m-engine-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  color: var(--sb-ink-secondary);
+  font-size: 12px;
+  font-weight: 550;
+}
+.m-engine-pill.active {
+  background: var(--sb-surface-elevated);
+  border-color: var(--sb-border-strong);
+  color: var(--sb-ink);
+}

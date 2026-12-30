@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Id, ReviewNote } from '@pod/protocol';
+import type { EngineFilter, Id, ReviewNote, SessionEngine } from '@pod/protocol';
 
 /** Tabs of the panel on the right of the chat. All are scoped to the session's workspace. */
 export type RightTab = 'review' | 'files' | 'terminal' | 'preview' | 'setup';
@@ -20,7 +20,7 @@ export type SettingsSection = 'general' | 'remote' | 'notifications' | 'about';
 /** At most one dialog is open at a time. `DialogHost` renders it. */
 export type DialogState =
   | null
-  | { kind: 'new-session'; projectId?: Id; workspaceId?: Id }
+  | { kind: 'new-session'; projectId?: Id; workspaceId?: Id; engine?: SessionEngine }
   | { kind: 'add-project' }
   | { kind: 'new-workspace'; projectId: Id }
   | { kind: 'import-sessions'; projectId: Id }
@@ -48,6 +48,10 @@ export interface QuoteNote {
 export interface UiState {
   selectedSessionId: Id | null;
   view: MainView;
+  /** Filter sessions by engine in the sidebar, fleet and phone lists. */
+  engineFilter: EngineFilter;
+  /** Last engine explicitly picked in New Session. */
+  preferredEngine: SessionEngine;
 
   sidebarCollapsed: boolean;
   sidebarWidth: number;
@@ -83,6 +87,8 @@ export interface UiState {
 
   setSelectedSession(id: Id | null): void;
   setView(view: MainView): void;
+  setEngineFilter(filter: EngineFilter): void;
+  setPreferredEngine(engine: SessionEngine): void;
   toggleSidebar(): void;
   setSidebarWidth(width: number): void;
   setSidebarDrawer(open: boolean): void;
@@ -122,6 +128,8 @@ export const useUi = create<UiState>()(
     (set) => ({
       selectedSessionId: null,
       view: 'session',
+      engineFilter: 'all',
+      preferredEngine: 'claude',
       sidebarCollapsed: false,
       sidebarWidth: 272,
       sidebarDrawerOpen: false,
@@ -142,6 +150,8 @@ export const useUi = create<UiState>()(
 
       setSelectedSession: (id) => set({ selectedSessionId: id }),
       setView: (view) => set({ view }),
+      setEngineFilter: (engineFilter) => set({ engineFilter }),
+      setPreferredEngine: (preferredEngine) => set({ preferredEngine }),
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setSidebarWidth: (width) => set({ sidebarWidth: clamp(Math.round(width), SIDEBAR_MIN, SIDEBAR_MAX) }),
       setSidebarDrawer: (open) => set({ sidebarDrawerOpen: open }),
@@ -212,6 +222,8 @@ export const useUi = create<UiState>()(
       partialize: (s) => ({
         selectedSessionId: s.selectedSessionId,
         view: s.view,
+        engineFilter: s.engineFilter,
+        preferredEngine: s.preferredEngine,
         sidebarCollapsed: s.sidebarCollapsed,
         sidebarWidth: s.sidebarWidth,
         rightOpen: s.rightOpen,

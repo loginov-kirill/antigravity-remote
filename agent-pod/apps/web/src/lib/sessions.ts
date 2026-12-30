@@ -1,5 +1,6 @@
 import {
   phaseRank,
+  type EngineFilter,
   type EpochMs,
   type Id,
   type Project,
@@ -121,13 +122,21 @@ export type SidebarSettings = Pick<
   'sidebarSessionsPerProject' | 'sidebarGroupAutomations' | 'sidebarSessionSort' | 'sidebarProjectSort'
 >;
 
+/** Whether a session belongs to the active engine filter. */
+export function matchesEngine(session: Pick<Session, 'engine'>, filter: EngineFilter = 'all'): boolean {
+  if (filter === 'all') return true;
+  return (session.engine ?? 'claude') === filter;
+}
+
 export function buildSidebarModel(input: {
   projects: Project[];
   sessions: Session[];
   settings: SidebarSettings;
   selectedSessionId: Id | null;
+  engineFilter?: EngineFilter;
 }): SidebarModel {
-  const { projects, sessions, settings, selectedSessionId } = input;
+  const { projects, sessions, settings, selectedSessionId, engineFilter = 'all' } = input;
+  const filteredSessions = engineFilter === 'all' ? sessions : sessions.filter((s) => matchesEngine(s, engineFilter));
   const limit = Math.max(1, settings.sidebarSessionsPerProject);
   const sessionOrder = SESSION_ORDER[settings.sidebarSessionSort];
   const projectOrder = PROJECT_ORDER[settings.sidebarProjectSort];
@@ -139,7 +148,7 @@ export function buildSidebarModel(input: {
   const regular = new Map<Id, Session[]>();
   const automated = new Map<Id, Session[]>();
 
-  for (const session of sessions) {
+  for (const session of filteredSessions) {
     if (session.archived) {
       archived.push(session);
       continue;
@@ -202,12 +211,12 @@ export interface ActiveModel {
   recent: Session[];
 }
 
-export function buildActiveModel(sessions: Session[], recentLimit = 40): ActiveModel {
+export function buildActiveModel(sessions: Session[], recentLimit = 40, engineFilter: EngineFilter = 'all'): ActiveModel {
   const active: Session[] = [];
   const completed: Session[] = [];
   const recent: Session[] = [];
   for (const session of sessions) {
-    if (session.archived) continue;
+    if (session.archived || !matchesEngine(session, engineFilter)) continue;
     if (session.phase === 'waiting' || session.phase === 'error' || session.phase === 'running') active.push(session);
     else if (session.phase === 'completed') completed.push(session);
     else recent.push(session);

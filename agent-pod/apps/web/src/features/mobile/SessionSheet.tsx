@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, CheckCheck, Download, Pencil, Pin, PinOff, SquareTerminal, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowRightLeft, CheckCheck, Download, Orbit, Pencil, Pin, PinOff, SquareTerminal, Trash2 } from 'lucide-react';
 import type { Id } from '@pod/protocol';
 import { LabelPicker } from '../../components/LabelPicker.tsx';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { deleteSession, exportSession, markRead, renameSession, setArchived, setLabel, togglePin } from '../../lib/actions.ts';
-import { useProject, useSession } from '../../state/store.ts';
+import { useData, useProject, useSession } from '../../state/store.ts';
+import { handoffSession, openInAntigravity } from '../antigravity/actions.ts';
 import { Sheet } from './Sheet.tsx';
 
 export interface SessionSheetProps {
@@ -39,6 +40,7 @@ function Action({ icon, label, danger, armed, disabled, onSelect }: ActionProps)
 export function SessionSheet({ sessionId, onClose, onOpenCli, openLabel }: SessionSheetProps) {
   const session = useSession(sessionId);
   const project = useProject(session?.projectId);
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -127,9 +129,29 @@ export function SessionSheet({ sessionId, onClose, onOpenCli, openLabel }: Sessi
               disabled={session.phase !== 'completed'}
               onSelect={() => run(() => markRead(session.id))}
             />
-            {onOpenCli ? (
-              <Action icon={<SquareTerminal size={17} />} label={openLabel ?? 'Open in Claude Code CLI'} onSelect={() => run(onOpenCli)} />
-            ) : null}
+            {session.engine === 'antigravity' ? (
+              <>
+                <Action icon={<Orbit size={17} />} label="Open in Antigravity" onSelect={() => run(() => openInAntigravity(session.id))} />
+                <Action
+                  icon={<ArrowRightLeft size={17} />}
+                  label="Continue in Claude Code"
+                  onSelect={() => run(() => handoffSession(session.id, 'claude'))}
+                />
+              </>
+            ) : (
+              <>
+                {onOpenCli ? (
+                  <Action icon={<SquareTerminal size={17} />} label={openLabel ?? 'Open in Claude Code CLI'} onSelect={() => run(onOpenCli)} />
+                ) : null}
+                {antigravityFound ? (
+                  <Action
+                    icon={<Orbit size={17} />}
+                    label="Continue in Antigravity"
+                    onSelect={() => run(() => handoffSession(session.id, 'antigravity'))}
+                  />
+                ) : null}
+              </>
+            )}
             <Action icon={<Download size={17} />} label="Export as Markdown" onSelect={() => run(() => exportSession(session.id))} />
             <Action
               icon={session.archived ? <ArchiveRestore size={17} /> : <Archive size={17} />}

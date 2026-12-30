@@ -22,6 +22,7 @@ import type {
   FileDiff,
   FileEntry,
   GitStatus,
+  HandoffSessionBody,
   Id,
   ImportableSession,
   ListeningPort,
@@ -188,6 +189,7 @@ export const api = {
     attachment: (id: Id, attachmentId: Id) =>
       get<AttachmentContent>(`/sessions/${id}/attachments/${attachmentId}`),
     exportMarkdown: (id: Id) => requestText(`/sessions/${id}/export`),
+    handoff: (id: Id, body: HandoffSessionBody) => post<Session>(`/sessions/${id}/handoff`, body),
   },
   comparisons: {
     create: (body: CreateComparisonBody) => post<ComparisonResult>('/comparisons', body),
@@ -203,8 +205,10 @@ export const api = {
   antigravity: {
     status: () => get<AntigravityInfo>('/antigravity/status'),
     rescan: () => post<AntigravityInfo>('/antigravity/rescan'),
+    launch: () => post<AntigravityInfo>('/antigravity/launch'),
     models: () => get<ModelInfo[]>('/antigravity/models'),
     commands: () => get<SlashCommandInfo[]>('/antigravity/commands'),
+    environment: (workspaceId?: Id) => get<ClaudeEnvironment>('/antigravity/environment', { workspaceId }),
     open: (id: Id) => post<Ok>(`/antigravity/sessions/${id}/open`),
   },
   claude: {

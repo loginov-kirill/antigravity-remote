@@ -1,7 +1,8 @@
 import { memo, useMemo } from 'react';
-import { ChevronDown, Search, SquarePen } from 'lucide-react';
-import type { Id } from '@pod/protocol';
+import { ChevronDown, Orbit, Search, SquarePen } from 'lucide-react';
+import { ENGINE_FILTERS, type Id } from '@pod/protocol';
 import { AnalyticsScreen } from '../analytics/AnalyticsScreen.tsx';
+import { matchesEngine } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
 import { ui, useUi, type MobileTab } from '../../state/ui.ts';
 import { ActiveTab } from './ActiveTab.tsx';
@@ -24,10 +25,15 @@ const TABS: readonly { id: MobileTab; label: string }[] = [
 /** The phone's home: the host pill, the three-way switch and the list under it. */
 export const ListScreen = memo(function ListScreen({ onOpen, onMenu, onHost, onManageAutomations }: ListScreenProps) {
   const tab = useUi((s) => s.mobileTab);
+  const engineFilter = useUi((s) => s.engineFilter);
   const hostName = useData((s) => s.host?.name ?? 'Pod');
   const online = useData((s) => s.connection === 'online');
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
   const sessions = useData((s) => s.sessions);
-  const counts = useMemo(() => tabCounts(Object.values(sessions)), [sessions]);
+  const counts = useMemo(
+    () => tabCounts(Object.values(sessions).filter((s) => matchesEngine(s, engineFilter))),
+    [sessions, engineFilter],
+  );
 
   return (
     <>
@@ -84,6 +90,23 @@ export const ListScreen = memo(function ListScreen({ onOpen, onMenu, onHost, onM
           ))}
         </div>
       </div>
+
+      {antigravityFound && tab !== 'analytics' ? (
+        <div className="m-engines" role="group" aria-label="Filter by agent">
+          {ENGINE_FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={engineFilter === item.id ? 'm-engine-pill active' : 'm-engine-pill'}
+              aria-pressed={engineFilter === item.id}
+              onClick={() => ui().setEngineFilter(item.id)}
+            >
+              {item.id === 'antigravity' ? <Orbit size={12} aria-hidden="true" /> : null}
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {tab === 'analytics' ? (
         <div className="m-fill" id="m-tabpanel" role="tabpanel" aria-labelledby="m-tab-analytics">

@@ -4,8 +4,9 @@ import type { AssistantItem, Attachment, Id, NoticeItem, ResultItem, Session, Us
 import { guard } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
 import { baseName, formatBytes } from '../../lib/format.ts';
-import { useProject, useWorkspace } from '../../state/store.ts';
+import { useData, useProject, useWorkspace } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
+import { handoffSession } from '../antigravity/actions.ts';
 import { useAttachmentPicture } from './attachments.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { resultLine, workspaceLabel } from './format.ts';
@@ -136,9 +137,18 @@ export interface ErrorCardProps {
 
 export function ErrorCard({ sessionId, text, canRetry }: ErrorCardProps) {
   const [busy, setBusy] = useState(false);
+  const engine = useData((s) => s.sessions[sessionId]?.engine ?? 'claude');
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
+  const otherEngine = engine === 'antigravity' ? 'claude' : antigravityFound ? 'antigravity' : null;
   const retry = async () => {
     setBusy(true);
     await guard(api.sessions.retry(sessionId), 'Could not retry');
+    setBusy(false);
+  };
+  const handoff = async () => {
+    if (!otherEngine) return;
+    setBusy(true);
+    await handoffSession(sessionId, otherEngine);
     setBusy(false);
   };
   return (
@@ -150,6 +160,11 @@ export function ErrorCard({ sessionId, text, canRetry }: ErrorCardProps) {
       <div className="chat-error-text">{text}</div>
       <div className="chat-error-actions">
         <CopyButton className="btn sm ghost" label="Copy error" text="Copy error" size={12} getText={() => text} />
+        {otherEngine ? (
+          <button type="button" className="btn sm sec" disabled={busy} onClick={() => void handoff()}>
+            {otherEngine === 'antigravity' ? 'Continue in Antigravity' : 'Continue in Claude Code'}
+          </button>
+        ) : null}
         {canRetry ? (
           <button type="button" className="btn sm" disabled={busy} onClick={() => void retry()}>
             <RotateCcw size={12} />

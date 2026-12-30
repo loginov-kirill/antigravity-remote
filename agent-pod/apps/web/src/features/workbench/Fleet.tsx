@@ -1,15 +1,15 @@
 import { memo, useMemo } from 'react';
 import clsx from 'clsx';
-import { CircleCheck, CircleX, Clock, FolderPlus, GitBranch, Inbox, Plus } from 'lucide-react';
+import { CircleCheck, CircleX, Clock, FolderPlus, GitBranch, Inbox, Orbit, Plus } from 'lucide-react';
 import { phaseRank, relativeTime, type Id, type PendingRequest, type Session, type SessionPhase } from '@pod/protocol';
 import { ContextRing } from '../../components/ContextRing.tsx';
 import { PhaseIndicator } from '../../components/PhaseIndicator.tsx';
 import { selectSession } from '../../lib/actions.ts';
 import { formatCost, formatDuration } from '../../lib/format.ts';
 import { useNow } from '../../lib/hooks.ts';
-import { runStartedAt } from '../../lib/sessions.ts';
+import { matchesEngine, runStartedAt } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
-import { ui } from '../../state/ui.ts';
+import { ui, useUi } from '../../state/ui.ts';
 import { describeRequest } from '../chat/RequestCards.tsx';
 import { progressLabel, showTodos, todoProgress } from '../chat/todos.ts';
 
@@ -84,6 +84,7 @@ const FleetCard = memo(function FleetCard({ session, request, now }: CardProps) 
     >
       <div className="fleet-card-head">
         <PhaseIndicator phase={session.phase} size={8} />
+        {session.engine === 'antigravity' ? <Orbit size={12} className="sb-row-engine" aria-label="Antigravity" /> : null}
         <span className="fleet-card-title truncate">{session.title || 'Untitled session'}</span>
         {session.comparisonId ? (
           <span className="tint-pill cmp-pill" title="One run of a comparison">
@@ -169,8 +170,12 @@ function RecentRow({ session, now }: { session: Session; now: number }) {
 export function Fleet() {
   const sessions = useData((s) => s.sessions);
   const requests = useData((s) => s.requests);
+  const engineFilter = useUi((s) => s.engineFilter);
   const now = useNow(1_000);
-  const all = useMemo(() => Object.values(sessions), [sessions]);
+  const all = useMemo(
+    () => Object.values(sessions).filter((session) => matchesEngine(session, engineFilter)),
+    [sessions, engineFilter],
+  );
   const live = useMemo(() => fleetOrder(all), [all]);
   const counts = useMemo(() => fleetCounts(all), [all]);
   const recent = useMemo(

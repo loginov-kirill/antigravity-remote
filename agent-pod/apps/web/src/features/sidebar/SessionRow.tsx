@@ -6,7 +6,7 @@ import type {
   SyntheticEvent,
 } from 'react';
 import { clsx } from 'clsx';
-import { Archive, ArchiveRestore, GitBranch, MailOpen, Orbit, Pencil, Pin, PinOff, Tag, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowRightLeft, GitBranch, MailOpen, Orbit, Pencil, Pin, PinOff, Tag, Trash2 } from 'lucide-react';
 import { relativeTime, type Id } from '@pod/protocol';
 import { LabelPicker } from '../../components/LabelPicker.tsx';
 import type { MenuEntry } from '../../components/Menu.tsx';
@@ -22,6 +22,7 @@ import {
   togglePin,
 } from '../../lib/actions.ts';
 import { useData, useSession } from '../../state/store.ts';
+import { handoffSession, openInAntigravity } from '../antigravity/actions.ts';
 import { NowContext } from './hooks.ts';
 import { SidebarMenu } from './SidebarMenu.tsx';
 
@@ -117,6 +118,7 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
     const workspace = workspaceId ? s.workspaces[workspaceId] : undefined;
     return workspace?.kind === 'worktree' ? workspace.name : null;
   });
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
 
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -203,9 +205,24 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
     if (phase === 'completed') {
       items.push({ label: 'Mark as read', icon: <MailOpen />, onSelect: () => void markRead(id) });
     }
+    const isAg = session.engine === 'antigravity';
     items.push(
       { label: 'Label', icon: <Tag />, onSelect: () => setLabelAnchor(labelRef.current) },
       { type: 'separator' },
+    );
+    if (isAg) {
+      items.push(
+        { label: 'Open in Antigravity', icon: <Orbit />, onSelect: () => void openInAntigravity(id) },
+        { label: 'Continue in Claude Code', icon: <ArrowRightLeft />, onSelect: () => void handoffSession(id, 'claude') },
+        { type: 'separator' },
+      );
+    } else if (antigravityFound) {
+      items.push(
+        { label: 'Continue in Antigravity', icon: <Orbit />, onSelect: () => void handoffSession(id, 'antigravity') },
+        { type: 'separator' },
+      );
+    }
+    items.push(
       { label: 'Archive', icon: <Archive />, onSelect: () => void setArchived(id, true) },
       remove,
     );

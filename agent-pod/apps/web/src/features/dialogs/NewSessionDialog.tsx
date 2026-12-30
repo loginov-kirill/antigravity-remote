@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { File as FileIcon, Folder, FolderGit2, FolderPlus, GitBranch, Paperclip, X } from 'lucide-react';
+import { File as FileIcon, Folder, FolderGit2, FolderPlus, GitBranch, Paperclip, Play, X } from 'lucide-react';
 import type { Effort, Id, SessionEngine } from '@pod/protocol';
 import { Dialog } from '../../components/Dialog.tsx';
 import { ModelPicker } from '../../components/ModelPicker.tsx';
 import { PermissionPicker } from '../../components/PermissionPicker.tsx';
+import { launchAntigravity } from '../antigravity/actions.ts';
 import { attachFiles, EMPTY_ATTACHMENTS, NEW_SESSION_DRAFT, usePendingAttachments } from '../chat/attachments.ts';
 import { createSession } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
@@ -29,16 +30,31 @@ import { Field, Segmented, SelectField, type SegmentedOption } from './parts.tsx
 export interface NewSessionDialogProps {
   projectId?: Id;
   workspaceId?: Id;
+  engine?: SessionEngine;
 }
 
-export function NewSessionDialog({ projectId: requestedProjectId, workspaceId: requestedWorkspaceId }: NewSessionDialogProps) {
+export function NewSessionDialog({
+  projectId: requestedProjectId,
+  workspaceId: requestedWorkspaceId,
+  engine: requestedEngine,
+}: NewSessionDialogProps) {
   const projectsMap = useData((s) => s.projects);
   const workspacesMap = useData((s) => s.workspaces);
   const settings = useData((s) => s.settings);
   const antigravity = useData((s) => s.host?.antigravity ?? null);
   const projects = useMemo(() => sortProjects(Object.values(projectsMap).filter(isUserProject)), [projectsMap]);
-  // Antigravity is offered once its data folder is on this machine. Claude Code stays the default.
-  const [engine, setEngine] = useState<SessionEngine>('claude');
+  // Default to explicit dialog request, active filter, open session engine, or last user choice.
+  const [engine, setEngineState] = useState<SessionEngine>(() => {
+    if (requestedEngine) return requestedEngine;
+    const u = ui();
+    if (u.engineFilter !== 'all') return u.engineFilter;
+    const active = u.selectedSessionId ? data().sessions[u.selectedSessionId] : undefined;
+    return active?.engine ?? u.preferredEngine ?? 'claude';
+  });
+  const setEngine = (next: SessionEngine) => {
+    setEngineState(next);
+    ui().setPreferredEngine(next);
+  };
   const foreign = engine === 'antigravity' && Boolean(antigravity?.found);
 
   const [chosenProjectId, setChosenProjectId] = useState<Id | null>(() =>
@@ -70,8 +86,14 @@ export function NewSessionDialog({ projectId: requestedProjectId, workspaceId: r
   );
   // Once someone picked a model or mode here, switching the project must not undo it.
   const optionsTouched = useRef(false);
-  // The app's models are not Claude's: its pick lives apart and is never remembered on the project.
-  const [agOptions, setAgOptions] = useState<{ model: string | null; effort: Effort | null }>({ model: null, effort: null });
+  const agOptionsTouched = useRef(false);
+  const [agOptions, setAgOptions] = useState<{ model: string | null; effort: Effort | null }>(() => {
+    const initial = chosenProjectId ? data().projects[chosenProjectId] : undefined;
+    return {
+      model: initial?.defaultAntigravityModel ?? null,
+      effort: initial?.defaultAntigravityEffort ?? null,
+    };
+  });
   const [busy, setBusy] = useState(false);
   const attachments = usePendingAttachments((s) => s.bySession[NEW_SESSION_DRAFT] ?? EMPTY_ATTACHMENTS);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -119,6 +141,12 @@ export function NewSessionDialog({ projectId: requestedProjectId, workspaceId: r
     setExistingId(null);
     setBaseBranch(null);
     if (!optionsTouched.current) setOptions(sessionOptionDefaults(next, settings));
+    if (!agOptionsTouched.current) {
+      setAgOptions({
+        model: next?.defaultAntigravityModel ?? null,
+        effort: next?.defaultAntigravityEffort ?? null,
+      });
+    }
   };
 
   const start = async () => {
@@ -247,6 +275,14 @@ export function NewSessionDialog({ projectId: requestedProjectId, workspaceId: r
             onChange={setEngine}
             ariaLabel="Agent"
           />
+          {foreign && !antigravity.running ? (
+            <div style={{ marginTop: 8 }}>
+              <button type="button" className="btn sm sec" onClick={() => void launchAntigravity()}>
+                <Play size={12} aria-hidden="true" />
+                Launch Antigravity
+              </button>
+            </div>
+          ) : null}
         </Field>
       ) : null}
 
@@ -394,6 +430,7 @@ export function NewSessionDialog({ projectId: requestedProjectId, workspaceId: r
             disabled={busy}
             onChange={(next) => {
               if (foreign) {
+                agOptionsTouched.current = true;
                 setAgOptions(next);
                 return;
               }

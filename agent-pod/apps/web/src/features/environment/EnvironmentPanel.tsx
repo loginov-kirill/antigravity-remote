@@ -1,10 +1,11 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { ChevronRight, RefreshCw, TriangleAlert } from 'lucide-react';
-import type { ClaudeEnvironment, Id } from '@pod/protocol';
+import { ChevronRight, Orbit, RefreshCw, TriangleAlert } from 'lucide-react';
+import type { ClaudeEnvironment, Id, SessionEngine } from '@pod/protocol';
 import { api } from '../../lib/api.ts';
 import { useAsync } from '../../lib/hooks.ts';
 import { useData } from '../../state/store.ts';
+import { useUi } from '../../state/ui.ts';
 import './environment.css';
 
 /** The groups of the panel, in the order they appear. */
@@ -47,6 +48,14 @@ const SourcePill = memo(function SourcePill({ source }: { source: string | null 
 
 function EnvironmentPanelInner({ workspaceId }: { workspaceId: Id }) {
   const path = useData((s) => s.workspaces[workspaceId]?.path ?? '');
+  const selectedSessionId = useUi((s) => s.selectedSessionId);
+  const sessionEngine = useData((s) => (selectedSessionId ? (s.sessions[selectedSessionId]?.engine ?? 'claude') : 'claude'));
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
+  const [engine, setEngine] = useState<SessionEngine>(sessionEngine);
+  useEffect(() => {
+    setEngine(sessionEngine);
+  }, [sessionEngine]);
+
   const [open, setOpen] = useState<Record<GroupId, boolean>>({
     skills: true,
     mcp: true,
@@ -59,8 +68,8 @@ function EnvironmentPanelInner({ workspaceId }: { workspaceId: Id }) {
   });
   const toggle = (id: GroupId) => setOpen((state) => ({ ...state, [id]: !state[id] }));
   const { data, error, loading, reload } = useAsync<ClaudeEnvironment>(
-    () => api.claude.environment(workspaceId),
-    [workspaceId],
+    () => (engine === 'antigravity' ? api.antigravity.environment(workspaceId) : api.claude.environment(workspaceId)),
+    [workspaceId, engine],
   );
 
   if (error && !data) {
@@ -74,21 +83,43 @@ function EnvironmentPanelInner({ workspaceId }: { workspaceId: Id }) {
   if (!data) return <div className="env-root env-loading">{loading ? 'Reading the setup' : ''}</div>;
 
   const live = data.source === 'live';
+  const isAg = engine === 'antigravity';
   return (
     <div className="env-root">
       <header className="env-bar">
         <div className="env-bar-main truncate" title={data.cwd || path}>
           <span className={clsx('dot', live ? 'env-dot-live' : 'env-dot-disk')} aria-hidden="true" />
-          {live ? `Claude Code ${data.claudeVersion ?? ''}`.trim() : 'From the config files'}
-          {live && data.model ? <span className="env-bar-sub">{data.model}</span> : null}
+          {isAg ? 'Antigravity' : live ? `Claude Code ${data.claudeVersion ?? ''}`.trim() : 'From the config files'}
+          {data.model ? <span className="env-bar-sub truncate">{data.model}</span> : null}
         </div>
+        {antigravityFound ? (
+          <div className="env-engines" role="group" aria-label="Agent harness">
+            <button
+              type="button"
+              className={clsx('env-engine-btn', !isAg && 'active')}
+              aria-pressed={!isAg}
+              onClick={() => setEngine('claude')}
+            >
+              Claude
+            </button>
+            <button
+              type="button"
+              className={clsx('env-engine-btn', isAg && 'active')}
+              aria-pressed={isAg}
+              onClick={() => setEngine('antigravity')}
+            >
+              <Orbit size={11} aria-hidden="true" />
+              AGY
+            </button>
+          </div>
+        ) : null}
         <button type="button" className="icon-btn sm" title="Read again" aria-label="Read again" onClick={reload}>
           <RefreshCw size={13} className={clsx(loading && 'env-spin')} />
         </button>
       </header>
 
       <div className="env-scroll">
-        {!live ? (
+        {!live && !isAg ? (
           <p className="env-note">
             No session has run here yet. These are the skills, servers and hooks the files on disk declare; a running
             session reports what actually loaded.
@@ -183,7 +214,14 @@ function EnvironmentPanelInner({ workspaceId }: { workspaceId: Id }) {
           </ul>
         </Group>
 
-        <Group id="memory" title="Memory files" count={data.memoryFiles.length} open={open.memory} onToggle={toggle} empty="No CLAUDE.md in effect.">
+        <Group
+          id="memory"
+          title={isAg ? 'Rule files' : 'Memory files'}
+          count={data.memoryFiles.length}
+          open={open.memory}
+          onToggle={toggle}
+          empty={isAg ? 'No GEMINI.md or AGENTS.md in effect.' : 'No CLAUDE.md in effect.'}
+        >
           <ul className="env-list">
             {data.memoryFiles.map((file) => (
               <li key={file} className="env-item">

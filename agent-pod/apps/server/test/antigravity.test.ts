@@ -534,4 +534,98 @@ describe('antigravity mirror', () => {
     expect(agSessions(app)).toHaveLength(0);
     expect(manager.info().mirrored).toBe(0);
   });
+
+  it('remembers per-project Antigravity model and effort, serves workspace setup, and hands off across engines', async () => {
+    const { app, f, bridge, manager } = await boot();
+    fs.writeFileSync(path.join(f.workspace, 'GEMINI.md'), '# Project rules\n');
+    await manager.scan();
+
+    const project = await app.ctx.services.worktrees.ensureProject(f.workspace);
+    const workspace = await app.ctx.services.worktrees.ensureMainWorkspace(project.id);
+
+    const first = await app.call<Session>('POST', '/api/sessions', {
+      engine: 'antigravity',
+      projectId: project.id,
+      prompt: 'First task',
+      model: 'Gemini Carbon',
+      effort: 'high',
+    });
+    expect(first.status).toBe(200);
+    expect(app.ctx.db.projects.require(project.id).defaultAntigravityModel).toBe('Gemini Carbon');
+    expect(app.ctx.db.projects.require(project.id).defaultAntigravityEffort).toBe('high');
+
+    // A second Antigravity session in the same project inherits the remembered model & effort.
+    bridge.nextConversationId = 'c0000000-0000-4000-8000-00000000new2';
+    const second = await app.call<Session>('POST', '/api/sessions', {
+      engine: 'antigravity',
+      projectId: project.id,
+      prompt: 'Second task',
+    });
+    expect(second.status).toBe(200);
+    expect(second.body.model).toBe('Gemini Carbon');
+    expect(second.body.effort).toBe('high');
+    expect(bridge.created[1]?.model).toBe('Gemini Carbon (High)');
+
+    // Antigravity Setup route surfaces GEMINI.md and built-in subagents.
+    const env = await app.call<{ memoryFiles: string[]; agents: { name: string }[] }>(
+      'GET',
+      `/api/antigravity/environment?workspaceId=${workspace.id}`,
+    );
+    expect(env.status).toBe(200);
+    expect(env.body.memoryFiles).toContain(path.join(f.workspace, 'GEMINI.md'));
+    expect(env.body.agents.map((a) => a.name)).toContain('research');
+
+    // Handing off a Claude Code session into Antigravity carries recent turns into the same workspace.
+    const claudeSession: Session = {
+      id: 'ses_claude_src',
+      projectId: project.id,
+      workspaceId: workspace.id,
+      title: 'Refactor auth',
+      titleSource: 'user',
+      claudeSessionId: '00000000-1111-2222-3333-444444444444',
+      engine: 'claude',
+      phase: 'error',
+      activity: null,
+      subagentCount: 0,
+      pendingRequestCount: 0,
+      label: null,
+      labelUpdatedAt: 0,
+      pinned: false,
+      archived: false,
+      model: null,
+      effort: null,
+      permissionMode: 'default',
+      origin: 'user',
+      automationId: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: null,
+      turnStartedAt: null,
+      lastStartedAt: Date.now(),
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costUsd: 0, turns: 1, contextFill: null },
+      queue: [],
+      lastAnswerPreview: null,
+      lastError: 'Rate limit reached',
+      transcriptLength: 1,
+      todos: [],
+    };
+    app.ctx.db.sessions.upsert(claudeSession);
+    app.ctx.db.transcripts.append(claudeSession.id, {
+      id: 'msg_1',
+      ts: Date.now(),
+      kind: 'user',
+      text: 'Split the token middleware into its own file',
+      attachments: [],
+    });
+
+    bridge.nextConversationId = 'c0000000-0000-4000-8000-00000000new3';
+    const handedOff = await app.call<Session>('POST', `/api/sessions/${claudeSession.id}/handoff`, {
+      targetEngine: 'antigravity',
+    });
+    expect(handedOff.status).toBe(200);
+    expect(handedOff.body.engine).toBe('antigravity');
+    expect(handedOff.body.projectId).toBe(project.id);
+    expect(bridge.created[2]?.text).toContain('Split the token middleware into its own file');
+    expect(bridge.created[2]?.text).toContain('Rate limit reached');
+  });
 });

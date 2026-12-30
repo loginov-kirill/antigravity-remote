@@ -5,7 +5,7 @@ import { markAllRead } from '../../lib/actions.ts';
 import { useNow } from '../../lib/hooks.ts';
 import { buildActiveModel } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
-import { ui } from '../../state/ui.ts';
+import { ui, useUi } from '../../state/ui.ts';
 import { InboxList } from '../inbox/InboxList.tsx';
 import { rowTime } from './lists.ts';
 import { SessionRow } from './SessionRow.tsx';
@@ -38,8 +38,9 @@ function Section({ title, tone, action, children }: SectionProps) {
 export const ActiveTab = memo(function ActiveTab({ onOpen, onMenu }: TabProps) {
   const sessions = useData((s) => s.sessions);
   const projects = useData((s) => s.projects);
+  const engineFilter = useUi((s) => s.engineFilter);
   const now = useNow();
-  const model = useMemo(() => buildActiveModel(Object.values(sessions)), [sessions]);
+  const model = useMemo(() => buildActiveModel(Object.values(sessions), 40, engineFilter), [sessions, engineFilter]);
 
   const rows = (list: Session[]) =>
     list.map((session) => (

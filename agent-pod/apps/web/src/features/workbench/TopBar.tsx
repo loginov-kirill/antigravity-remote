@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import {
   Archive,
   ArchiveRestore,
+  ArrowRightLeft,
   Copy,
   Download,
   Ellipsis,
@@ -41,7 +42,7 @@ import { formatCost, formatTokens, shortPath } from '../../lib/format.ts';
 import { hotkeyLabel } from '../../lib/hooks.ts';
 import { useData, useSession, useWorkspace } from '../../state/store.ts';
 import { ui, useUi } from '../../state/ui.ts';
-import { openInAntigravity } from '../antigravity/actions.ts';
+import { handoffSession, openInAntigravity } from '../antigravity/actions.ts';
 import { CheckPill } from '../checks/CheckPill.tsx';
 import { TodoList } from '../chat/TodoList.tsx';
 import { progressLabel, showTodos, todoProgress } from '../chat/todos.ts';
@@ -295,6 +296,7 @@ const SessionMenu = memo(function SessionMenu({
 }: MenuProps) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState<'menu' | 'label' | 'delete' | null>(null);
+  const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
   const close = () => setOpen(null);
 
   const items: MenuEntry[] = [
@@ -311,18 +313,36 @@ const SessionMenu = memo(function SessionMenu({
       onSelect: () => setOpen('label'),
     },
     { type: 'separator' },
-    engine === 'antigravity'
-      ? {
-          label: 'Open in Antigravity',
-          icon: <Orbit />,
-          onSelect: () => void openInAntigravity(sessionId),
-        }
-      : {
-          label: 'Open in Claude Code CLI',
-          icon: <SquareTerminal />,
-          disabled: !hasWorkspace,
-          onSelect: () => void openClaudeTerminal(workspaceId, sessionId),
-        },
+    ...(engine === 'antigravity'
+      ? [
+          {
+            label: 'Open in Antigravity',
+            icon: <Orbit />,
+            onSelect: () => void openInAntigravity(sessionId),
+          } satisfies MenuEntry,
+          {
+            label: 'Continue in Claude Code',
+            icon: <ArrowRightLeft />,
+            onSelect: () => void handoffSession(sessionId, 'claude'),
+          } satisfies MenuEntry,
+        ]
+      : [
+          {
+            label: 'Open in Claude Code CLI',
+            icon: <SquareTerminal />,
+            disabled: !hasWorkspace,
+            onSelect: () => void openClaudeTerminal(workspaceId, sessionId),
+          } satisfies MenuEntry,
+          ...(antigravityFound
+            ? [
+                {
+                  label: 'Continue in Antigravity',
+                  icon: <Orbit />,
+                  onSelect: () => void handoffSession(sessionId, 'antigravity'),
+                } satisfies MenuEntry,
+              ]
+            : []),
+        ]),
     {
       label: 'Compact context',
       icon: <Minimize2 />,

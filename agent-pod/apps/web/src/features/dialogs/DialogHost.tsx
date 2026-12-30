@@ -28,9 +28,10 @@ export function DialogHost() {
       if (!hasProjects) return <AddProjectDialog key="add-project" />;
       return (
         <NewSessionDialog
-          key={`new-session:${dialog.projectId ?? ''}:${dialog.workspaceId ?? ''}`}
+          key={`new-session:${dialog.projectId ?? ''}:${dialog.workspaceId ?? ''}:${dialog.engine ?? ''}`}
           projectId={dialog.projectId}
           workspaceId={dialog.workspaceId}
+          engine={dialog.engine}
         />
       );
     case 'add-project':

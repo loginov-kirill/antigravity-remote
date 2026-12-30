@@ -752,3 +752,67 @@
   color: var(--pod-info);
   opacity: 0.85;
 }
+
+/* Compact 3-way engine filter under "New session": All · Claude · Antigravity */
+.sb-engines {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin: 0 6px 4px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+}
+.sb-engine-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--sb-ink-muted);
+  font-size: 11px;
+  font-weight: 540;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-engine-btn:hover {
+  color: var(--sb-ink-secondary);
+}
+.sb-engine-btn.active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.sb-dock-ag {
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--sb-border);
+}
+.sb-dock-launch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  color: var(--sb-ink-secondary);
+  font-size: 10.5px;
+  font-weight: 560;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.sb-dock-launch:hover {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}

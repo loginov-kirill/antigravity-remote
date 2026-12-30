@@ -39,6 +39,32 @@
   font-size: 11px;
 }
 
+.env-engines {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  flex-shrink: 0;
+}
+.env-engine-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--sb-ink-muted);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+.env-engine-btn.active {
+  background: var(--sb-surface-elevated);
+  color: var(--sb-ink);
+}
+
 .env-dot-live {
   background: var(--pod-completed);
 }

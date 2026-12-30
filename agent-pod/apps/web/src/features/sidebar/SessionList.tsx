@@ -58,6 +58,7 @@ export function SessionList() {
   const sessions = useData((s) => s.sessions);
   const settings = useData((s) => s.settings);
   const selectedSessionId = useUi((s) => s.selectedSessionId);
+  const engineFilter = useUi((s) => s.engineFilter);
   // While Automations or Analytics fills the main area, no session is the one on screen.
   const sessionOnScreen = useUi((s) => s.view === 'session');
   const now = useNow();
@@ -75,8 +76,9 @@ export function SessionList() {
         sessions: Object.values(sessions),
         settings,
         selectedSessionId,
+        engineFilter,
       }),
-    [projects, sessions, settings, selectedSessionId],
+    [projects, sessions, settings, selectedSessionId, engineFilter],
   );
 
   const order = useMemo(

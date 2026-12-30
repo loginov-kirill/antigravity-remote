@@ -92,6 +92,7 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
   const projectSort = useData((s) => s.settings.sidebarProjectSort);
   const automationsOpen = useData((s) => s.settings.automationsExpanded);
   const selectedSessionId = useUi((s) => s.selectedSessionId);
+  const engineFilter = useUi((s) => s.engineFilter);
   const now = useNow();
   const [pinnedCollapsed, setPinnedCollapsed] = useStoredFlag('pod.mobile.pinnedCollapsed', false);
   const [archivedOpen, setArchivedOpen] = useState(false);
@@ -108,8 +109,9 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
           sidebarProjectSort: projectSort,
         },
         selectedSessionId,
+        engineFilter,
       }),
-    [projects, sessions, perProject, groupAutomations, sessionSort, projectSort, selectedSessionId],
+    [projects, sessions, perProject, groupAutomations, sessionSort, projectSort, selectedSessionId, engineFilter],
   );
 
   // Under the "Chats" heading the project name would only repeat the heading.
