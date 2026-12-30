@@ -195,7 +195,7 @@ describe('antigravity transcript parsing', () => {
     const resumed = mapTranscript(parseTranscript(lines(USER, PLANNER, failure, next)), { sessionId: 'ses_1', cwd: CWD, live: false });
     expect(resumed.lastError).toBeNull();
     const result = resumed.items.find((item) => item.kind === 'result');
-    expect(result).toMatchObject({ kind: 'result', ok: false, id: 'ag3r' });
+    expect(result).toMatchObject({ kind: 'result', ok: false, id: 'ag3r', durationMs: 8000 });
     expect(resumed.usage.turns).toBe(2);
   });
 

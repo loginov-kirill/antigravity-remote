@@ -436,6 +436,7 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
 
   for (const step of steps) {
     const ts = stepTime(step, lastTs ?? now);
+    const previousTs = lastTs;
     firstTs ??= ts;
     lastTs = ts;
     const id = `ag${step.step_index}`;
@@ -448,7 +449,8 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
             ts,
             kind: 'result',
             ok: !turnFailed,
-            durationMs: Math.max(0, (lastTs ?? ts) - turnStartedAt),
+            // Up to the last step of the turn, not up to the message that opens the next one.
+            durationMs: Math.max(0, (previousTs ?? ts) - turnStartedAt),
             costUsd: 0,
             numTurns: 1,
             errors: [],
@@ -653,6 +655,9 @@ export function itemPatch(before: TranscriptItem, after: NewTranscriptItem): Par
   }
   if ((before.kind === 'assistant' && after.kind === 'assistant') || (before.kind === 'thinking' && after.kind === 'thinking')) {
     return before.text !== after.text ? ({ text: after.text } as Partial<TranscriptItem>) : null;
+  }
+  if (before.kind === 'result' && after.kind === 'result') {
+    return before.durationMs !== after.durationMs ? ({ durationMs: after.durationMs } as Partial<TranscriptItem>) : null;
   }
   if (before.kind === 'notice' && after.kind === 'notice') {
     const patch: Partial<TranscriptItem> = {};
