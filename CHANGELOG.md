@@ -195,6 +195,24 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### Tooling and docs
 
+- **One-command install for anyone who is not a Swift developer.**
+  `scripts/install.sh`, runnable straight from `curl`, checks the macOS version,
+  the architecture, the Swift toolchain, the Antigravity store, the `claude` CLI
+  and Node, says plainly which of them is missing, then builds and installs
+  `/Applications/AntigravityHUD.app`. It refuses to replace a HUD that is
+  already running, because that process is the parent of the Claude Code
+  sessions it started, and points at `make -C antigravity-hud restart` instead.
+  The README Quick Start now leads with that line and is honest about the two
+  walls behind it: there is no App Store build, and a free personal signing team
+  expires an installed iPhone build after 7 days.
+- **A written plan for selling this.**
+  [docs/MONETIZATION_AND_DISTRIBUTION.md](docs/MONETIZATION_AND_DISTRIBUTION.md)
+  records where the money can come from and in what order: free and MIT for the
+  Mac HUD, the bridge, Pod and the cloud bridge, one $39 non-consumable unlock
+  for the iPhone and Watch app, no hosted relay and no subscription. It also
+  names the single hard gate, which is that no Apple Developer Program account
+  is connected yet, so there is currently no App Store, no TestFlight and no
+  notarized download.
 - **Ship a build to the iPhone over Wi-Fi or from another country.**
   `scripts/agy-phone-install.sh` and `make phone-status`, `phone-ship`,
   `phone-watch` and `phone-ota` cover three transports: the USB cable, Wi-Fi

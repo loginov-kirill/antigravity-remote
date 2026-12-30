@@ -15,7 +15,7 @@
     <a href="#why-antigravity-remote">Why We Built This</a> ·
     <a href="#native-screenshots">Screenshots</a> ·
     <a href="#architecture--security">Architecture &amp; Zero-QR Crypto</a> ·
-    <a href="#quick-start-60-seconds">Quick Start</a> ·
+    <a href="#quick-start">Quick Start</a> ·
     <a href="docs/ARCHITECTURE_AND_ENGINEERING.md">Systems Deep Dive</a>
   </p>
 </div>
@@ -122,29 +122,56 @@ Read the full deep dive in **[docs/ARCHITECTURE_AND_ENGINEERING.md](docs/ARCHITE
 
 ---
 
-## Quick Start (60 Seconds)
+## Quick Start
 
-### 1. Build & Launch the macOS HUD + Bridge
+### 1. Install the macOS HUD + Bridge
 
-Requirements: macOS 14.0+ on Apple Silicon (the HUD is built `arm64`-only), a Swift toolchain from Xcode or the Command Line Tools, and Google Antigravity installed. Claude Code support additionally needs the `claude` CLI installed and logged in.
+Requirements: macOS 14.0+ on Apple Silicon (the HUD is built `arm64`-only), a Swift toolchain from
+Xcode or the Command Line Tools (`xcode-select --install`), and Google Antigravity installed.
+The Claude Code engine additionally needs the `claude` CLI installed and logged in.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/loginov-kirill/antigravity-remote/main/scripts/install.sh | bash
+```
+
+The script checks the Mac, tells you plainly what is missing, builds the HUD, installs
+`/Applications/AntigravityHUD.app`, and launches it. It refuses to replace a HUD that is already
+running, because a running HUD is the parent of the Claude Code sessions it started. Use
+`make -C antigravity-hud restart` for that instead.
+
+From a checkout it builds the checkout; from anywhere else it clones into `~/antigravity-remote`
+first (override with `AGY_SRC`). To do it by hand:
 
 ```bash
 git clone https://github.com/loginov-kirill/antigravity-remote.git
 cd antigravity-remote/antigravity-hud
-
-# Compile and install /Applications/AntigravityHUD.app
-make install
-open /Applications/AntigravityHUD.app
+make install && open /Applications/AntigravityHUD.app
 ```
 
-Click the sparkles icon in your macOS Menu Bar (it turns into a speech bubble when an agent is waiting on you, and a check mark when everything is done) -> **Connect iPhone / QR Code...** (`cloudflared` is downloaded automatically if you enable Internet Access).
+Click the sparkles icon in your macOS Menu Bar (it turns into a speech bubble when an agent is
+waiting on you, and a check mark when everything is done) -> **Connect iPhone / QR Code...**
+(`cloudflared` is downloaded automatically if you enable Internet Access).
 
 ### 2. Build & Install the iOS + Apple Watch Apps
+
+There is no App Store build yet, so the phone and Watch apps are built from source in Xcode.
 
 1. Open `antigravity-watch/AntigravityWatch.xcodeproj` in Xcode.
 2. In **Signing & Capabilities**, select your Apple Developer / Personal Team for all five targets: `AntigravityRemote`, `AntigravityWidgets`, `AntigravityShare`, `AntigravityWatch`, and `AntigravityWatchWidgets`.
 3. Build and run `-configuration Release` onto your iPhone (and paired Apple Watch).
-4. On iPhone, either pick your Mac automatically under **Discovered Macs on Wi-Fi** (Bonjour) or scan the QR code from `AntigravityHUD` once — future cellular/Wi-Fi transitions and tunnel URL rotations reconnect automatically.
+4. On iPhone, either pick your Mac automatically under **Discovered Macs on Wi-Fi** (Bonjour) or scan the QR code from `AntigravityHUD` once: future cellular/Wi-Fi transitions and tunnel URL rotations reconnect automatically.
+
+On a free personal team an installed build stops launching after 7 days and has to be rebuilt. A
+paid Apple Developer Program membership raises that to a year.
+
+### 3. Optional: the Pod Web Cockpit
+
+Both runtimes in one window, on this Mac and on the phone. Needs Node 22+.
+
+```bash
+make pod        # builds the web app, then serves it on 127.0.0.1:7717
+make pod-pair   # prints the pairing link (it carries a secret token, treat it like a password)
+```
 
 ---
 
