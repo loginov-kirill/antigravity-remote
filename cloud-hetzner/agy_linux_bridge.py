@@ -200,7 +200,7 @@ def is_harness_authored_user_record(obj: Dict[str, Any]) -> bool:
 
 
 def action_hint_for_claude_tool(name: str) -> str:
-    """One line describing the newest tool call, so a running chat says more than "Working...."""
+    """One line describing the newest tool call, so a running chat says what it is busy with."""
     raw = (name or "").strip()
     if not raw:
         return ""
