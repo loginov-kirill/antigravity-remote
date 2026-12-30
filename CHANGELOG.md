@@ -1,0 +1,276 @@
+# Changelog
+
+All notable changes to Antigravity Remote are recorded here.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Entries are grouped by the part of the suite they affect: the iPhone app, the
+Apple Watch app, the macOS HUD, the cloud bridge, and the tooling.
+
+Releases are cut with `make release VERSION=x.y.z`. See
+[docs/RELEASING.md](docs/RELEASING.md).
+
+## [Unreleased]
+
+The headline change is that the suite drives two agent runtimes instead of one.
+Google Antigravity is still there, and the user's own installed Claude Code CLI
+is now a first-class second engine on the phone, the watch, the HUD and the
+cloud. The phone also stops depending on the Mac being awake.
+
+### iPhone
+
+- **Claude Code chats on the phone.** Start, resume and steer a real `claude`
+  session: live turns, thinking and tool calls, permission prompts,
+  `AskUserQuestion` choices and plan approvals, the Claude model and effort
+  picker, permission mode, attachments, dictation, and the account's 5 hour and
+  7 day rate limit windows.
+- **One-tap handoff between engines.** "Continue in Claude Code" and "Continue
+  in Antigravity" carry a conversation across runtimes, and the same button
+  appears on an error card.
+- **Engine badge and filter.** Every chat row says which runtime it runs on, the
+  list filters down to one engine, and recent and archived pages are paged per
+  engine.
+- **Automatic fallback to the 24/7 cloud bridge when the Mac is asleep.** The
+  phone learns the cloud address by itself from the Mac's status, the pairing
+  QR or the encrypted beacon. On a timeout or a 502, 503, 504 or 530 it moves
+  status, streaming, new chats, sending, voice and uploads over to the cloud,
+  shows a banner that names the Mac-only capabilities that are paused, and
+  hands control back the moment the Mac wakes.
+- **Plain-language turn summaries.** A chat row now leads with a TL;DR of what
+  the agent actually did and an explicit Action Needed line, instead of the raw
+  name of the last tool. Code, file paths, git output and test-runner noise are
+  stripped out of the summary.
+- **In-chat triage.** Mark a chat done or put a colour label on it from a slim
+  bar inside the chat, and the Done state now syncs last-writer-wins across
+  phone, watch, HUD and the desktop sidebar instead of being a local flag.
+- **Dictation anywhere in the composer.** The mic stays available with text or
+  files already staged, finishing a recording inserts the transcript for review
+  instead of sending it, a second recording appends to the first, and a task
+  can be dictated straight into the New Chat sheet.
+- **Walk and Talk on iPhone.** Hold a conversation over AirPods, dispatch
+  several spoken ideas as separate tasks across projects in one session, and
+  hear completions read back.
+- **Action Button router.** One press opens whichever agent is waiting on you,
+  resumes a live Walk and Talk session, or opens the instant New Chat composer.
+- Live Activities now refresh over push tokens, so the Lock Screen and Dynamic
+  Island stay current while the app is suspended.
+- Drafts, slash-command chips and staged attachments survive a cold launch, and
+  moved out of Caches into Application Support so an OS or app update cannot
+  purge them. A draft follows you when you switch projects in the New Chat
+  sheet instead of leaving a duplicate behind.
+- Tapping a push notification, a widget or a Live Activity opens that exact
+  chat, including from a cold launch, instead of landing on the chat list.
+- The chat viewport no longer jumps when you send, notifications for the same
+  chat stack instead of replacing each other, older projects stay visible in
+  the sidebar, and photos load reliably over cellular and after a long
+  background.
+- The thinking card is quieter: a shimmering label instead of a spinner and a
+  duplicated progress bar, with a long reasoning trace faded down to its tail
+  until "Show full reasoning" is tapped.
+- The app presents itself as **Agents** on the Home Screen, since it no longer
+  drives only Antigravity.
+
+### Apple Watch
+
+- A watchOS widget bundle, so active, waiting and completed counts appear as
+  watch face complications. The counters no longer lag behind the app.
+- Chat detail shows the TL;DR and Action Needed summary and the engine badge.
+- Answering from the wrist is routed to the Mac window that already has that
+  chat open, instead of hijacking another window or another signed-in account.
+- The watch follows the same Mac-to-cloud fallback as the phone, so the wrist
+  keeps working while the Mac sleeps.
+
+### macOS HUD
+
+- **Claude Code engine.** The HUD drives the user's own installed `claude` CLI
+  over the official `stream-json` protocol, so their `CLAUDE.md` files,
+  subscription login, installed skills, slash commands, hooks and MCP servers
+  are all preserved rather than reimplemented. The menu-bar strip, counters,
+  hover drawer, open-next-waiting actions and voice hotkeys all follow the
+  selected engine.
+- **Multi-account Antigravity clients (`agy-profiles`).** Run several
+  Antigravity Desktop clients side by side, each signed into its own Google
+  account, over one shared conversation store, so projects and chat logs are
+  identical everywhere. Phone, watch and voice actions are ranked across every
+  client's windows (the window already showing that chat, then one showing its
+  project, then the client that last served it, then the primary), so nothing
+  has to be switched by hand. New Antigravity Clients menu with live per-client
+  state and a Wake action, and a `doctor` subcommand that fails loudly when two
+  clients share an account.
+- **On-device dictation on the Apple Neural Engine.** Parakeet CoreML
+  transcription is now the default engine, with Apple Speech as the fallback
+  when the model is not on disk. Smart Paste drops the text at the cursor in
+  whatever app is focused, an editable filler blacklist removes "uh" and "um"
+  deterministically, output is lowercase while URLs and paths keep their case,
+  system audio mutes itself while recording, corrections are learned, selected
+  text can be edited by voice, and a copyable fallback appears when macOS
+  refuses accessibility insertion. New `ctrl_opt` and `ctrl_cmd` hotkey
+  presets. The microphone unit is pre-warmed on key-down, which takes hundreds
+  of milliseconds off the hotkey path without an orange recording indicator.
+  Optional local-LLM cleanup of long dictations is off by default.
+- **Walk and Talk on the Mac.** A dedicated window plus a local voice daemon
+  that keeps Whisper Large v3 Turbo on the Metal GPU and neural text-to-speech
+  warm on loopback, for sub-second turn-taking over AirPods.
+- **Battery-aware sleep handoff.** On AC power the Mac stays reachable for the
+  phone with the display asleep, as before. On battery it now releases the wake
+  assertion after an idle grace window, 10 minutes when a cloud fallback is
+  configured and 20 minutes when there is none, so a MacBook in a bag sleeps
+  instead of draining. A running agent or a live Walk and Talk session resets
+  the window.
+- **One cockpit for Mac and cloud agents.** Local and 24/7 cloud conversations
+  appear and are controlled in the same list, next to a quota gauge that
+  reports the remaining 5 hour and weekly pools, the burn rate per hour and the
+  projected runway.
+- Tailscale mesh addresses are published in the pairing beacon and in the
+  status payload and preferred over the public tunnel, and a Tailscale
+  `100.64/10` address is no longer mistaken for the LAN IP.
+- Analytics include headless `antigravity-cli` conversations and their token
+  usage, skipping zero-turn probes and labelling the rest as background CLI
+  tasks.
+- A turn that finished without writing a reply now closes with an honest
+  placeholder saying how many planning steps and tool runs it burned, instead
+  of appearing to think forever.
+- Claude Code chats are ordered by their newest turn rather than by file
+  modification time, a force-sent message no longer ends a turn with a
+  fabricated error, and a chat stays attributed to you after a background task
+  reports into it.
+
+### Security
+
+- **The bridge authenticates by the TCP peer address, not the `Host` header.**
+  Any device on the LAN could previously skip the bearer token by sending a
+  local-looking `Host`. Only connections that really originate on the Mac are
+  tokenless now, and the token comparison is constant time.
+
+### Cloud bridge
+
+- **A 24/7 headless Linux bridge.** `cloud-hetzner/agy_linux_bridge.py` runs
+  the official Antigravity CLI on a headless Ubuntu server and serves the same
+  REST and SSE protocol as the Mac HUD, so the unmodified iPhone, watch, widget
+  and share-extension clients talk to it without knowing the difference. Ships
+  with a Dockerfile, compose files, a Caddy TLS config, systemd units, a
+  WAL-safe migration script from the Mac, and a test suite. No third-party
+  Python dependencies.
+- Headed Chrome under Xvfb behind a fail-closed proxy firewall, plus a migrator
+  that ports MCP servers and scheduled sidecars from macOS to Linux.
+- A single-leader lease fence for the desktop-to-cloud cron cutover, so no
+  scheduled job can run twice across the two hosts, with per-platform network
+  guards.
+- A documented and enforced Mac versus cloud runtime boundary, Telegram session
+  isolation so the two hosts never trigger a duplicate-auth logout, and
+  last-writer-wins task sync that collapses cross-host duplicates.
+- An operations stack for the Ubuntu box: a webhook hub, a document OCR worker,
+  SQLite streaming replication, a local search service, and scheduled state,
+  endpoint and backup audits.
+- The cloud web dashboard and its floating dock were rebuilt on one shared
+  design system, with the pairing step rendered inline instead of bouncing
+  through a browser prompt.
+- Hardened the Caddy v2 authorization expressions, made the Mac sync script
+  work with the `openrsync` that ships on macOS, fixed token loading for the
+  headless systemd unit, and aligned the cloud status, health and beacon role
+  with what the phone's fallback logic expects.
+
+### Tooling and docs
+
+- **Ship a build to the iPhone over Wi-Fi or from another country.**
+  `scripts/agy-phone-install.sh` and `make phone-status`, `phone-ship`,
+  `phone-watch` and `phone-ota` cover three transports: the USB cable, Wi-Fi
+  over CoreDevice, and an over-the-air install served from the Mac itself over
+  the certificate Tailscale issues for its tailnet name, so no build bytes
+  touch a cloud host. Builds are pinned with their version, build number and git
+  HEAD, because a deferred install once shipped another session's uncommitted
+  work under an unchanged build number. `make phone-status` says which tier is
+  live and what is blocking the others. See
+  [docs/PHONE_BUILD_DELIVERY.md](docs/PHONE_BUILD_DELIVERY.md).
+- **`harness_doctor.py` and `make doctor`.** A zero-dependency self-diagnostic
+  that concurrently audits language server and SQLite WAL health, rule-file
+  byte caps, hook `PATH` safety, local daemons, RAG lock contention, every
+  configured MCP server, OAuth token refresh and LaunchAgents, with `--json`,
+  `--offline` and `--fix-safe`. Paired with a lock-free `/api/health` endpoint
+  on the bridge.
+- **CI actually runs tests.** Until now it only compiled Swift. A new
+  `ubuntu-latest` job runs a shell syntax check and three unit-test suites, and
+  reports within a minute even when the hosted macOS pool refuses to hand out a
+  runner. Superseded runs on the same ref are cancelled, every job has a
+  timeout, and the watchOS target is typechecked alongside iOS. `make
+  test-python` runs exactly that job locally.
+- `make restart` on the HUD refuses to kill the app while a Claude Code turn is
+  in flight, and `scripts/hud-restart-when-idle.sh` waits for an idle moment.
+  Phone-started agent sessions are child processes of the HUD, so restarting it
+  at the wrong time kills live work.
+- `make test-cloud-sync` plus a `cloud-sync` CLI for auditing and previewing
+  the two-host sync plan.
+
+### Removed
+
+- The separate **Today** tab on iPhone, added and then withdrawn during this
+  cycle. Its useful half, the in-chat triage bar and the last-writer-wins Done
+  state, stayed.
+
+## [1.0.0] - 2026-12-06
+
+First public release: a native iPhone, Apple Watch, Dynamic Island and macOS
+notch companion for steering Google Antigravity agents away from the desk.
+
+### iPhone
+
+- Mission control over every Antigravity conversation, with live step, tool and
+  thinking streams arriving over Server-Sent Events, and recursive subagent
+  hierarchies collapsed behind a `+N` badge.
+- One-tap answers to an agent's `ask_question` prompt, including single-select,
+  multi-select and free-text replies.
+- Slash-command chips and a model and effort picker, so `/goal`, `/plan` and
+  `/compact` are reachable without typing them.
+- Immediate Send Now delivery for a timer-paused or running agent, and a
+  three-tier Retry that recovers an error-terminated cascade without issuing a
+  duplicate prompt.
+- Git diff viewer, swipeable markdown artifact carousels with a zoomable image
+  gallery, and Swift Charts analytics over 7, 14 and 30 days of token, step and
+  turn counts.
+- Live previews hub: the dev servers listening on the Mac are discovered and
+  opened on the phone through an authenticated HTTPS tunnel.
+- App Intents and Siri shortcuts for opening a chat and starting a new one.
+
+### Apple Watch
+
+- Active, waiting and completed agent cards on the wrist, with a chat detail
+  view for reading a turn.
+- Haptic alert when an agent stops on a question, answered by a quick-tap
+  option or by dictation.
+
+### Widgets and share extension
+
+- Live Activities on the Lock Screen and in the Dynamic Island, tracking step
+  progress and the running tool.
+- Home Screen and Lock Screen widgets with active and waiting counters, top
+  chats and per-model quota gauges, plus a Control Center widget for a new chat.
+- A share extension that routes a screenshot, stack trace, URL or text from any
+  app into an existing or new conversation.
+
+### macOS HUD
+
+- Menu-bar notch strip showing running, waiting and completed counts, unfolding
+  a non-activating panel on hover so focus never leaves the editor.
+- Read-only watcher on the Antigravity SQLite write-ahead log driven by kernel
+  file-system events rather than polling, so the HUD never opens the store for
+  writing and never holds a lock.
+- Optional sidebar power-ups injected into the Antigravity window: seven-colour
+  conversation tags, grouped automations, list checkboxes and per-project model
+  memory.
+- Hands-free voice summon on a global hotkey, with built-in microphone routing
+  that keeps AirPods in stereo, and phonetic project names.
+- Local bridge server on `127.0.0.1:17389`, advertised over Bonjour as
+  `_antigravity-hud._tcp`, with a QR pairing window and an optional Cloudflare
+  quick tunnel for cellular access.
+- `AES-256-GCM` rendezvous beacon keyed with `HKDF-SHA256` from the pairing
+  token, so the phone finds the Mac again after the tunnel URL rotates on wake
+  without the URL ever travelling in plaintext.
+
+### Tooling
+
+- `Makefile` targets for the macOS HUD and for iOS and watchOS simulator builds.
+- A GitHub Actions workflow compiling the macOS HUD and the simulator schemes on
+  every push.
+
+[Unreleased]: https://github.com/loginov-kirill/antigravity-remote/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/loginov-kirill/antigravity-remote/releases/tag/v1.0.0
