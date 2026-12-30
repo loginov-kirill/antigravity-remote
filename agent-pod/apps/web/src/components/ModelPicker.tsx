@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { EFFORTS, type Effort, type SessionEngine } from '@pod/protocol';
-import { effortLabel, latestModels, modelEffortLabel, useModels } from '../lib/models.ts';
+import { baseModelId, effortLabel, latestModels, modelEffortLabel, modelLabel, useModels } from '../lib/models.ts';
 import { Popover, type Placement } from './Popover.tsx';
 import './pickers.css';
 
@@ -34,8 +34,10 @@ export function ModelPicker({
   const models = useModels(engine);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
-  const offered = engine === 'claude' ? latestModels(models, model) : models;
-  const current = models.find((m) => m.id === model);
+  // A chat on "opus[1m]" has no entry of its own unless Claude Code lists one: its choice is "opus".
+  const listed = model === null || models.some((m) => m.id === model) ? model : baseModelId(model);
+  const offered = engine === 'claude' ? latestModels(models, listed) : models;
+  const current = models.find((m) => m.id === listed);
   const efforts: readonly Effort[] = current ? current.efforts : EFFORTS;
 
   return (
@@ -71,14 +73,14 @@ export function ModelPicker({
               <button
                 key={m.id}
                 type="button"
-                className={`menu-item${model === m.id ? ' selected' : ''}`}
+                className={`menu-item${listed === m.id ? ' selected' : ''}`}
                 title={m.description}
                 onClick={() =>
-                  onChange({ model: m.id, effort: effort && m.efforts.length && !m.efforts.includes(effort) ? null : effort })
+                  onChange({ model: listed === m.id ? model : m.id, effort: effort && m.efforts.length && !m.efforts.includes(effort) ? null : effort })
                 }
               >
-                <span className="truncate">{m.displayName}</span>
-                {model === m.id ? <Check size={14} style={{ marginLeft: 'auto' }} /> : null}
+                <span className="truncate">{modelLabel(m.id, models)}</span>
+                {listed === m.id ? <Check size={14} style={{ marginLeft: 'auto' }} /> : null}
               </button>
             ))}
           {efforts.length ? (

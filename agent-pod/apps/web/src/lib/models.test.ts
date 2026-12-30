@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelInfo } from '@pod/protocol';
-import { latestModels } from './models.ts';
+import { latestModels, modelEffortLabel, modelLabel } from './models.ts';
 
 const model = (id: string, displayName: string): ModelInfo => ({ id, displayName, efforts: [] });
 
@@ -30,5 +30,25 @@ describe('latestModels', () => {
   it('compares versions as numbers and keeps names without one', () => {
     const models = [model('a', 'Opus 5.9'), model('b', 'Opus 5.10'), model('c', 'Sonnet')];
     expect(ids(latestModels(models))).toEqual(['b', 'c']);
+  });
+});
+
+describe('modelLabel', () => {
+  it('names the 1M context variant after the listed model', () => {
+    expect(modelLabel('opus[1m]', reported)).toBe('Opus 5.6 · 1M');
+    expect(modelLabel('claude-opus-5-5[1m]', reported)).toBe('Opus 5.5 · 1M');
+    expect(modelEffortLabel('opus[1m]', 'high', reported)).toBe('Opus 5.6 · 1M · High');
+  });
+
+  it('never shows the raw suffix, even before the list has loaded', () => {
+    expect(modelLabel('opus[1m]', [])).toBe('Opus · 1M');
+    expect(modelLabel('claude-fable-5-1[1m]', [])).toBe('Fable 5.1 · 1M');
+    expect(modelLabel('opus[1m]', [model('opus[1m]', 'opus[1m]')])).toBe('Opus · 1M');
+  });
+
+  it('leaves ordinary ids as they were', () => {
+    expect(modelLabel(null, reported)).toBe('Default');
+    expect(modelLabel('sonnet', reported)).toBe('Sonnet 5.6');
+    expect(modelLabel('claude-opus-5-20260101', [])).toBe('Opus 5');
   });
 });

@@ -4,6 +4,7 @@ import { ChevronRight, Orbit, RefreshCw, TriangleAlert } from 'lucide-react';
 import type { ClaudeEnvironment, Id, SessionEngine } from '@pod/protocol';
 import { api } from '../../lib/api.ts';
 import { useAsync } from '../../lib/hooks.ts';
+import { modelLabel } from '../../lib/models.ts';
 import { useData } from '../../state/store.ts';
 import { useUi } from '../../state/ui.ts';
 import './environment.css';
@@ -90,7 +91,7 @@ function EnvironmentPanelInner({ workspaceId }: { workspaceId: Id }) {
         <div className="env-bar-main truncate" title={data.cwd || path}>
           <span className={clsx('dot', live ? 'env-dot-live' : 'env-dot-disk')} aria-hidden="true" />
           {isAg ? 'Antigravity' : live ? `Claude Code ${data.claudeVersion ?? ''}`.trim() : 'From the config files'}
-          {data.model ? <span className="env-bar-sub truncate">{data.model}</span> : null}
+          {data.model ? <span className="env-bar-sub truncate">{modelLabel(data.model)}</span> : null}
         </div>
         {antigravityFound ? (
           <div className="env-engines" role="group" aria-label="Agent harness">

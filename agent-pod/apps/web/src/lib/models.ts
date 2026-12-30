@@ -61,12 +61,25 @@ export function effortLabel(effort: Effort | null): string {
   return effort ? EFFORT_LABELS[effort] : 'Default';
 }
 
-/** Short display name for a model id: "claude-opus-5-6" reads as "Opus 5.6". */
+const LONG_CONTEXT = /\[1m\]$/i;
+
+/** The id a model is listed under. Claude Code marks the 1M context window with a suffix: "opus[1m]" is listed as "opus". */
+export function baseModelId(model: string): string {
+  return model.replace(LONG_CONTEXT, '');
+}
+
+/** Short display name for a model id: "claude-opus-5-6" reads as "Opus 5.6", "opus[1m]" as "Opus 5.6 · 1M". */
 export function modelLabel(model: string | null, models: ModelInfo[] = lists.claude.cache ?? []): string {
   if (!model) return 'Default';
-  const known = models.find((m) => m.id === model);
-  if (known) return known.displayName;
-  const match = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(model);
+  const exact = models.find((m) => m.id === model);
+  if (exact && !LONG_CONTEXT.test(exact.displayName)) return exact.displayName;
+  const base = baseModelId(model);
+  const name = models.find((m) => m.id === base)?.displayName ?? nameFromId(base);
+  return base === model ? name : `${name} · 1M`;
+}
+
+function nameFromId(model: string): string {
+  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(model);
   if (match) {
     const family = match[1]!;
     const version = match[3] ? `${match[2]}.${match[3]}` : match[2];
