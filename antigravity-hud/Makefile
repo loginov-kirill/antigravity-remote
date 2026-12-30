@@ -54,6 +54,17 @@ $(TEST_BIN): $(TEST_UNDER_TEST) $(TEST_SRCS)
 test: $(TEST_BIN)
 	@AGY_TEST_FIXTURES="$(CURDIR)/tests/fixtures" $(TEST_BIN)
 
+# Manual tool, not part of `make test`: it spawns a real `claude` session to prove the
+# supervisor survives its parent. Lives under tools/ so the logic suite glob ignores it.
+SESSION_HARNESS_BIN = $(BIN_DIR)/agy-session-harness
+
+$(SESSION_HARNESS_BIN): src/ClaudeSessionSupervisor.swift tools/session_supervisor_harness.swift
+	@mkdir -p $(BIN_DIR)
+	SDKROOT= $(SWIFTC) $(TEST_FLAGS) -framework Foundation \
+		src/ClaudeSessionSupervisor.swift tools/session_supervisor_harness.swift -o $(SESSION_HARNESS_BIN)
+
+session-harness: $(SESSION_HARNESS_BIN)
+
 run: $(TARGET)
 	@pkill -x AntigravityHUD 2>/dev/null || true
 	@if launchctl print gui/$$(id -u)/com.solotounicorn.AntigravityHUD >/dev/null 2>&1; then \
@@ -100,4 +111,4 @@ restart: install
 		open /Applications/AntigravityHUD.app; \
 	fi
 
-.PHONY: all test run clean install restart
+.PHONY: all test session-harness run clean install restart

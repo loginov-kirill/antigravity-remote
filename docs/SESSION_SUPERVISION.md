@@ -98,13 +98,13 @@ entire point.
 
 ## 7. Verifying Without Touching The Running HUD
 
-`antigravity-hud/tests/session_supervisor_harness.swift` drives the real supervisor against a
+`antigravity-hud/tools/session_supervisor_harness.swift` drives the real supervisor against a
 disposable state root:
 
 ```sh
 cd antigravity-hud
 swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 \
-  src/ClaudeSessionSupervisor.swift tests/session_supervisor_harness.swift \
+  src/ClaudeSessionSupervisor.swift tools/session_supervisor_harness.swift \
   -o bin/agy-session-harness
 
 export AGY_CLAUDE_SESSION_STATE_DIR="$PWD/bin/harness-state"
