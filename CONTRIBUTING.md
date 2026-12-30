@@ -17,6 +17,10 @@ Thank you for your interest in contributing to **Antigravity Remote**!
 ## Local Build Verification Before Opening a PR
 
 ```bash
+# 0. Pure-logic Swift suite (transcript parsing, status derivation, TL;DR extraction, LWW sync).
+#    Add a case in `antigravity-hud/tests/` for every regression you fix, naming the incident.
+make test-swift
+
 # 1. Build macOS HUD & Bridge Server
 make mac
 

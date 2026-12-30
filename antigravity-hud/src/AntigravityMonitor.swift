@@ -285,12 +285,16 @@ final class AntigravityMonitor: ObservableObject {
     ) -> String? {
         guard !conversationId.isEmpty else { return nil }
         let normalized = ChatColorTag.normalized(color)
+        // Lessons #19 and #25: reconcile strictly by timestamp in `AGYDerive.reconcileLWW`, with
+        // zero time-based expiry, so a tag set while the HUD was offline is never discarded.
         let nowMs = Date().timeIntervalSince1970 * 1000.0
-        let effectiveTs = (updatedAtMs ?? nowMs) > 0 ? (updatedAtMs ?? nowMs) : nowMs
-        let existingTs = chatColorUpdatedAtMs[conversationId] ?? 0
-
-        // Ignore out-of-order stale pending operations when a strictly newer write already landed
-        if updatedAtMs != nil && existingTs > effectiveTs + 1.0 {
+        let outcome = AGYDerive.reconcileLWW(
+            existingTsMs: chatColorUpdatedAtMs[conversationId] ?? 0,
+            incomingTsMs: updatedAtMs,
+            nowMs: nowMs
+        )
+        guard case .accept(let nextTs) = outcome else {
+            // Stale pending op: re-push the current value so the sender clears it.
             if syncToDesktop {
                 AntigravitySidebarPatcher.shared.syncChatColors(
                     chatColorTags,
@@ -300,8 +304,6 @@ final class AntigravityMonitor: ObservableObject {
             }
             return chatColorTags[conversationId]
         }
-
-        let nextTs = max(effectiveTs, existingTs)
         if chatColorUpdatedAtMs[conversationId] != nextTs {
             chatColorUpdatedAtMs[conversationId] = nextTs
             UserDefaults.standard.set(chatColorUpdatedAtMs, forKey: Self.chatColorUpdatedAtMsDefaultsKey)
@@ -381,14 +383,14 @@ final class AntigravityMonitor: ObservableObject {
     ) -> Bool {
         guard !conversationId.isEmpty else { return false }
         let nowMs = Date().timeIntervalSince1970 * 1000.0
-        let effectiveTs = (updatedAtMs ?? nowMs) > 0 ? (updatedAtMs ?? nowMs) : nowMs
-        let existingTs = chatDoneUpdatedAtMs[conversationId] ?? 0
-
-        if updatedAtMs != nil && existingTs > effectiveTs + 1.0 {
+        let outcome = AGYDerive.reconcileLWW(
+            existingTsMs: chatDoneUpdatedAtMs[conversationId] ?? 0,
+            incomingTsMs: updatedAtMs,
+            nowMs: nowMs
+        )
+        guard case .accept(let nextTs) = outcome else {
             return chatDoneStates[conversationId] == true
         }
-
-        let nextTs = max(effectiveTs, existingTs)
         if chatDoneUpdatedAtMs[conversationId] != nextTs {
             chatDoneUpdatedAtMs[conversationId] = nextTs
             UserDefaults.standard.set(chatDoneUpdatedAtMs, forKey: Self.chatDoneUpdatedAtMsDefaultsKey)
@@ -1841,417 +1843,25 @@ final class AntigravityMonitor: ObservableObject {
 
     // MARK: - Fast Scannable TL;DR & Action-Needed Extraction (32KB Tail + O(1) Cache)
 
-    private static let tldrLinePrefixes: [String] = [
-        "tl;dr", "tldr", "итог", "суть", "коротко", "bottom line", "summary"
-    ]
-
-    private static let actionLinePrefixes: [String] = [
-        "от тебя", "что нужно от тебя", "нужно от тебя",
-        "action needed", "need from you", "needed from you", "your action", "action"
-    ]
-
-    private static let emptyActionValues: Set<String> = [
-        "none", "nothing", "nothing needed", "no action", "no action needed", "n/a", "-",
-        "ничего", "ничего не нужно", "ничего не требуется", "нет"
-    ]
+    // The extraction itself lives in `DerivationCore.swift` (`AGYDerive`) so it can be tested
+    // without booting the monitor. These forwarders keep every existing call site unchanged.
 
     static func parsePrefixedOutcomeLine(_ rawLine: String, prefixes: [String], filterEmptyAction: Bool) -> String? {
-        var s = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return nil }
-
-        while true {
-            let before = s
-            if s.hasPrefix(">") {
-                s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
-            } else if s.hasPrefix("#") {
-                s = String(s.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
-            } else if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
-                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            }
-            if s == before { break }
-        }
-
-        var hadBoldOpen = false
-        if s.hasPrefix("**") || s.hasPrefix("__") {
-            hadBoldOpen = true
-            s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-        }
-
-        let lower = s.lowercased()
-        for prefix in prefixes {
-            guard lower.hasPrefix(prefix) else { continue }
-            var rest = String(s.dropFirst(prefix.count))
-            if hadBoldOpen && (rest.hasPrefix("**") || rest.hasPrefix("__")) {
-                rest = String(rest.dropFirst(2))
-            }
-            rest = rest.trimmingCharacters(in: .whitespaces)
-            guard rest.hasPrefix(":") || rest.hasPrefix("—") || rest.hasPrefix("–") else {
-                continue
-            }
-            rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces)
-            if hadBoldOpen && (rest.hasPrefix("**") || rest.hasPrefix("__")) {
-                rest = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            }
-            guard !rest.isEmpty else { return nil }
-            if filterEmptyAction {
-                let norm = rest.trimmingCharacters(in: CharacterSet(charactersIn: ".! ")).lowercased()
-                if emptyActionValues.contains(norm)
-                    || norm.hasPrefix("ничего не нуж")
-                    || norm.hasPrefix("ничего не треб")
-                    || norm.hasPrefix("nothing need")
-                    || norm.hasPrefix("no action need") {
-                    return nil
-                }
-            }
-            return rest
-        }
-        return nil
+        AGYDerive.parsePrefixedOutcomeLine(rawLine, prefixes: prefixes, filterEmptyAction: filterEmptyAction)
     }
 
     static func cleanInlineMarkdownForPreview(_ raw: String, maxChars: Int = 165) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return "" }
-
-        while true {
-            let before = s
-            if s.hasPrefix(">") {
-                s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
-            } else if s.hasPrefix("#") {
-                s = String(s.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
-            } else if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
-                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            } else if s.hasPrefix("[ ] ") || s.hasPrefix("[x] ") || s.hasPrefix("[X] ") {
-                s = String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-            }
-            if s == before { break }
-        }
-
-        if let dotIdx = s.firstIndex(of: "."),
-           dotIdx > s.startIndex,
-           s[..<dotIdx].allSatisfy(\.isNumber) {
-            let nextIdx = s.index(after: dotIdx)
-            if nextIdx < s.endIndex && s[nextIdx] == " " {
-                s = String(s[s.index(after: nextIdx)...]).trimmingCharacters(in: .whitespaces)
-            }
-        }
-
-        let chars = Array(s)
-        var out = ""
-        var i = 0
-        while i < chars.count {
-            if chars[i] == "`" {
-                var j = i + 1
-                while j < chars.count && chars[j] != "`" { j += 1 }
-                if j < chars.count {
-                    out += String(chars[(i + 1)..<j])
-                    i = j + 1
-                    continue
-                }
-            }
-            if (chars[i] == "*" && i + 1 < chars.count && chars[i + 1] == "*")
-                || (chars[i] == "_" && i + 1 < chars.count && chars[i + 1] == "_") {
-                let delim = chars[i]
-                var j = i + 2
-                while j + 1 < chars.count && !(chars[j] == delim && chars[j + 1] == delim) { j += 1 }
-                if j + 1 < chars.count {
-                    let inner = String(chars[(i + 2)..<j])
-                    out += cleanInlineMarkdownForPreview(inner, maxChars: maxChars * 2)
-                    i = j + 2
-                    continue
-                }
-            }
-            if (chars[i] == "!" && i + 1 < chars.count && chars[i + 1] == "[") || chars[i] == "[" {
-                let isImg = (chars[i] == "!")
-                let openB = isImg ? (i + 1) : i
-                var closeB = openB + 1
-                var bDepth = 1
-                while closeB < chars.count && bDepth > 0 {
-                    if chars[closeB] == "[" { bDepth += 1 }
-                    else if chars[closeB] == "]" { bDepth -= 1 }
-                    if bDepth > 0 { closeB += 1 }
-                }
-                if bDepth == 0 && closeB + 1 < chars.count && chars[closeB + 1] == "(" {
-                    var closeP = closeB + 2
-                    var pDepth = 1
-                    while closeP < chars.count && pDepth > 0 {
-                        if chars[closeP] == "(" { pDepth += 1 }
-                        else if chars[closeP] == ")" { pDepth -= 1 }
-                        if pDepth > 0 { closeP += 1 }
-                    }
-                    if pDepth == 0 && closeP < chars.count {
-                        var label = String(chars[(openB + 1)..<closeB]).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if label.hasPrefix("`") && label.hasSuffix("`") && label.count >= 2 {
-                            label = String(label.dropFirst().dropLast())
-                        }
-                        if !isImg || !label.isEmpty {
-                            out += label
-                        }
-                        i = closeP + 1
-                        continue
-                    }
-                }
-            }
-            out.append(chars[i])
-            i += 1
-        }
-
-        if out.contains("file:///"),
-           let fileRegex = try? NSRegularExpression(pattern: #"file:///[^\s)\]`"']+"#) {
-            let ns = out as NSString
-            let matches = fileRegex.matches(in: out, range: NSRange(location: 0, length: ns.length)).reversed()
-            var mutable = out
-            for m in matches {
-                let rawURL = (mutable as NSString).substring(with: m.range)
-                let pathOnly = rawURL.components(separatedBy: "#").first ?? rawURL
-                let baseName = (pathOnly as NSString).lastPathComponent
-                if !baseName.isEmpty, let swiftRange = Range(m.range, in: mutable) {
-                    mutable.replaceSubrange(swiftRange, with: baseName)
-                }
-            }
-            out = mutable
-        }
-
-        out = Self.humanizeOutcomeSummary(out)
-
-        out = out
-            .replacingOccurrences(of: " — ", with: ", ")
-            .replacingOccurrences(of: " – ", with: ", ")
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        guard out.count > maxChars else { return out }
-        let prefix = String(out.prefix(maxChars))
-        if let lastSpace = prefix.lastIndex(of: " "),
-           out.distance(from: out.startIndex, to: lastSpace) >= max(24, maxChars - 24) {
-            return String(prefix[..<lastSpace]).trimmingCharacters(in: CharacterSet(charactersIn: ",;: ")) + "..."
-        }
-        return prefix.trimmingCharacters(in: CharacterSet(charactersIn: ",;: ")) + "..."
-    }
-
-    private static let rawFilesystemPathRegex = try? NSRegularExpression(
-        pattern: #"(?:/Users/[^\s,;)\]`"']+|~/[^\s,;)\]`"']+)"#
-    )
-    private static let leadingCodeFilesRegex = try? NSRegularExpression(
-        pattern: #"^(?:в|во|in)\s+(?:файлах?\s+|files?\s+)?`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)(?:#L\d+(?:-L?\d+)?)?`?(?:\s*(?:,|и|and)\s*`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace|md)(?:#L\d+(?:-L?\d+)?)?`?)*\s+(.+)$"#,
-        options: [.caseInsensitive]
-    )
-    private static let midSentenceSourceFileRegex = try? NSRegularExpression(
-        pattern: #"\s+(?:в|во|in)\s+(?:файле\s+|file\s+)?`?[\w.-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|plist|xcodeproj|xcworkspace)(?:#L\d+(?:-L?\d+)?)?`?(?=[,;:.\s]|$)"#,
-        options: [.caseInsensitive]
-    )
-    private static let parenBlockRegex = try? NSRegularExpression(pattern: #"\(([^()]{1,140})\)"#)
-    private static let parenSplitRegex = try? NSRegularExpression(pattern: #",\s+"#)
-    private static let noiseCodeFileSegRegex = try? NSRegularExpression(
-        pattern: #"^(?:[\w./~-]+\.(?:swift|py|ts|tsx|js|mjs|cjs|rs|go|java|kt|c|cc|cpp|h|hpp|sql|jsonl|json|yaml|yml|toml|plist|sh|zsh|xcodeproj|xcworkspace)(?:#L\d+(?:-L?\d+)?)?|(?:SKILL|GEMINI|AGENTS|LESSONS_LEARNED)\.md)$"#,
-        options: [.caseInsensitive]
-    )
-    private static let noiseSegPatterns: [NSRegularExpression] = [
-        #"^(?:коммит|commit)?\s*[0-9a-f]{7,40}$"#,
-        #"^\d+\s*/\s*\d+\s*(?:тест\w*|tests?|checks?|спеков|specs?)(?:\s+(?:ок|ok|зеленые|зелёные|успешн\w*|прошл\w*|passed|green))?$"#,
-        #"^(?:все\s+)?(?:тесты|tests?|сборка|билд|build|typecheck|lint)\s+(?:ок|ok|зеленые|зелёные|чист\w*|успешн\w*|прошл\w*|passed|succeeded|clean|green)$"#,
-        #"^(?:ветк\w*|branch|worktree)?\s*(?:feat|fix|chore|refactor|hotfix)/[\w./-]+$"#,
-        #"^[\d,\s]+\s*(?:байт\w*|bytes?|b)\b.*(?:лимит|limit|20[,\s]*000|20\s*kb).*$"#
-    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
-
-    private static let inlineCleanupRegexes: [(NSRegularExpression, String)] = [
-        (#"\s+(?:в\s+ветке|на\s+ветке|в\s+worktree|в|in\s+branch|on\s+branch|on|in)\s+`?(?:feat|fix|chore|refactor|hotfix)/[\w./-]+`?"#, ""),
-        (#"[,;]\s*\d+\s*/\s*\d+\s*(?:тест\w*|tests?)(?:\s+(?:ок|ok|зеленые|зелёные|успешн\w*|прошл\w*|passed|green))?"#, ""),
-        (#"[,;]\s*(?:сборка|билд|build)\s+(?:ок|ok|чист\w*|успешн\w*|прошл\w*|passed|succeeded)"#, ""),
-        (#"[,;]\s*(?:коммит|commit)\s+`?[0-9a-f]{7,40}`?"#, ""),
-        (#"\s+и\s+закоммитил\b"#, ""),
-        (#"\s+([.,;:!?])"#, "$1")
-    ].compactMap { pat, repl in
-        (try? NSRegularExpression(pattern: pat, options: [.caseInsensitive])).map { ($0, repl) }
-    }
-
-    private static func isTechnicalNoiseSegment(_ rawSeg: String) -> Bool {
-        let s = rawSeg
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'"))
-        guard !s.isEmpty else { return true }
-        let range = NSRange(location: 0, length: (s as NSString).length)
-        if let re = noiseCodeFileSegRegex, re.firstMatch(in: s, range: range) != nil {
-            return true
-        }
-        for pat in noiseSegPatterns where pat.firstMatch(in: s, range: range) != nil {
-            return true
-        }
-        return false
+        AGYDerive.cleanInlineMarkdownForPreview(raw, maxChars: maxChars)
     }
 
     /// Strips low-level developer clutter (raw `/Users/...` paths, source code filenames, commit hashes,
     /// git branch names, and `N/N tests passed` trailers) so TL;DR previews stay 100% human-readable.
     static func humanizeOutcomeSummary(_ input: String) -> String {
-        guard !input.isEmpty else { return "" }
-        var s = input
-            .replacingOccurrences(of: "\\$", with: "$")
-            .replacingOccurrences(of: "\\+", with: "+")
-            .replacingOccurrences(of: "\\_", with: "_")
-
-        if (s.contains("/Users/") || s.contains("~/")), let pathRe = rawFilesystemPathRegex {
-            let ns = s as NSString
-            let matches = pathRe.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed()
-            for m in matches {
-                let rawPath = (s as NSString).substring(with: m.range)
-                let cleanPath = rawPath.components(separatedBy: "#").first ?? rawPath
-                let base = (cleanPath as NSString).lastPathComponent
-                if !base.isEmpty, let r = Range(m.range, in: s) {
-                    s.replaceSubrange(r, with: base)
-                }
-            }
-        }
-
-        if let leadRe = leadingCodeFilesRegex,
-           let m = leadRe.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)),
-           m.numberOfRanges > 1,
-           let restRange = Range(m.range(at: 1), in: s) {
-            let rest = String(s[restRange]).trimmingCharacters(in: .whitespaces)
-            if let first = rest.first {
-                s = String(first).uppercased() + rest.dropFirst()
-            }
-        }
-
-        if let midRe = midSentenceSourceFileRegex {
-            s = midRe.stringByReplacingMatches(
-                in: s,
-                range: NSRange(location: 0, length: (s as NSString).length),
-                withTemplate: ""
-            )
-        }
-
-        if s.contains("("), let parenRe = parenBlockRegex {
-            let matches = parenRe.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).reversed()
-            for m in matches where m.numberOfRanges > 1 {
-                guard let fullRange = Range(m.range, in: s),
-                      let innerRange = Range(m.range(at: 1), in: s) else { continue }
-                let inner = String(s[innerRange])
-                let parts: [String] = {
-                    guard let splitRe = parenSplitRegex else { return [inner] }
-                    let nsInner = inner as NSString
-                    let splits = splitRe.matches(in: inner, range: NSRange(location: 0, length: nsInner.length))
-                    guard !splits.isEmpty else { return [inner] }
-                    var pieces: [String] = []
-                    var lastLoc = 0
-                    for sp in splits {
-                        pieces.append(nsInner.substring(with: NSRange(location: lastLoc, length: sp.range.location - lastLoc)))
-                        lastLoc = sp.range.location + sp.range.length
-                    }
-                    pieces.append(nsInner.substring(from: lastLoc))
-                    return pieces
-                }()
-                let kept = parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !isTechnicalNoiseSegment($0) }
-                if kept.count == parts.count {
-                    continue
-                }
-                if kept.isEmpty {
-                    s.replaceSubrange(fullRange, with: "")
-                } else {
-                    s.replaceSubrange(fullRange, with: "(\(kept.joined(separator: ", ")))")
-                }
-            }
-        }
-
-        for (re, template) in inlineCleanupRegexes {
-            s = re.stringByReplacingMatches(
-                in: s,
-                range: NSRange(location: 0, length: (s as NSString).length),
-                withTemplate: template
-            )
-        }
-
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        AGYDerive.humanizeOutcomeSummary(input)
     }
 
     static func extractScannableOutcome(from raw: String) -> (summary: String?, actionNeeded: String?) {
-        let rawLines = raw.components(separatedBy: "\n")
-        var contentLines: [String] = []
-        var activeFenceLen = 0
-
-        for rawLine in rawLines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            let ticks = trimmed.prefix(while: { $0 == "`" }).count
-            if activeFenceLen > 0 {
-                if ticks >= activeFenceLen && trimmed.dropFirst(ticks).trimmingCharacters(in: .whitespaces).isEmpty {
-                    activeFenceLen = 0
-                }
-                continue
-            }
-            if ticks >= 3 {
-                activeFenceLen = ticks
-                continue
-            }
-            if trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("<!--") && trimmed.hasSuffix("-->") { continue }
-            if trimmed == "---" || trimmed == "***" { continue }
-            if trimmed.hasPrefix("|") && trimmed.replacingOccurrences(of: "|", with: "")
-                .replacingOccurrences(of: "-", with: "")
-                .replacingOccurrences(of: ":", with: "")
-                .trimmingCharacters(in: .whitespaces).isEmpty {
-                continue
-            }
-            contentLines.append(trimmed)
-        }
-
-        guard !contentLines.isEmpty else { return (nil, nil) }
-
-        var explicitSummary: String? = nil
-        var actionNeeded: String? = nil
-
-        for (idx, line) in contentLines.enumerated() {
-            if explicitSummary == nil {
-                if let matchedTLDR = parsePrefixedOutcomeLine(line, prefixes: tldrLinePrefixes, filterEmptyAction: false) {
-                    let cleaned = cleanInlineMarkdownForPreview(matchedTLDR, maxChars: 170)
-                    if !cleaned.isEmpty {
-                        explicitSummary = cleaned
-                    }
-                } else {
-                    let bare = line
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "#>*_ \t:"))
-                        .lowercased()
-                    if (bare == "tl;dr" || bare == "tldr" || bare == "итог" || bare == "bottom line"),
-                       idx + 1 < contentLines.count {
-                        let nextCleaned = cleanInlineMarkdownForPreview(contentLines[idx + 1], maxChars: 170)
-                        if !nextCleaned.isEmpty {
-                            explicitSummary = nextCleaned
-                        }
-                    }
-                }
-            }
-            if actionNeeded == nil,
-               let matchedAction = parsePrefixedOutcomeLine(line, prefixes: actionLinePrefixes, filterEmptyAction: true) {
-                let cleanedAction = cleanInlineMarkdownForPreview(matchedAction, maxChars: 145)
-                if !cleanedAction.isEmpty {
-                    actionNeeded = cleanedAction
-                }
-            }
-        }
-
-        if let explicitSummary {
-            return (explicitSummary, actionNeeded)
-        }
-
-        // Smart fallback for historical / non-TL;DR responses: pick the first substantive sentence or bullet
-        for (idx, line) in contentLines.enumerated() {
-            if parsePrefixedOutcomeLine(line, prefixes: actionLinePrefixes, filterEmptyAction: false) != nil,
-               contentLines.count > 1 {
-                continue
-            }
-            let cleaned = cleanInlineMarkdownForPreview(line, maxChars: 170)
-            if cleaned.isEmpty { continue }
-
-            let isHeaderOnlyLabel = (line.hasPrefix("#") || cleaned.hasSuffix(":") || cleaned.count <= 28)
-                && cleaned.count <= 36
-                && idx + 1 < contentLines.count
-                && !cleaned.contains(".")
-            if isHeaderOnlyLabel {
-                continue
-            }
-            return (cleaned, actionNeeded)
-        }
-
-        let firstCleaned = cleanInlineMarkdownForPreview(contentLines[0], maxChars: 170)
-        return (firstCleaned.isEmpty ? nil : firstCleaned, actionNeeded)
+        AGYDerive.extractScannableOutcome(from: raw)
     }
 
     func resolvedOutcomeSummary(
@@ -4118,24 +3728,12 @@ final class AntigravityMonitor: ObservableObject {
             let rDate = effectiveRecencyDate(for: rhs.id, lastModifiedAt: rhs.lastModifiedAt, restoredTimestamps: restoredTimestamps)
             return lDate > rDate
         }
-        var takeCount = min(limit, allSorted.count)
-        if minPerEngine > 0 && takeCount < allSorted.count {
-            let cap = min(scanCap, allSorted.count)
-            let totalAgyInCap = allSorted[..<cap].filter { !$0.isClaudeCode }.count
-            let totalCcInCap = allSorted[..<cap].filter { $0.isClaudeCode }.count
-            let targetAgy = min(minPerEngine, totalAgyInCap)
-            let targetCc = min(minPerEngine, totalCcInCap)
-            var agySeen = allSorted[..<takeCount].filter { !$0.isClaudeCode }.count
-            var ccSeen = allSorted[..<takeCount].filter { $0.isClaudeCode }.count
-            while takeCount < cap && (agySeen < targetAgy || ccSeen < targetCc) {
-                if allSorted[takeCount].isClaudeCode {
-                    ccSeen += 1
-                } else {
-                    agySeen += 1
-                }
-                takeCount += 1
-            }
-        }
+        let takeCount = AGYDerive.adaptiveDualEngineTakeCount(
+            isClaudeCodeFlags: allSorted.map { $0.isClaudeCode },
+            limit: limit,
+            minPerEngine: minPerEngine,
+            scanCap: scanCap
+        )
         let sorted = Array(allSorted.prefix(takeCount)).map { enrichWithOutcomeSummary($0) }
         if !hadReadFailure && (!sorted.isEmpty || cachedRecentIdleChats.isEmpty) {
             if sorted.count >= cachedRecentIdleChats.count || limit >= 20 {
@@ -5632,57 +5230,24 @@ final class AntigravityMonitor: ObservableObject {
 
         // Antigravity keeps a turn's prose in `PLANNER_RESPONSE.content`, yet a tool-heavy turn can
         // burn hundreds of steps with that field empty and then stop. Without a fallback the phone
-        // renders the user's own bubbles and nothing else, so a turn that died mid-work looks exactly
-        // like a turn that is still thinking. Close every silent finished turn with one honest
-        // message built from the transcript tail.
-        let lastSignificantType = parsedSteps.reversed()
-            .first { ($0["type"] as? String) != "CHECKPOINT" }
-            .flatMap { $0["type"] as? String } ?? ""
-        if !isRunningNow,
-           pendingQuestions.isEmpty,
-           lastSignificantType != "ERROR_MESSAGE",
-           parsedMessages.last?.role != "assistant" {
-            var plannerStepsSinceReply = 0
-            var toolRunsSinceReply = 0
-            scan: for step in parsedSteps.reversed() {
-                switch step["type"] as? String ?? "" {
-                case "USER_INPUT", "ERROR_MESSAGE":
-                    break scan
-                case "PLANNER_RESPONSE":
-                    let content = (step["content"] as? String ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !content.isEmpty { break scan }
-                    plannerStepsSinceReply += 1
-                case "GENERIC":
-                    toolRunsSinceReply += 1
-                default:
-                    continue
-                }
-            }
-
-            if plannerStepsSinceReply > 0 {
-                let stepsPart = plannerStepsSinceReply == 1 ? "1 planning step" : "\(plannerStepsSinceReply) planning steps"
-                let toolsPart = toolRunsSinceReply == 1 ? "1 tool run" : "\(toolRunsSinceReply) tool runs"
-                var lines = [
-                    "\u{23F3} **No written reply for this turn.**",
-                    "The agent ran \(stepsPart) and \(toolsPart), then went idle without answering. Send a short nudge to make it summarize what it did."
-                ]
-                let thinkingTail = latestThinking.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !thinkingTail.isEmpty {
-                    lines.append("**Last thinking:** \(String(thinkingTail.suffix(400)))")
-                }
-                let toolTail = latestTools.filter { !$0.isEmpty }.suffix(4)
-                if !toolTail.isEmpty {
-                    lines.append("**Last tools:** \(toolTail.joined(separator: ", "))")
-                }
-                parsedMessages.append(ParsedMessage(
-                    role: "assistant",
-                    text: lines.joined(separator: "\n\n"),
-                    timestamp: parsedSteps.last?["created_at"] as? String ?? "",
-                    stepIndex: nil,
-                    isTruncated: false
-                ))
-            }
+        // renders the person's own bubbles and nothing else, so a turn that died mid-work looks
+        // exactly like a turn that is still thinking. Close every silent finished turn with one
+        // honest message built from the transcript tail (`AGYDerive.silentTurnPlaceholder`).
+        if let placeholder = AGYDerive.silentTurnPlaceholder(
+            steps: parsedSteps,
+            isRunningNow: isRunningNow,
+            hasPendingQuestions: !pendingQuestions.isEmpty,
+            lastMessageRole: parsedMessages.last?.role,
+            latestThinking: latestThinking,
+            latestTools: latestTools
+        ) {
+            parsedMessages.append(ParsedMessage(
+                role: "assistant",
+                text: placeholder,
+                timestamp: parsedSteps.last?["created_at"] as? String ?? "",
+                stepIndex: nil,
+                isTruncated: false
+            ))
         }
 
         var recent = Array(parsedMessages.suffix(limit))
@@ -9904,19 +9469,23 @@ final class AntigravityMonitor: ObservableObject {
             let effectiveMod = max(row.lastModifiedTime, transcriptInfo.transcriptModifiedAt ?? .distantPast)
             let activeSubs = activeSubagentsByRoot[row.id] ?? []
 
-            let isDirectRunning = (row.status == "CASCADE_RUN_STATUS_RUNNING" || row.status == "CASCADE_RUN_STATUS_BUSY")
-                && now.timeIntervalSince(effectiveMod) <= 12 * 3600
-
             let nonDaemonTasks = transcriptInfo.nonDaemonTasks
             let daemonTasks = transcriptInfo.daemonTasks
-            let hasFallbackRecentTask = row.notFullyIdle
-                && transcriptInfo.allBackgroundTaskIdsCount == 0
-                && now.timeIntervalSince(effectiveMod) <= 3 * 3600
+            let visibility = AGYDerive.activeChatVisibility(
+                status: row.status,
+                modAgeSeconds: now.timeIntervalSince(effectiveMod),
+                notFullyIdle: row.notFullyIdle,
+                hasActiveSubagents: !activeSubs.isEmpty,
+                nonDaemonTaskCount: nonDaemonTasks.count,
+                daemonTaskCount: daemonTasks.count,
+                allBackgroundTaskIdsCount: transcriptInfo.allBackgroundTaskIdsCount,
+                includeBackgroundDaemons: includeBackground
+            )
+            let isDirectRunning = visibility.isDirectRunning
+            let hasActiveNonDaemonTask = visibility.hasActiveNonDaemonTask
+            let hasActiveDaemonTask = visibility.hasActiveDaemonTask
 
-            let hasActiveNonDaemonTask = row.notFullyIdle && (!nonDaemonTasks.isEmpty || hasFallbackRecentTask)
-            let hasActiveDaemonTask = row.notFullyIdle && !hasActiveNonDaemonTask && !daemonTasks.isEmpty && includeBackground
-
-            guard isDirectRunning || !activeSubs.isEmpty || hasActiveNonDaemonTask || hasActiveDaemonTask else {
+            guard visibility.visible else {
                 continue
             }
 
@@ -10244,22 +9813,30 @@ final class AntigravityMonitor: ObservableObject {
         out.daemonTasks = []
         out.nonDaemonTasks = []
         let referenceMod = out.transcriptModifiedAt ?? fallbackDate
-        for task in launchedTasks where !finishedTaskIds.contains(task.taskId) {
-            let age = now.timeIntervalSince(task.startedAt ?? referenceMod)
-            guard age <= task.maxExpectedAge else { continue }
-            let info = ActiveBackgroundTaskInfo(
+        // Lesson #13: a non-daemon task keeps its parent chat visible even while Antigravity
+        // reports `CASCADE_RUN_STATUS_IDLE`, and a crashed row has to age out instead of
+        // pinning the chat as running forever.
+        let split = AGYDerive.partitionActiveTasks(
+            tasks: launchedTasks.map {
+                AGYDerive.LaunchedTaskProbe(
+                    isDaemon: $0.isDaemon,
+                    ageSeconds: now.timeIntervalSince($0.startedAt ?? referenceMod),
+                    maxExpectedAge: $0.maxExpectedAge
+                )
+            },
+            finished: launchedTasks.map { finishedTaskIds.contains($0.taskId) }
+        )
+        func info(_ task: RawLaunchedTask) -> ActiveBackgroundTaskInfo {
+            ActiveBackgroundTaskInfo(
                 taskId: task.taskId,
                 summary: task.summary,
                 icon: task.icon,
                 isDaemon: task.isDaemon,
                 startedAt: task.startedAt
             )
-            if task.isDaemon {
-                out.daemonTasks.append(info)
-            } else {
-                out.nonDaemonTasks.append(info)
-            }
         }
+        out.nonDaemonTasks = split.nonDaemon.map { info(launchedTasks[$0]) }
+        out.daemonTasks = split.daemon.map { info(launchedTasks[$0]) }
         return out
     }
 

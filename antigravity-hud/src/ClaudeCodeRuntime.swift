@@ -237,41 +237,22 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
 
     // MARK: - Model & Effort Formatting
 
+    // Effort and permission-mode canonicalization lives in `DerivationCore.swift` (`AGYDerive`),
+    // which the test runner compiles on its own. Lesson #47: a mobile effort tap sends
+    // "<modelId> <effort>", so these names are parsed on every live model change.
+
     static func canonicalEffort(_ raw: String?) -> String {
-        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch clean {
-        case "low": return "low"
-        case "med", "medium": return "medium"
-        case "high": return "high"
-        case "xhigh", "extra high", "extra": return "xhigh"
-        case "max": return "max"
-        default: return "high"
-        }
+        AGYDerive.canonicalEffort(raw)
     }
 
     static func displayEffort(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "low": return "Low"
-        case "medium": return "Medium"
-        case "high": return "High"
-        case "xhigh": return "XHigh"
-        case "max": return "Max"
-        default: return raw.capitalized
-        }
+        AGYDerive.displayEffort(raw)
     }
 
     static func canonicalPermissionMode(_ raw: String?) -> String {
-        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        switch clean {
-        case "", "auto": return "auto"
-        case "bypassPermissions", "bypass", "full": return "bypassPermissions"
-        case "acceptEdits": return "acceptEdits"
-        case "plan": return "plan"
-        case "manual", "default", "ask": return "manual"
-        case "dontAsk": return "dontAsk"
-        default: return clean
-        }
+        AGYDerive.canonicalPermissionMode(raw)
     }
+
 
     static func formatCurrentModelLabel(modelSlug: String, effort: String, catalog: [CatalogModel]) -> String {
         let trimmed = modelSlug.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -305,34 +286,12 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
         var working = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !working.isEmpty else { return ("default", nil) }
 
-        let knownEfforts: [String] = ["extra high", "xhigh", "medium", "med", "high", "low", "max"]
-        var parsedEffort: String? = nil
-        // Match trailing "(High)", "· High", or space-separated " high"
-        if let parenOpen = working.lastIndex(of: "("), working.hasSuffix(")") {
-            let inside = String(working[working.index(after: parenOpen)..<working.index(before: working.endIndex)])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if knownEfforts.contains(inside) {
-                parsedEffort = canonicalEffort(inside)
-                working = String(working[..<parenOpen]).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        } else if let dotRange = working.range(of: "·", options: .backwards) {
-            let tail = String(working[dotRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if knownEfforts.contains(tail) {
-                parsedEffort = canonicalEffort(tail)
-                working = String(working[..<dotRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        } else {
-            let lowerWorking = working.lowercased()
-            for token in knownEfforts {
-                let suffix = " \(token)"
-                if lowerWorking.hasSuffix(suffix) {
-                    parsedEffort = canonicalEffort(token)
-                    working = String(working.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    break
-                }
-            }
-        }
+        // Lesson #47: mobile sends "<modelId> <effort>" (e.g. "opus[1m] max"), while the HUD's own
+        // labels read "Opus 1M (High)" or "Opus 1M · High". All three shapes are parsed in
+        // `AGYDerive.splitEffortSuffix`, which the test runner covers directly.
+        let split = AGYDerive.splitEffortSuffix(working)
+        working = split.base
+        let parsedEffort: String? = split.effort
 
         let lower = working.lowercased()
         if let exact = catalog.first(where: {
@@ -864,12 +823,7 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
     }
 
     static func deriveShortTitle(from prompt: String) -> String {
-        let singleLine = prompt
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? "Claude Code session"
-        if singleLine.count <= 64 { return singleLine }
-        return String(singleLine.prefix(62)).trimmingCharacters(in: .whitespaces) + "..."
+        AGYDerive.deriveShortTitle(from: prompt)
     }
 }
 
@@ -967,11 +921,11 @@ private final class LiveProcessBox: @unchecked Sendable {
     }
 
     func canRecycleForEffortChange(targetEffort: String) -> Bool {
-        let canonical = ClaudeCodeRuntime.canonicalEffort(targetEffort)
         stateLock.lock()
         defer { stateLock.unlock() }
-        let current = ClaudeCodeRuntime.canonicalEffort(effort)
-        guard canonical != current else { return false }
+        // Lesson #47: `claude`'s `control_request` has no `set_effort` subtype, so the only way to
+        // change effort is to recycle an idle warm process. Never recycle a busy one.
+        guard AGYDerive.effortChangeRequiresRestart(current: effort, target: targetEffort) else { return false }
         return !isRunningTurn && pendingControl == nil && queuedPrompts.isEmpty && forcedPrompt == nil
     }
 
@@ -979,7 +933,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         let canonical = ClaudeCodeRuntime.canonicalEffort(targetEffort)
         stateLock.lock()
         defer { stateLock.unlock() }
-        if canonical != ClaudeCodeRuntime.canonicalEffort(effort) {
+        if AGYDerive.effortChangeRequiresRestart(current: effort, target: targetEffort) {
             pendingRestartEffort = canonical
         } else {
             pendingRestartEffort = nil
