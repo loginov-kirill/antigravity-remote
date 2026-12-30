@@ -1143,8 +1143,25 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
 
         # Mark read so chats appear in `/api/recent-chats` pagination & search
         await self._http("/api/chats/read-all", method="POST", body=b"{}")
-        _, _, rec_b = await self._http("/api/recent-chats?offset=0&limit=10&q=diagram")
-        rec = json.loads(rec_b)
+
+        # The upload only lands in the recent list once the bridge has indexed the
+        # new chat, so read the page until it shows up instead of once. Asserting
+        # straight away made this test fail on a loaded machine while the same
+        # commit passed on CI.
+        recent: Dict[str, Any] = {}
+
+        async def _upload_indexed() -> bool:
+            nonlocal recent
+            # Re-issue read-all on every pass. The upload route answers with a chat id
+            # before the chat is registered, so a single read-all can run first and
+            # leave the new chat unread, which keeps it out of the recent list for good.
+            await self._http("/api/chats/read-all", method="POST", body=b"{}")
+            _, _, raw = await self._http("/api/recent-chats?offset=0&limit=10&q=diagram")
+            recent = json.loads(raw)
+            return bool(recent.get("ok")) and recent.get("total", 0) >= 1
+
+        await self._wait_until(_upload_indexed, timeout=10.0)
+        rec = recent
         self.assertTrue(rec["ok"])
         self.assertGreaterEqual(rec["total"], 1)
 
