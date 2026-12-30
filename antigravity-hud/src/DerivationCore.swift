@@ -853,15 +853,29 @@ enum AGYDerive {
         return .accept(timestampMs: max(effectiveTs, existingTsMs))
     }
 
-    // MARK: - Errors That Never Reach The Transcript (Lesson #57)
+    // MARK: - Errors & Unflushed Steps That Never Reach The Transcript (Lessons #57 & #59)
+
+    /// `steps.step_type` of a user prompt in `conversations/<id>.db`.
+    static let storeUserStepType = 14
 
     /// `steps.step_type` of an error in `conversations/<id>.db`.
     static let storeErrorStepType = 17
+
+    struct StoreUserStep: Equatable {
+        let text: String
+        let createdAt: String
+    }
 
     struct StoreErrorStep: Equatable {
         let title: String
         let message: String
         let createdAt: String
+    }
+
+    struct UnansweredTurnError: Equatable {
+        let title: String
+        let message: String
+        let timestamp: String
     }
 
     /// Reads the fields of one protobuf message. `nil` when the bytes are not a well-formed message.
@@ -950,6 +964,91 @@ enum AGYDerive {
             )
         }
         return StoreErrorStep(title: "Agent terminated due to error", message: raw, createdAt: createdAt)
+    }
+
+    /// Decodes a `USER_INPUT` row (`step_type = 14`) from `conversations/<id>.db` when the turn
+    /// stopped before `transcript.jsonl` was created or flushed. Field 19.2 holds the clean prompt
+    /// string (19.3.1 as item fallback) and 5.1.1 holds the creation timestamp in seconds.
+    static func decodeStoreUserStep(payload: [UInt8]) -> StoreUserStep? {
+        func child(_ parent: ArraySlice<UInt8>, _ number: Int) -> ArraySlice<UInt8>? {
+            protobufFields(parent)?.first { $0.number == number && !$0.bytes.isEmpty }?.bytes
+        }
+        guard let userMsg = child(payload[...], 19),
+              let fields = protobufFields(userMsg) else { return nil }
+        var raw = fields.first { $0.number == 2 && !$0.bytes.isEmpty }
+            .map { String(decoding: $0.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        if raw.isEmpty,
+           let item = fields.first(where: { $0.number == 3 && !$0.bytes.isEmpty })?.bytes,
+           let itemFields = protobufFields(item) {
+            raw = itemFields.first { $0.number == 1 && !$0.bytes.isEmpty }
+                .map { String(decoding: $0.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        }
+        guard !raw.isEmpty else { return nil }
+
+        var createdAt = ""
+        if let stamp = child(payload[...], 5).flatMap({ child($0, 1) }),
+           let seconds = protobufFields(stamp)?.first(where: { $0.number == 1 })?.varint,
+           seconds > 0,
+           seconds < 253_402_300_800 {
+            createdAt = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(seconds)))
+        }
+        return StoreUserStep(text: raw, createdAt: createdAt)
+    }
+
+    /// Surfaces an actionable Retry / Handoff error card when an idle conversation ends on a user
+    /// message with zero planner work and zero recorded error (for example a 1-step turn cancelled
+    /// or dropped before step 1). Requires at least `minIdleSeconds` since the user message so a
+    /// freshly submitted prompt never flashes an error before the runtime flips to running.
+    static func unansweredIdleTurnError(
+        isRunningNow: Bool,
+        isWithinRetryGrace: Bool,
+        hasPendingQuestions: Bool,
+        hasQueuedMessages: Bool,
+        hasExistingError: Bool,
+        lastMessageRole: String?,
+        lastMessageTimestamp: String,
+        fallbackModifiedAt: Date?,
+        now: Date,
+        minIdleSeconds: TimeInterval = 15.0
+    ) -> UnansweredTurnError? {
+        guard !isRunningNow,
+              !isWithinRetryGrace,
+              !hasPendingQuestions,
+              !hasQueuedMessages,
+              !hasExistingError,
+              lastMessageRole == "user" else {
+            return nil
+        }
+
+        var referenceDate: Date? = nil
+        let trimmedTs = lastMessageTimestamp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTs.isEmpty {
+            let isoFrac = ISO8601DateFormatter()
+            isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoPlain = ISO8601DateFormatter()
+            isoPlain.formatOptions = [.withInternetDateTime]
+            referenceDate = isoFrac.date(from: trimmedTs) ?? isoPlain.date(from: trimmedTs)
+        }
+        if referenceDate == nil {
+            referenceDate = fallbackModifiedAt
+        }
+        if let ref = referenceDate, now.timeIntervalSince(ref) < minIdleSeconds {
+            return nil
+        }
+
+        let effectiveTimestamp: String
+        if !trimmedTs.isEmpty {
+            effectiveTimestamp = trimmedTs
+        } else if let fallbackModifiedAt {
+            effectiveTimestamp = ISO8601DateFormatter().string(from: fallbackModifiedAt)
+        } else {
+            effectiveTimestamp = ""
+        }
+        return UnansweredTurnError(
+            title: "Turn stopped before answering",
+            message: "The agent went idle before generating a reply. Tap Retry to run this message again, or continue in the other engine.",
+            timestamp: effectiveTimestamp
+        )
     }
 
     // MARK: - Silent Finished Turns (commit b5c6392)

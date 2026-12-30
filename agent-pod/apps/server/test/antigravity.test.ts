@@ -503,6 +503,34 @@ describe('antigravity mirror', () => {
     expect(app.ctx.db.sessions.require(id).lastError).toBeNull();
   });
 
+  it('reads vault-archived transcripts and surfaces an error card on 1-step stopped turns', async () => {
+    const { app, f, manager } = await boot();
+    const at = Date.now() - 120_000;
+
+    // 1. Transcript moved to `vault/brain/<id>` by `antigravity-chat-vault` still mirrors cleanly.
+    const vaultLogs = path.join(f.paths.home, 'vault', 'brain', CONV, '.system_generated', 'logs');
+    fs.mkdirSync(vaultLogs, { recursive: true });
+    const vaultSteps = [userStep(0, 'Audit build cache', at), plannerStep(1, { content: 'Build cache is healthy.' }, at + 1000)];
+    fs.writeFileSync(path.join(vaultLogs, 'transcript_full.jsonl'), `${vaultSteps.map((s) => JSON.stringify(s)).join('\n')}\n`);
+    upsertRow(f, { id: CONV, title: 'Audit build cache', stepCount: 2, modifiedAt: at + 1000, userInputAt: at, userInputStep: 0 });
+
+    // 2. 1-step conversation stopped right after `USER_INPUT` surfaces an actionable ErrorCard instead of an empty thread.
+    writeTranscript(f, CONV_LIVE, [userStep(0, 'Check deployment health', at)]);
+    upsertRow(f, { id: CONV_LIVE, title: 'Check deployment health', stepCount: 1, modifiedAt: at, userInputAt: at, userInputStep: 0 });
+
+    await manager.scan();
+
+    const vaultSession = agSessions(app).find((s) => s.antigravityConversationId === CONV)!;
+    const vaultPage = await app.call<TranscriptPage>('GET', `/api/sessions/${vaultSession.id}/transcript`);
+    expect(vaultPage.body.items.map((item) => item.kind)).toEqual(['user', 'assistant']);
+
+    const stalledSession = agSessions(app).find((s) => s.antigravityConversationId === CONV_LIVE)!;
+    expect(stalledSession.phase).toBe('error');
+    expect(stalledSession.lastError).toContain('Tap Retry');
+    const stalledPage = await app.call<TranscriptPage>('GET', `/api/sessions/${stalledSession.id}/transcript`);
+    expect(stalledPage.body.items.map((item) => item.kind)).toEqual(['user', 'notice']);
+  });
+
   it('starts a new conversation in the app for a project it knows', async () => {
     const { app, f, manager, bridge } = await boot();
     await manager.scan();

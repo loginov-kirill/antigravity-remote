@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import type { AntigravityPaths } from './paths.ts';
 import type { AgStep } from './transcript.ts';
 
+/** `steps.step_type` of a user prompt in `conversations/<id>.db`. */
+const USER_STEP_TYPE = 14;
+
 /** `steps.step_type` of an error in `conversations/<id>.db`. */
 const ERROR_STEP_TYPE = 17;
 
@@ -96,9 +99,32 @@ export function decodeErrorPayload(payload: Uint8Array, now: number): { text: st
 }
 
 /**
+ * Decodes a `USER_INPUT` row (`step_type = 14`) from `conversations/<id>.db`
+ * when a turn stopped before `transcript.jsonl` was created.
+ */
+export function decodeUserPayload(payload: Uint8Array, now: number): { text: string; at: number } | null {
+  const user = child(payload, 19);
+  const fields = user ? protobufFields(user) : null;
+  if (!fields) return null;
+  let text = '';
+  const direct = fields.find((f) => f.number === 2 && f.bytes?.length)?.bytes;
+  if (direct) text = Buffer.from(direct).toString('utf8').trim();
+  if (!text) {
+    const item = fields.find((f) => f.number === 3 && f.bytes?.length)?.bytes;
+    const itemBytes = (item ? protobufFields(item) : null)?.find((f) => f.number === 1 && f.bytes?.length)?.bytes;
+    if (itemBytes) text = Buffer.from(itemBytes).toString('utf8').trim();
+  }
+  if (!text) return null;
+  const stamp = child(child(payload, 5), 1);
+  const seconds = (stamp ? protobufFields(stamp) : null)?.find((f) => f.number === 1)?.varint ?? 0;
+  const at = seconds > 0 ? seconds * 1000 : now;
+  return { text, at };
+}
+
+/**
  * Antigravity leaves the newest step out of the transcript file when it is an
  * error, so a turn that died on a spent quota reads as a prompt with no reply.
- * The conversation's own database has the row.
+ * The conversation's own database (or its `vault/conversations/` archive copy) has the row.
  */
 export class StepStore {
   private cache = new Map<string, { signature: string; step: AgStep | null }>();
@@ -108,9 +134,20 @@ export class StepStore {
     this.paths = paths;
   }
 
+  private resolveDbFile(conversationId: string): string | null {
+    for (const file of [
+      path.join(this.paths.home, 'conversations', `${conversationId}.db`),
+      path.join(this.paths.home, 'vault', 'conversations', `${conversationId}.db`),
+    ]) {
+      if (fs.existsSync(file)) return file;
+    }
+    return null;
+  }
+
   /** The error the conversation ended on, as the transcript line the app did not write. */
   trailingError(conversationId: string, now: number): AgStep | null {
-    const file = path.join(this.paths.home, 'conversations', `${conversationId}.db`);
+    const file = this.resolveDbFile(conversationId);
+    if (!file) return null;
     let db: DatabaseSync | null = null;
     try {
       const main = fs.statSync(file);
@@ -145,6 +182,65 @@ export class StepStore {
       return step;
     } catch {
       // No database, or one that is locked right now: the next scan asks again.
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
+  /** Hydrates unflushed user prompts and error rows when `transcript.jsonl` was never written. */
+  fallbackSteps(conversationId: string, now: number): { file: string; mtimeMs: number; size: number; steps: AgStep[] } | null {
+    const file = this.resolveDbFile(conversationId);
+    if (!file) return null;
+    let db: DatabaseSync | null = null;
+    try {
+      const main = fs.statSync(file);
+      const wal = fs.statSync(`${file}-wal`, { throwIfNoEntry: false });
+      const pendingWal = (wal?.size ?? 0) > 0;
+      const url = new URL(`file://${file.split('/').map(encodeURIComponent).join('/')}`);
+      url.searchParams.set('mode', 'ro');
+      if (!pendingWal) url.searchParams.set('immutable', '1');
+      db = new DatabaseSync(url, { readOnly: true });
+      const rows = db
+        .prepare('SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (14, 17) ORDER BY idx ASC LIMIT 80')
+        .all() as Array<{ idx: number; step_type: number; step_payload: Uint8Array | null }>;
+      const steps: AgStep[] = [];
+      for (const row of rows) {
+        if (!row.step_payload) continue;
+        if (row.step_type === USER_STEP_TYPE) {
+          const decoded = decodeUserPayload(row.step_payload, now);
+          if (decoded) {
+            steps.push({
+              step_index: row.idx,
+              source: 'USER_EXPLICIT',
+              type: 'USER_INPUT',
+              status: 'DONE',
+              created_at: new Date(decoded.at).toISOString(),
+              content: decoded.text,
+            });
+          }
+        } else if (row.step_type === ERROR_STEP_TYPE) {
+          const decoded = decodeErrorPayload(row.step_payload, now);
+          if (decoded) {
+            steps.push({
+              step_index: row.idx,
+              source: 'SYSTEM',
+              type: 'ERROR_MESSAGE',
+              status: 'DONE',
+              created_at: new Date(decoded.at).toISOString(),
+              error: decoded.text,
+            });
+          }
+        }
+      }
+      if (!steps.length) return null;
+      return {
+        file: `db:${file}`,
+        mtimeMs: Math.max(main.mtimeMs, pendingWal ? wal!.mtimeMs : 0),
+        size: main.size + (pendingWal ? wal!.size : 0),
+        steps,
+      };
+    } catch {
       return null;
     } finally {
       db?.close();

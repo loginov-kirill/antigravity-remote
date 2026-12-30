@@ -884,6 +884,27 @@ final class ClaudeCodeMonitor: ObservableObject {
                 "message": err,
                 "timestamp": iso.string(from: liveSnap?.lastActivityAt ?? Date())
             ]
+        } else {
+            let isWorkingNow = (liveSnap?.isRunningTurn == true)
+                || items.contains(where: { $0.id == canonicalId && ($0.phase == .running || $0.phase == .backgroundTask) })
+            let pendingQs = liveSnap?.pendingQuestions ?? []
+            if let unanswered = AGYDerive.unansweredIdleTurnError(
+                isRunningNow: isWorkingNow,
+                isWithinRetryGrace: false,
+                hasPendingQuestions: !pendingQs.isEmpty || (liveSnap?.isWaitingForUser == true),
+                hasQueuedMessages: !queued.isEmpty,
+                hasExistingError: false,
+                lastMessageRole: parsedMessages.last?["role"] as? String,
+                lastMessageTimestamp: (parsedMessages.last?["timestamp"] as? String) ?? "",
+                fallbackModifiedAt: rec?.lastModifiedAt,
+                now: Date()
+            ) {
+                errDict = [
+                    "title": unanswered.title,
+                    "message": unanswered.message,
+                    "timestamp": unanswered.timestamp
+                ]
+            }
         }
 
         return (

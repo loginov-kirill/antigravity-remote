@@ -393,6 +393,8 @@ export interface MapOptions {
   /** The app reports the conversation as working. Decides how unfinished calls read. */
   live: boolean;
   now?: number;
+  /** Step count reported by `conversation_summaries.db`, so a late store step still in flight is not prematurely treated as missing. */
+  expectedStepCount?: number;
 }
 
 /**
@@ -574,6 +576,24 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
   // An error that was followed by more work is not the last word.
   const last = steps[steps.length - 1];
   if (last && last.type !== 'ERROR_MESSAGE') lastError = null;
+
+  // An idle conversation ending on a user prompt with zero planner work and zero
+  // recorded error stopped before step 1; light up ErrorCard (Retry / Handoff)
+  // once at least 15s have passed so a fresh submission never flashes an error.
+  if (
+    !opts.live &&
+    !requests.length &&
+    !lastError &&
+    !turnHadWork &&
+    last?.type === 'USER_INPUT' &&
+    opts.expectedStepCount !== undefined &&
+    opts.expectedStepCount <= last.step_index + 1 &&
+    turnStartedAt !== null &&
+    now - turnStartedAt >= 15_000
+  ) {
+    lastError = 'The agent went idle before generating a reply. Tap Retry to run this message again, or hand the chat to Claude.';
+    items.push({ id: `ag${last.step_index}uerr`, ts: turnStartedAt, kind: 'notice', level: 'error', code: 'error', text: lastError });
+  }
 
   return {
     items,

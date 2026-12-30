@@ -266,7 +266,8 @@ def parse_iso_timestamp(raw: str) -> float:
     return 0.0
 
 
-# `steps.step_type` of an error in `conversations/<id>.db`.
+# `steps.step_type` values in `conversations/<id>.db`.
+STORE_USER_STEP_TYPE = 14
 STORE_ERROR_STEP_TYPE = 17
 
 
@@ -349,6 +350,86 @@ def decode_store_error_step(payload: bytes) -> Optional[Dict[str, Any]]:
             message = f"{limit}. {raw}"
         break
     return {"title": title, "message": message, "timestamp": utc_now_iso(float(seconds)) if seconds else utc_now_iso()}
+
+
+def decode_store_user_step(payload: bytes) -> Optional[Dict[str, str]]:
+    """Decode a `USER_INPUT` row (`step_type = 14`) from `conversations/<id>.db` when `transcript.jsonl` is absent."""
+
+    def child(data: bytes, number: int) -> bytes:
+        return next((v for n, v in _protobuf_fields(data) if n == number and isinstance(v, bytes)), b"")
+
+    try:
+        user_fields = _protobuf_fields(child(payload, 19))
+        stamp = _protobuf_fields(child(child(payload, 5), 1))
+    except ValueError:
+        return None
+    raw = next(
+        (v.decode("utf-8", errors="replace").strip() for n, v in user_fields if n == 2 and isinstance(v, bytes) and v),
+        "",
+    )
+    if not raw:
+        for n, v in user_fields:
+            if n == 3 and isinstance(v, bytes) and v:
+                try:
+                    item_fields = _protobuf_fields(v)
+                    raw = next(
+                        (
+                            iv.decode("utf-8", errors="replace").strip()
+                            for inum, iv in item_fields
+                            if inum == 1 and isinstance(iv, bytes) and iv
+                        ),
+                        "",
+                    )
+                except ValueError:
+                    raw = ""
+                if raw:
+                    break
+    cleaned = clean_user_prompt_text(raw)
+    if not cleaned:
+        return None
+    seconds = next((v for n, v in stamp if n == 1 and isinstance(v, int)), 0)
+    return {
+        "text": cleaned,
+        "timestamp": utc_now_iso(float(seconds)) if (0 < seconds < 253_402_300_800) else "",
+    }
+
+
+def unanswered_idle_turn_error(
+    is_running_now: bool,
+    has_pending_questions: bool,
+    has_queued_messages: bool,
+    has_existing_error: bool,
+    last_message_role: Optional[str],
+    last_message_timestamp: str,
+    fallback_mtime_ts: float = 0.0,
+    now_ts: Optional[float] = None,
+    min_idle_sec: float = 15.0,
+) -> Optional[Dict[str, Any]]:
+    """Return an actionable Retry / Handoff error dict when an idle thread ends on an unanswered user prompt."""
+    if (
+        is_running_now
+        or has_pending_questions
+        or has_queued_messages
+        or has_existing_error
+        or last_message_role != "user"
+    ):
+        return None
+    current_ts = time.time() if now_ts is None else now_ts
+    ref_ts = parse_iso_timestamp(last_message_timestamp) if last_message_timestamp else 0.0
+    if ref_ts <= 0.0 and fallback_mtime_ts > 0.0:
+        ref_ts = fallback_mtime_ts
+    if ref_ts > 0.0 and (current_ts - ref_ts) < min_idle_sec:
+        return None
+    eff_ts = (
+        last_message_timestamp.strip()
+        if (last_message_timestamp and last_message_timestamp.strip())
+        else (utc_now_iso(fallback_mtime_ts) if fallback_mtime_ts > 0 else utc_now_iso(current_ts))
+    )
+    return {
+        "title": "Turn stopped before answering",
+        "message": "The agent went idle before generating a reply. Tap Retry to run this message again, or continue in the other engine.",
+        "timestamp": eff_ts,
+    }
 
 
 def clean_user_prompt_text(raw: str) -> str:
@@ -1270,19 +1351,57 @@ class AgyTranscriptInspector:
                 out.append(db)
         return out
 
+    def _content_roots(self, app_data_dir: str = "") -> List[Path]:
+        """Prioritized store roots (`brain/<id>`, `conversations/<id>.db`), live roots first then `vault/`."""
+        bases: List[Path] = []
+        clean_app = (app_data_dir or "").strip()
+        if clean_app:
+            p = Path(clean_app)
+            if p.is_absolute():
+                bases.append(p.parent if p.name == "vault" else p)
+            else:
+                cand = self.cfg.agy_desktop_dir.parent / clean_app
+                if cand.is_dir():
+                    bases.append(cand)
+        for root in (self.cfg.agy_cli_dir, self.cfg.agy_desktop_dir):
+            if root not in bases:
+                bases.append(root)
+        expanded = list(bases)
+        for root in bases:
+            v = root / "vault"
+            if v not in expanded:
+                expanded.append(v)
+        return expanded
+
     def _candidate_brain_dirs(self, chat_id: str, app_data_dir: str = "") -> List[Path]:
-        dirs: List[Path] = []
-        if app_data_dir:
-            dirs.append(Path(app_data_dir) / "brain" / chat_id)
-        dirs.append(self.cfg.agy_cli_dir / "brain" / chat_id)
-        dirs.append(self.cfg.agy_desktop_dir / "brain" / chat_id)
         seen: Set[str] = set()
         unique: List[Path] = []
-        for d in dirs:
+        for root in self._content_roots(app_data_dir):
+            d = root / "brain" / chat_id
             s = str(d)
             if s not in seen:
                 seen.add(s)
                 unique.append(d)
+        return unique
+
+    def _candidate_conversation_dbs(
+        self,
+        chat_id: str,
+        transcript_path: Optional[Path] = None,
+        app_data_dir: str = "",
+    ) -> List[Path]:
+        seen: Set[str] = set()
+        unique: List[Path] = []
+        if transcript_path is not None and len(transcript_path.parents) >= 5:
+            first = transcript_path.parents[4] / "conversations" / f"{chat_id}.db"
+            seen.add(str(first))
+            unique.append(first)
+        for root in self._content_roots(app_data_dir):
+            cand = root / "conversations" / f"{chat_id}.db"
+            s = str(cand)
+            if s not in seen:
+                seen.add(s)
+                unique.append(cand)
         return unique
 
     def find_brain_dir(self, chat_id: str, app_data_dir: str = "") -> Optional[Path]:
@@ -1353,7 +1472,11 @@ class AgyTranscriptInspector:
                                 "project_id": str(r["project_id"] or ""),
                                 "not_fully_idle": bool(r["not_fully_idle"]),
                                 "last_user_input_ts": parse_iso_timestamp(str(r["last_user_input_time"])),
-                                "app_data_dir": str(r["app_data_dir"] or str(db_path.parent)),
+                                "app_data_dir": (
+                                    str(r["app_data_dir"])
+                                    if (r["app_data_dir"] and Path(str(r["app_data_dir"])).is_absolute())
+                                    else str(db_path.parent)
+                                ),
                                 "is_cli_db": is_cli_db,
                             }
                         if sig != (0, 0):
@@ -1401,17 +1524,25 @@ class AgyTranscriptInspector:
             "url": f"/api/chat/{chat_id}/media?path={encoded}",
         }
 
-    def _read_store_error(self, transcript_path: Path, chat_id: str, after_step_index: int) -> Optional[Dict[str, Any]]:
-        """The error that ended a turn, from `conversations/<id>.db`.
+    def _read_store_error(
+        self,
+        transcript_path: Optional[Path],
+        chat_id: str,
+        after_step_index: int,
+        app_data_dir: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """The error that ended a turn, from `conversations/<id>.db` (or `vault/conversations/<id>.db`).
 
         Antigravity leaves the newest step out of `transcript.jsonl` when it is an error, so the
         transcript alone shows a prompt with no reply (Lesson #57).
         """
-        # <data>/brain/<id>/.system_generated/logs/<transcript>
-        db_path = transcript_path.parents[4] / "conversations" / f"{chat_id}.db"
+        db_path = next(
+            (p for p in self._candidate_conversation_dbs(chat_id, transcript_path, app_data_dir) if p.is_file()),
+            None,
+        )
+        if db_path is None:
+            return None
         try:
-            if not db_path.is_file():
-                return None
             wal_path = Path(f"{db_path}-wal")
             pending_wal = wal_path.exists() and wal_path.stat().st_size > 0
             # Without a pending WAL, `immutable` avoids leaving `-wal` / `-shm` files behind.
@@ -1427,6 +1558,86 @@ class AgyTranscriptInspector:
         decoded = decode_store_error_step(bytes(row[2] or b""))
         return {**decoded, "stepIndex": int(row[0])} if decoded else None
 
+    def _read_store_fallback_messages(
+        self,
+        chat_id: str,
+        app_data_dir: str = "",
+    ) -> Tuple[List[Dict[str, Any]], float]:
+        """Hydrate unflushed `USER_INPUT` (`step_type = 14`) prompts directly from `conversations/<id>.db`."""
+        db_path = next(
+            (p for p in self._candidate_conversation_dbs(chat_id, None, app_data_dir) if p.is_file()),
+            None,
+        )
+        if db_path is None:
+            return [], 0.0
+        try:
+            mtime = db_path.stat().st_mtime
+            wal_path = Path(f"{db_path}-wal")
+            pending_wal = wal_path.exists() and wal_path.stat().st_size > 0
+            uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro" + ("" if pending_wal else "&immutable=1")
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+                rows = conn.execute(
+                    "SELECT idx, step_payload FROM steps WHERE step_type = ? ORDER BY idx ASC LIMIT 60",
+                    (STORE_USER_STEP_TYPE,),
+                ).fetchall()
+        except (OSError, sqlite3.Error):
+            return [], 0.0
+        out: List[Dict[str, Any]] = []
+        for _, raw_blob in rows:
+            decoded = decode_store_user_step(bytes(raw_blob or b""))
+            if decoded and decoded.get("text"):
+                out.append(
+                    {
+                        "role": "user",
+                        "text": decoded["text"],
+                        "timestamp": decoded.get("timestamp") or utc_now_iso(mtime),
+                    }
+                )
+        return out, mtime
+
+    def _read_fts_fallback_messages(
+        self,
+        chat_id: str,
+        app_data_dir: str = "",
+        limit: int = 14,
+    ) -> List[Dict[str, Any]]:
+        """Reconstruct pruned pre-vault conversation turns from `conversations_fts`."""
+        db_files: List[Path] = []
+        for root in self._content_roots(app_data_dir):
+            cand = (root / "summaries_archive.db") if root.name == "vault" else (root / "conversation_summaries.db")
+            if cand not in db_files and cand.is_file():
+                db_files.append(cand)
+        for db_path in db_files:
+            try:
+                wal_path = Path(f"{db_path}-wal")
+                pending_wal = wal_path.exists() and wal_path.stat().st_size > 0
+                uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro" + ("" if pending_wal else "&immutable=1")
+                with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT user_body, agent_body, last_step_created_at
+                        FROM conversations_fts
+                        WHERE conversation_id = ? AND chunk_index >= 0
+                        ORDER BY chunk_index ASC
+                        LIMIT 40
+                        """,
+                        (chat_id,),
+                    ).fetchall()
+            except (OSError, sqlite3.Error):
+                continue
+            out: List[Dict[str, Any]] = []
+            for u_raw, a_raw, ts_raw in rows:
+                u_txt = str(u_raw or "").strip()
+                a_txt = str(a_raw or "").strip()
+                ts = str(ts_raw or "").strip() or utc_now_iso()
+                if u_txt:
+                    out.append({"role": "user", "text": u_txt[:60000], "timestamp": ts})
+                if a_txt:
+                    out.append({"role": "assistant", "text": a_txt[:60000], "timestamp": ts})
+            if out:
+                return out[-max(1, limit) :]
+        return []
+
     def read_transcript_stream(
         self,
         chat_id: str,
@@ -1439,9 +1650,13 @@ class AgyTranscriptInspector:
         pending_questions: List[Dict[str, Any]] = []
         last_non_checkpoint: Optional[Dict[str, Any]] = None
         brain_dir = self.find_brain_dir(chat_id, app_data_dir)
+        fallback_mtime = 0.0
+        planner_steps_since_reply = 0
+        tool_runs_since_reply = 0
 
         if t_path and t_path.is_file():
             try:
+                fallback_mtime = t_path.stat().st_mtime
                 raw_lines = t_path.read_bytes().splitlines()
             except OSError:
                 raw_lines = []
@@ -1463,6 +1678,8 @@ class AgyTranscriptInspector:
                 created_at = str(obj.get("created_at") or "")
                 if step_type == "USER_INPUT":
                     pending_questions = []
+                    planner_steps_since_reply = 0
+                    tool_runs_since_reply = 0
                     txt = clean_user_prompt_text(str(obj.get("content") or ""))
                     media_list: List[Dict[str, str]] = []
                     for m in obj.get("media") or []:
@@ -1544,6 +1761,8 @@ class AgyTranscriptInspector:
                         pending_questions = []
 
                     if content or media_list or step_questions:
+                        planner_steps_since_reply = 0
+                        tool_runs_since_reply = 0
                         vis_text = content or (step_questions[0]["question"] if step_questions else "")
                         entry = {
                             "role": "assistant",
@@ -1553,6 +1772,18 @@ class AgyTranscriptInspector:
                         if media_list:
                             entry["media"] = media_list
                         messages.append(entry)
+                    else:
+                        planner_steps_since_reply += 1
+
+                elif step_type == "GENERIC":
+                    tool_runs_since_reply += 1
+
+        if not messages and last_non_checkpoint is None:
+            store_msgs, store_mtime = self._read_store_fallback_messages(chat_id, app_data_dir)
+            if store_msgs:
+                messages.extend(store_msgs)
+                if fallback_mtime <= 0.0:
+                    fallback_mtime = store_mtime
 
         agent_error: Optional[Dict[str, Any]] = None
         if last_non_checkpoint and str(last_non_checkpoint.get("type") or "") == "ERROR_MESSAGE":
@@ -1567,10 +1798,53 @@ class AgyTranscriptInspector:
                 "stepIndex": int(last_non_checkpoint.get("step_index") or 0),
                 "timestamp": str(last_non_checkpoint.get("created_at") or utc_now_iso()),
             }
-        elif t_path and last_non_checkpoint:
+        else:
+            last_idx = int(last_non_checkpoint.get("step_index")) if (last_non_checkpoint and last_non_checkpoint.get("step_index") is not None) else -1
             agent_error = self._read_store_error(
-                t_path, chat_id, int(last_non_checkpoint.get("step_index") or 0)
+                t_path, chat_id, last_idx, app_data_dir=app_data_dir
             )
+
+        if not messages and agent_error is None:
+            messages = self._read_fts_fallback_messages(chat_id, app_data_dir=app_data_dir, limit=limit)
+
+        db_row = self.load_db_conversations().get(chat_id)
+        db_running = bool(
+            db_row
+            and str(db_row.get("status") or "").endswith("_RUNNING")
+            and (time.time() - float(db_row.get("last_modified_ts") or 0.0)) < 900.0
+        )
+
+        if (
+            not db_running
+            and not pending_questions
+            and agent_error is None
+            and messages
+            and messages[-1].get("role") == "user"
+        ):
+            if planner_steps_since_reply > 0:
+                steps_part = "1 planning step" if planner_steps_since_reply == 1 else f"{planner_steps_since_reply} planning steps"
+                tools_part = "1 tool run" if tool_runs_since_reply == 1 else f"{tool_runs_since_reply} tool runs"
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "text": (
+                            "\u23f3 **No written reply for this turn.**\n\n"
+                            f"The agent ran {steps_part} and {tools_part}, then went idle without answering. "
+                            "Send a short nudge to make it summarize what it did."
+                        ),
+                        "timestamp": str((last_non_checkpoint or {}).get("created_at") or messages[-1].get("timestamp") or utc_now_iso()),
+                    }
+                )
+            else:
+                agent_error = unanswered_idle_turn_error(
+                    is_running_now=False,
+                    has_pending_questions=False,
+                    has_queued_messages=False,
+                    has_existing_error=False,
+                    last_message_role="user",
+                    last_message_timestamp=str(messages[-1].get("timestamp") or ""),
+                    fallback_mtime_ts=fallback_mtime or float((db_row or {}).get("last_modified_ts") or 0.0),
+                )
 
         return {
             "messages": messages[-max(1, limit) :],
@@ -1641,10 +1915,16 @@ class AgyTranscriptInspector:
         if not clean:
             return None
         p = Path(clean)
+        if not p.is_file() and "/brain/" in clean and "/vault/brain/" not in clean:
+            vault_p = Path(clean.replace("/brain/", "/vault/brain/", 1))
+            if vault_p.is_file():
+                p = vault_p
         if not p.is_file():
             bdir = self.find_brain_dir(chat_id)
             if bdir and (bdir / p.name).is_file():
                 p = bdir / p.name
+            elif bdir and (bdir / ".user_uploaded" / p.name).is_file():
+                p = bdir / ".user_uploaded" / p.name
             else:
                 return None
 
@@ -1652,6 +1932,8 @@ class AgyTranscriptInspector:
         allowed_roots = [
             (self.cfg.agy_cli_dir / "brain").resolve(),
             (self.cfg.agy_desktop_dir / "brain").resolve(),
+            (self.cfg.agy_cli_dir / "vault" / "brain").resolve(),
+            (self.cfg.agy_desktop_dir / "vault" / "brain").resolve(),
             (self.cfg.data_dir / "uploads").resolve(),
         ]
         if workspace_path and workspace_path.exists():
@@ -4132,8 +4414,8 @@ class ClaudeCodeCloudManager:
                     ts_str = str(obj.get("timestamp") or utc_now_iso())
                     if t == "user":
                         # Hook feedback, compaction continuations and skill preambles are the harness
-                        # talking to the model. As a bubble they read as Kirill's own last message,
-                        # which is what made a working chat look stalled on his phone.
+                        # talking to the model. As a bubble they read as the user's own last message,
+                        # which is what made a working chat look stalled on the phone.
                         if is_harness_authored_user_record(obj):
                             continue
                         u_txt = self._extract_user_text(obj.get("message"))
@@ -4180,17 +4462,43 @@ class ClaudeCodeCloudManager:
                 live["isStreaming"] = True
 
         messages = messages[-limit:]
+        queued_msgs = (
+            ([sess.forced_prompt] if (sess and sess.forced_prompt) else []) + list(sess.queued_messages)
+            if sess
+            else []
+        )
+        pending_qs = list(sess.pending_control.pending_questions) if (sess and sess.pending_control) else []
+        cc_err: Optional[Dict[str, Any]] = (
+            sess.agent_error if (sess and sess.agent_error and not sess.turn_active) else None
+        )
+        if cc_err is None:
+            t_mtime = 0.0
+            if t_path and t_path.is_file():
+                try:
+                    t_mtime = t_path.stat().st_mtime
+                except OSError:
+                    t_mtime = 0.0
+            disk_meta = self.load_disk_conversations().get(cid) or {}
+            is_working = bool(
+                (sess and sess.turn_active)
+                or disk_meta.get("transcript_turn_open")
+            )
+            cc_err = unanswered_idle_turn_error(
+                is_running_now=is_working,
+                has_pending_questions=bool(pending_qs),
+                has_queued_messages=bool(queued_msgs),
+                has_existing_error=False,
+                last_message_role=messages[-1].get("role") if messages else None,
+                last_message_timestamp=str(messages[-1].get("timestamp") or "") if messages else "",
+                fallback_mtime_ts=t_mtime,
+            )
         return {
             "messages": messages,
             "liveThinking": sess.live_thinking if sess else "",
             "liveTools": list(sess.live_tools) if sess else [],
-            "queuedMessages": (
-                ([sess.forced_prompt] if (sess and sess.forced_prompt) else []) + list(sess.queued_messages)
-                if sess
-                else []
-            ),
-            "pendingQuestions": list(sess.pending_control.pending_questions) if (sess and sess.pending_control) else [],
-            "agentError": sess.agent_error if (sess and sess.agent_error and not sess.turn_active) else None,
+            "queuedMessages": queued_msgs,
+            "pendingQuestions": pending_qs,
+            "agentError": cc_err,
         }
 
     def read_transcript_texts(

@@ -1971,6 +1971,70 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(mod.decode_store_error_step(payload[:-9]))
         self.assertIsNone(mod.decode_store_error_step(b""))
 
+    async def test_vault_archived_and_unflushed_single_step_chats_never_render_empty(self) -> None:
+        def varint(value: int) -> bytes:
+            return bytes([value]) if value < 128 else bytes([value % 128 | 128]) + varint(value // 128)
+
+        def pb(*fields: Tuple[int, Any]) -> bytes:
+            out = b""
+            for number, value in fields:
+                if isinstance(value, int):
+                    out += varint(number * 8) + varint(value)
+                else:
+                    body = value.encode("utf-8") if isinstance(value, str) else value
+                    out += varint(number * 8 + 2) + varint(len(body)) + body
+            return out
+
+        inspector = self.bridge.inspector
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+
+            # 1. Conversation relocated to `vault/brain/<id>` still loads full messages and media.
+            vault_cid = "5e1f0000-0000-4000-8000-000000000010"
+            v_logs = data_dir / "vault" / "brain" / vault_cid / ".system_generated" / "logs"
+            v_logs.mkdir(parents=True)
+            v_steps = [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-10T10:00:00Z", "content": "<USER_REQUEST>\nSummarize release notes\n</USER_REQUEST>"},
+                {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T10:00:05Z", "content": "**TL;DR:** Release notes summarized cleanly."},
+            ]
+            (v_logs / "transcript.jsonl").write_text("\n".join(json.dumps(s) for s in v_steps) + "\n", encoding="utf-8")
+            v_stream = inspector.read_transcript_stream(vault_cid, str(data_dir))
+            self.assertEqual([m["role"] for m in v_stream["messages"]], ["user", "assistant"])
+            self.assertIn("Release notes summarized", v_stream["messages"][1]["text"])
+            self.assertIsNone(v_stream["agentError"])
+
+            # 2. 1-step stopped conversation without `transcript.jsonl` hydrates prompt from `conversations/<id>.db` and lights up Retry card.
+            stalled_cid = "5e1f0000-0000-4000-8000-000000000011"
+            store = data_dir / "conversations"
+            store.mkdir()
+            old_sec = int(time.time()) - 120
+            user_payload = pb((1, 14), (5, pb((1, pb((1, old_sec))))), (19, pb((2, "Check API status"))))
+            conn = sqlite3.connect(store / f"{stalled_cid}.db")
+            conn.execute("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, step_payload blob)")
+            conn.execute("INSERT INTO steps VALUES (0, 14, ?)", (user_payload,))
+            conn.commit()
+            conn.close()
+            s_stream = inspector.read_transcript_stream(stalled_cid, str(data_dir))
+            self.assertEqual(len(s_stream["messages"]), 1)
+            self.assertEqual(s_stream["messages"][0]["text"], "Check API status")
+            self.assertEqual(s_stream["agentError"]["title"], "Turn stopped before answering")
+
+            # 3. Pre-vault pruned conversation falls back to `conversations_fts` body chunks.
+            fts_cid = "5e1f0000-0000-4000-8000-000000000012"
+            sum_conn = sqlite3.connect(data_dir / "conversation_summaries.db")
+            sum_conn.execute(
+                "CREATE TABLE conversations_fts (conversation_id text, chunk_index integer, last_step_created_at text, user_body text, agent_body text)"
+            )
+            sum_conn.execute(
+                "INSERT INTO conversations_fts VALUES (?, 0, '2026-12-01T09:00:00Z', 'Explain caching policy', 'Cache uses 5m TTL.')",
+                (fts_cid,),
+            )
+            sum_conn.commit()
+            sum_conn.close()
+            f_stream = inspector.read_transcript_stream(fts_cid, str(data_dir))
+            self.assertEqual([m["role"] for m in f_stream["messages"]], ["user", "assistant"])
+            self.assertEqual(f_stream["messages"][1]["text"], "Cache uses 5m TTL.")
+
     async def test_voice_transcribe_only_uses_cloud_voice_transcriber(self) -> None:
         from unittest import mock
         import agy_linux_bridge as mod

@@ -58,6 +58,47 @@ enum FeedAndSyncTests {
         TestRunner.check("truncated bytes decode to nothing", decode(Array(quota.dropLast(9))) == nil)
         TestRunner.check("a step without an error decodes to nothing", decode(field(1, 14) + field(4, 3)) == nil)
         TestRunner.check("empty bytes decode to nothing", decode([]) == nil)
+
+        // Unflushed USER_INPUT (`step_type = 14`) decoding and 0-step unanswered idle turn Retry card.
+        let userPayload = field(1, 14)
+            + field(4, 3)
+            + field(5, field(1, field(1, 1_798_632_323)))
+            + field(19, field(2, "Check API latency across endpoints"))
+        let decodedUser = AGYDerive.decodeStoreUserStep(payload: userPayload)
+        TestRunner.equal("unflushed user step decodes prompt text", decodedUser?.text, "Check API latency across endpoints")
+        TestRunner.equal("unflushed user step decodes creation time", decodedUser?.createdAt, "2026-12-30T12:05:23Z")
+
+        let itemFallbackPayload = field(1, 14)
+            + field(5, field(1, field(1, 1_798_632_323)))
+            + field(19, field(3, field(1, "Fallback item text")))
+        TestRunner.equal("user step falls back to item field 19.3.1", AGYDerive.decodeStoreUserStep(payload: itemFallbackPayload)?.text, "Fallback item text")
+
+        let stalledErr = AGYDerive.unansweredIdleTurnError(
+            isRunningNow: false,
+            isWithinRetryGrace: false,
+            hasPendingQuestions: false,
+            hasQueuedMessages: false,
+            hasExistingError: false,
+            lastMessageRole: "user",
+            lastMessageTimestamp: "2026-12-30T12:05:23Z",
+            fallbackModifiedAt: nil,
+            now: now
+        )
+        TestRunner.equal("an idle unanswered user turn >=15s old surfaces a Retry error card", stalledErr?.title, "Turn stopped before answering")
+        TestRunner.check("the card invites Retry or engine handoff", (stalledErr?.message ?? "").contains("Tap Retry"))
+
+        let freshSend = AGYDerive.unansweredIdleTurnError(
+            isRunningNow: false,
+            isWithinRetryGrace: false,
+            hasPendingQuestions: false,
+            hasQueuedMessages: false,
+            hasExistingError: false,
+            lastMessageRole: "user",
+            lastMessageTimestamp: "2026-12-30T12:06:35Z",
+            fallbackModifiedAt: nil,
+            now: now
+        )
+        TestRunner.check("a freshly submitted user turn (<15s old) never flashes a premature error", freshSend == nil)
     }
 
     static func run() {

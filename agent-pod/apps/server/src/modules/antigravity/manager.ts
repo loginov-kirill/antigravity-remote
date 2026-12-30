@@ -35,7 +35,7 @@ import { EMPTY_ANNOTATIONS, parseAnnotations, type Annotations } from './annotat
 import { modelLabel, splitModelLabel, type AntigravityBridge, type QuestionAnswer } from './bridge.ts';
 import { ANTIGRAVITY_BUILTIN_COMMANDS, scanAntigravityEnvironment } from './environment.ts';
 import { HudColorBridge } from './hud-colors.ts';
-import { annotationFile, conversationDir, transcriptFiles, type AntigravityPaths } from './paths.ts';
+import { annotationFile, conversationDirs, transcriptFiles, type AntigravityPaths } from './paths.ts';
 import { projectForFolder, readProjects, readSidecarProjectIds, registerAntigravityProject, type AgProject } from './projects-config.ts';
 import { isRunningStatus, SummariesDb, type ConversationRow } from './summaries.ts';
 import { StepStore } from './step-store.ts';
@@ -412,7 +412,10 @@ export class AntigravityManager implements AntigravityService {
     const id = sessionId ?? newId('ses');
     const previous = existing?.phase;
     const changed = !existing || existing.updatedAt !== row.lastModifiedAt || isLive(existing.phase) !== busy;
-    const wantsSync = busy || (changed && (isLive(existing?.phase ?? 'idle') || (this.hot.get(id) ?? 0) > now - HOT_MS));
+    const wantsSync =
+      busy ||
+      (!busy && fresh && row.stepCount <= 1 && !this.synced.has(id)) ||
+      (changed && (isLive(existing?.phase ?? 'idle') || (this.hot.get(id) ?? 0) > now - HOT_MS));
 
     let mapped: MappedTranscript | null = null;
     if (wantsSync || (existing && changed && this.synced.has(id))) {
@@ -434,7 +437,7 @@ export class AntigravityManager implements AntigravityService {
 
     let phase: SessionPhase;
     if (busy) phase = requests.length ? 'waiting' : 'running';
-    else if (lastError && endedWithModel) phase = 'error';
+    else if (lastError) phase = 'error';
     else if (previous !== undefined && isLive(previous)) phase = 'completed';
     else if (previous === 'completed') phase = readInApp ? 'idle' : 'completed';
     else if (previous === 'idle' || previous === 'error') phase = 'idle';
@@ -591,33 +594,61 @@ export class AntigravityManager implements AntigravityService {
    */
   private async syncTranscript(sessionId: Id, row: ConversationRow, workspaceId: Id, live: boolean, force = false): Promise<MappedTranscript | null> {
     const file = this.transcriptFile(row.id);
-    if (!file) return null;
-    let stat: fs.Stats;
-    try {
-      stat = await fsp.stat(file);
-    } catch {
-      return null;
-    }
     const mark = this.synced.get(sessionId);
     const storeError = live ? null : this.trailingError(row);
     const errorStep = storeError?.step_index ?? null;
-    if (
-      !force &&
-      mark &&
-      mark.file === file &&
-      mark.size === stat.size &&
-      mark.mtimeMs === stat.mtimeMs &&
-      mark.live === live &&
-      mark.errorStep === errorStep
-    ) {
-      return null;
+    let markFile = '';
+    let markSize = 0;
+    let markMtimeMs = 0;
+    let text = '';
+    let steps: AgStep[] = [];
+
+    if (file) {
+      let stat: fs.Stats;
+      try {
+        stat = await fsp.stat(file);
+      } catch {
+        return null;
+      }
+      markFile = file;
+      markSize = stat.size;
+      markMtimeMs = stat.mtimeMs;
+      if (
+        !force &&
+        mark &&
+        mark.file === markFile &&
+        mark.size === markSize &&
+        mark.mtimeMs === markMtimeMs &&
+        mark.live === live &&
+        mark.errorStep === errorStep
+      ) {
+        return null;
+      }
+      text = await fsp.readFile(file, 'utf8');
+      steps = parseTranscript(text);
+    } else {
+      const fallback = this.stepStore.fallbackSteps(row.id, this.now());
+      if (!fallback) return null;
+      markFile = fallback.file;
+      markSize = fallback.size;
+      markMtimeMs = fallback.mtimeMs;
+      if (
+        !force &&
+        mark &&
+        mark.file === markFile &&
+        mark.size === markSize &&
+        mark.mtimeMs === markMtimeMs &&
+        mark.live === live &&
+        mark.errorStep === errorStep
+      ) {
+        return null;
+      }
+      steps = fallback.steps;
     }
 
-    const text = await fsp.readFile(file, 'utf8');
     const cwd = this.ctx.db.workspaces.get(workspaceId)?.path ?? row.workspacePaths[0] ?? '';
-    const steps = parseTranscript(text);
     if (storeError && storeError.step_index > (steps[steps.length - 1]?.step_index ?? -1)) steps.push(storeError);
-    const mapped = mapTranscript(steps, { sessionId, cwd, live, now: this.now() });
+    const mapped = mapTranscript(steps, { sessionId, cwd, live, now: this.now(), expectedStepCount: row.stepCount });
 
     const stored = this.ctx.db.transcripts.all(sessionId);
     const byId = new Map(stored.map((item) => [item.id, item]));
@@ -640,11 +671,11 @@ export class AntigravityManager implements AntigravityService {
       this.ctx.db.transcripts.patch(sessionId, item.id, { text: '' });
     }
     this.reconcilePending(sessionId, stored, fresh);
-    this.synced.set(sessionId, { file, size: stat.size, mtimeMs: stat.mtimeMs, live, errorStep });
+    this.synced.set(sessionId, { file: markFile, size: markSize, mtimeMs: markMtimeMs, live, errorStep });
 
     this.setRequests(sessionId, live ? mapped.requests : []);
     const session = this.ctx.db.sessions.get(sessionId);
-    if (session) {
+    if (session && text) {
       const model = lastModelPick(text);
       if (model && (session.model !== model.base || session.effort !== model.effort)) {
         this.save(sessionId, { model: model.base, effort: model.effort });
@@ -1078,6 +1109,10 @@ export class AntigravityManager implements AntigravityService {
             lastAnswerPreview: answerPreview(mapped.lastAnswer),
             transcriptLength: mapped.items.length,
           };
+          if (!isLive(session.phase) && mapped.lastError) {
+            patch.lastError = mapped.lastError;
+            patch.phase = 'error';
+          }
           if (mapped.firstTs && session.createdAt > mapped.firstTs) patch.createdAt = mapped.firstTs;
           this.save(id, patch);
         }
@@ -1101,13 +1136,18 @@ export class AntigravityManager implements AntigravityService {
     if (!found?.path) throw notFound('Attachment');
     const workspacePath = this.ctx.db.workspaces.get(session.workspaceId)?.path;
     const roots = [
-      conversationDir(this.deps.paths, conversationId),
+      ...conversationDirs(this.deps.paths, conversationId),
       path.join(this.ctx.config.dataDir, 'attachments', id),
       ...(workspacePath ? [workspacePath] : []),
     ];
+    let candidatePath = found.path;
+    if (!fs.existsSync(candidatePath) && candidatePath.includes('/brain/') && !candidatePath.includes('/vault/brain/')) {
+      const vaultCandidate = candidatePath.replace('/brain/', '/vault/brain/');
+      if (fs.existsSync(vaultCandidate)) candidatePath = vaultCandidate;
+    }
     let file: string | null = null;
     for (const root of roots) {
-      const relative = path.relative(root, found.path);
+      const relative = path.relative(root, candidatePath);
       if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
       try {
         file = await resolveInside(root, relative);

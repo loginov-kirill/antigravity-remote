@@ -192,6 +192,38 @@ final class AntigravityMonitor: ObservableObject {
         AntigravityProfiles.shared.dataRoots()
     }
 
+    /// Prioritized content directories (`brain/<id>` and `conversations/<id>.db`) across all active
+    /// Antigravity stores plus each store's `vault/` archive tier (`antigravity-chat-vault`), live first.
+    func contentDataDirs(for appDataDir: String? = nil) -> [String] {
+        var baseDirs: [String] = []
+        if let raw = appDataDir?.trimmingCharacters(in: .whitespacesAndNewlines),
+           raw.hasPrefix("/") {
+            let clean = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+            if clean.hasSuffix("/vault") {
+                let liveParent = String(clean.dropLast("/vault".count))
+                if !liveParent.isEmpty {
+                    baseDirs.append(liveParent)
+                }
+            } else {
+                baseDirs.append(clean)
+            }
+        }
+        for dir in candidateDataDirs {
+            let clean = dir.hasSuffix("/") ? String(dir.dropLast()) : dir
+            if !clean.isEmpty && !baseDirs.contains(clean) {
+                baseDirs.append(clean)
+            }
+        }
+        var expanded = baseDirs
+        for dir in baseDirs where !dir.hasSuffix("/vault") {
+            let vaultDir = "\(dir)/vault"
+            if !expanded.contains(vaultDir) {
+                expanded.append(vaultDir)
+            }
+        }
+        return expanded
+    }
+
     private init() {
         if let saved = UserDefaults.standard.dictionary(forKey: Self.chatColorTagsDefaultsKey) as? [String: String] {
             var cleaned: [String: String] = [:]
@@ -875,7 +907,7 @@ final class AntigravityMonitor: ObservableObject {
         var results: [[String: Any]] = []
         var seen = Set<String>()
 
-        for dataDir in candidateDataDirs {
+        for dataDir in contentDataDirs() {
             let brainDir = URL(fileURLWithPath: "\(dataDir)/brain/\(conversationId)", isDirectory: true)
             guard fm.fileExists(atPath: brainDir.path),
                   let entries = try? fm.contentsOfDirectory(
@@ -953,7 +985,7 @@ final class AntigravityMonitor: ObservableObject {
         let safeName = (name as NSString).lastPathComponent
         guard !safeName.isEmpty, !safeName.hasPrefix(".") else { return nil }
         let fm = FileManager.default
-        for dataDir in candidateDataDirs {
+        for dataDir in contentDataDirs() {
             let path = "\(dataDir)/brain/\(conversationId)/\(safeName)"
             if fm.fileExists(atPath: path), let text = try? String(contentsOfFile: path, encoding: .utf8) {
                 return text
@@ -1576,9 +1608,27 @@ final class AntigravityMonitor: ObservableObject {
         dataDir: String,
         afterStepIndex: Int
     ) -> (step: AGYDerive.StoreErrorStep, stepIndex: Int)? {
-        let dbPath = "\(dataDir)/conversations/\(conversationId).db"
+        var resolvedDbPath: String?
         var dbStat = stat()
-        guard stat(dbPath, &dbStat) == 0 else { return nil }
+        let candidates: [String] = {
+            var dirs: [String] = []
+            let trimmed = dataDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("/") {
+                dirs.append(trimmed)
+            }
+            for dir in contentDataDirs(for: trimmed.hasPrefix("/") ? trimmed : nil) where !dirs.contains(dir) {
+                dirs.append(dir)
+            }
+            return dirs
+        }()
+        for dir in candidates {
+            let candidate = "\(dir)/conversations/\(conversationId).db"
+            if stat(candidate, &dbStat) == 0 {
+                resolvedDbPath = candidate
+                break
+            }
+        }
+        guard let dbPath = resolvedDbPath else { return nil }
         var walStat = stat()
         let walSize = stat("\(dbPath)-wal", &walStat) == 0 ? Int64(walStat.st_size) : 0
         var signature = [Int64(dbStat.st_size), Int64(dbStat.st_mtimespec.tv_sec), Int64(dbStat.st_mtimespec.tv_nsec)]
@@ -1625,6 +1675,145 @@ final class AntigravityMonitor: ObservableObject {
         return (step, entry.stepIndex)
     }
 
+    /// Reads unflushed `USER_INPUT` (`step_type = 14`) and `ERROR_MESSAGE` (`step_type = 17`) steps directly
+    /// from `conversations/<id>.db` (or `vault/conversations/<id>.db`) when `transcript.jsonl` has not been created.
+    private func readStoreFallbackSteps(
+        conversationId: String,
+        searchDirs: [String]
+    ) -> (
+        userMessages: [(text: String, createdAt: String, stepIndex: Int)],
+        steps: [[String: Any]],
+        modifiedAt: Date?
+    )? {
+        var resolvedDbPath: String?
+        var dbStat = stat()
+        for dir in searchDirs where !dir.isEmpty {
+            let candidate = "\(dir)/conversations/\(conversationId).db"
+            if stat(candidate, &dbStat) == 0 {
+                resolvedDbPath = candidate
+                break
+            }
+        }
+        guard let dbPath = resolvedDbPath else { return nil }
+        let modDate = Date(timeIntervalSince1970: Double(dbStat.st_mtimespec.tv_sec))
+        var walStat = stat()
+        let walSize = stat("\(dbPath)-wal", &walStat) == 0 ? Int64(walStat.st_size) : 0
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "?#%")
+        guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        let uri = "file:\(encoded)?mode=ro" + (walSize == 0 ? "&immutable=1" : "")
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 100)
+        var stmt: OpaquePointer?
+        let sql = "SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (14, 17) ORDER BY idx ASC LIMIT 80;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+
+        var users: [(text: String, createdAt: String, stepIndex: Int)] = []
+        var steps: [[String: Any]] = []
+        let now = Date()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let idx = Int(sqlite3_column_int64(stmt, 0))
+            let st = Int(sqlite3_column_int(stmt, 1))
+            guard let blob = sqlite3_column_blob(stmt, 2) else { continue }
+            let payload = [UInt8](UnsafeRawBufferPointer(start: blob, count: Int(sqlite3_column_bytes(stmt, 2))))
+            if st == AGYDerive.storeUserStepType,
+               let decoded = AGYDerive.decodeStoreUserStep(payload: payload) {
+                let clean = cleanUserInputContent(decoded.text)
+                if !clean.isEmpty {
+                    users.append((text: clean, createdAt: decoded.createdAt, stepIndex: idx))
+                    steps.append([
+                        "type": "USER_INPUT",
+                        "step_index": idx,
+                        "content": clean,
+                        "created_at": decoded.createdAt
+                    ])
+                }
+            } else if st == AGYDerive.storeErrorStepType,
+                      let err = AGYDerive.decodeStoreErrorStep(payload: payload, timeZone: .autoupdatingCurrent, now: now) {
+                steps.append([
+                    "type": "ERROR_MESSAGE",
+                    "step_index": idx,
+                    "title": err.title,
+                    "content": err.message,
+                    "created_at": err.createdAt
+                ])
+            }
+        }
+        return (users, steps, modDate)
+    }
+
+    /// Reconstructs user/assistant turns from `conversations_fts` (`conversation_summaries.db` or
+    /// `vault/summaries_archive.db`) for older pre-vault conversations whose `brain/` and `conversations/`
+    /// files were pruned by Antigravity while their indexed body text remains intact.
+    private func readFTSFallbackMessages(
+        conversationId: String,
+        appDataDir: String?,
+        limit: Int
+    ) -> [[String: Any]] {
+        var dbCandidates: [String] = []
+        for dir in contentDataDirs(for: appDataDir) {
+            let dbFile = dir.hasSuffix("/vault") ? "\(dir)/summaries_archive.db" : "\(dir)/conversation_summaries.db"
+            if !dbCandidates.contains(dbFile) {
+                dbCandidates.append(dbFile)
+            }
+        }
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "?#%")
+
+        for dbPath in dbCandidates {
+            var dbStat = stat()
+            guard stat(dbPath, &dbStat) == 0 else { continue }
+            var walStat = stat()
+            let walSize = stat("\(dbPath)-wal", &walStat) == 0 ? Int64(walStat.st_size) : 0
+            guard let encoded = dbPath.addingPercentEncoding(withAllowedCharacters: allowed) else { continue }
+            let uri = "file:\(encoded)?mode=ro" + (walSize == 0 ? "&immutable=1" : "")
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nil) == SQLITE_OK, let db else {
+                if let db { sqlite3_close(db) }
+                continue
+            }
+            defer { sqlite3_close(db) }
+            sqlite3_busy_timeout(db, 80)
+
+            var stmt: OpaquePointer?
+            let sql = """
+            SELECT user_body, agent_body, last_step_created_at
+            FROM conversations_fts
+            WHERE conversation_id = ?1 AND chunk_index >= 0
+            ORDER BY chunk_index ASC
+            LIMIT 40;
+            """
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { continue }
+            defer { sqlite3_finalize(stmt) }
+            conversationId.withCString { cStr in
+                _ = sqlite3_bind_text(stmt, 1, cStr, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
+
+            var out: [[String: Any]] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let uTxt = sqlite3_column_text(stmt, 0).map { String(cString: $0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let aTxt = sqlite3_column_text(stmt, 1).map { String(cString: $0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let ts = sqlite3_column_text(stmt, 2).map { String(cString: $0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !uTxt.isEmpty {
+                    out.append(["role": "user", "text": String(uTxt.prefix(60_000)), "timestamp": ts])
+                }
+                if !aTxt.isEmpty {
+                    out.append(["role": "assistant", "text": String(aTxt.prefix(60_000)), "timestamp": ts])
+                }
+            }
+            if !out.isEmpty {
+                return Array(out.suffix(max(1, limit)))
+            }
+        }
+        return []
+    }
+
     func detectTerminalAgentError(
         conversationId: String,
         appDataDir: String? = nil
@@ -1633,7 +1822,7 @@ final class AntigravityMonitor: ObservableObject {
         if let retriedAt = locallyRetriedAt[conversationId], Date().timeIntervalSince(retriedAt) < 8.0 {
             return nil
         }
-        let searchDirs = appDataDir.map { [$0] } ?? candidateDataDirs
+        let searchDirs = contentDataDirs(for: appDataDir)
         var transcriptPath: String?
         var transcriptDataDir = ""
         var fileStat = stat()
@@ -1645,12 +1834,15 @@ final class AntigravityMonitor: ObservableObject {
                 break
             }
         }
-        guard let path = transcriptPath, fileStat.st_size > 0 else {
-            return nil
-        }
         func storeError(after lastStepIndex: Int) -> (title: String, message: String, stepIndex: Int?, timestamp: String)? {
-            trailingStoreError(conversationId: conversationId, dataDir: transcriptDataDir, afterStepIndex: lastStepIndex)
-                .map { ($0.step.title, Self.cleanAgentErrorMessage($0.step.message), $0.stepIndex, $0.step.createdAt) }
+            trailingStoreError(
+                conversationId: conversationId,
+                dataDir: transcriptDataDir.isEmpty ? (searchDirs.first ?? "") : transcriptDataDir,
+                afterStepIndex: lastStepIndex
+            ).map { ($0.step.title, Self.cleanAgentErrorMessage($0.step.message), $0.stepIndex, $0.step.createdAt) }
+        }
+        guard let path = transcriptPath, fileStat.st_size > 0 else {
+            return storeError(after: -1)
         }
 
         let sizeVal = Int64(fileStat.st_size)
@@ -1965,7 +2157,7 @@ final class AntigravityMonitor: ObservableObject {
             return (summary, actionNeeded)
         }
 
-        let searchDirs = appDataDir.isEmpty ? candidateDataDirs : [appDataDir]
+        let searchDirs = contentDataDirs(for: appDataDir)
         var transcriptPath: String?
         for dir in searchDirs {
             let candidate = "\(dir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
@@ -5156,46 +5348,47 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        let searchDirs = appDataDir.map { [$0] } ?? candidateDataDirs
+        let searchDirs = contentDataDirs(for: appDataDir)
         var transcriptPath: String?
         var transcriptDataDir = ""
+        var fallbackModifiedAt: Date? = nil
+        var tStat = stat()
         for dir in searchDirs {
             let candidate = "\(dir)/brain/\(conversationId)/.system_generated/logs/transcript.jsonl"
-            if FileManager.default.fileExists(atPath: candidate) {
+            if stat(candidate, &tStat) == 0 {
                 transcriptPath = candidate
                 transcriptDataDir = dir
+                fallbackModifiedAt = Date(timeIntervalSince1970: Double(tStat.st_mtimespec.tv_sec))
                 break
             }
         }
-        guard let path = transcriptPath, let fh = FileHandle(forReadingAtPath: path) else {
-            let queued = (queuedMessagesByChat[conversationId] ?? []).map { ["text": $0.text, "timestamp": $0.timestamp] }
-            return ([], "", [], queued, [], nil)
+
+        var lines: [String] = []
+        var fullPath = ""
+        if let path = transcriptPath, let fh = FileHandle(forReadingAtPath: path) {
+            defer { try? fh.close() }
+            fullPath = path.replacingOccurrences(of: "/transcript.jsonl", with: "/transcript_full.jsonl")
+
+            let fileSize = (try? fh.seekToEnd()) ?? 0
+            // Deep-history requests ("Load earlier" on the phone) need a wider tail than a live poll
+            let tailWindow: UInt64 = limit > 16 ? 3_145_728 : 524_288
+            let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
+            try? fh.seek(toOffset: startOffset)
+
+            if let rawTailData = try? fh.readToEnd(), !rawTailData.isEmpty {
+                // If we seeked into the middle of the file, drop bytes up to and including the first '\n'
+                // BEFORE UTF-8 decoding so we never fail on a split multi-byte UTF-8 character (e.g. Cyrillic).
+                let alignedData: Data
+                if startOffset > 0, let firstNewline = rawTailData.firstIndex(of: 0x0A) {
+                    let nextIdx = rawTailData.index(after: firstNewline)
+                    alignedData = rawTailData[nextIdx...]
+                } else {
+                    alignedData = rawTailData
+                }
+                let tailString = String(decoding: alignedData, as: UTF8.self)
+                lines = tailString.components(separatedBy: "\n").filter { !$0.isEmpty }
+            }
         }
-        defer { try? fh.close() }
-
-        let fileSize = (try? fh.seekToEnd()) ?? 0
-        // Deep-history requests ("Load earlier" on the phone) need a wider tail than a live poll
-        let tailWindow: UInt64 = limit > 16 ? 3_145_728 : 524_288
-        let startOffset = fileSize > tailWindow ? (fileSize - tailWindow) : 0
-        try? fh.seek(toOffset: startOffset)
-
-        guard let rawTailData = try? fh.readToEnd(), !rawTailData.isEmpty else {
-            let queued = (queuedMessagesByChat[conversationId] ?? []).map { ["text": $0.text, "timestamp": $0.timestamp] }
-            return ([], "", [], queued, [], nil)
-        }
-
-        // If we seeked into the middle of the file, drop bytes up to and including the first '\n'
-        // BEFORE UTF-8 decoding so we never fail on a split multi-byte UTF-8 character (e.g. Cyrillic).
-        let alignedData: Data
-        if startOffset > 0, let firstNewline = rawTailData.firstIndex(of: 0x0A) {
-            let nextIdx = rawTailData.index(after: firstNewline)
-            alignedData = rawTailData[nextIdx...]
-        } else {
-            alignedData = rawTailData
-        }
-
-        let tailString = String(decoding: alignedData, as: UTF8.self)
-        let lines = tailString.components(separatedBy: "\n").filter { !$0.isEmpty }
 
         struct ParsedMessage {
             let role: String
@@ -5211,7 +5404,6 @@ final class AntigravityMonitor: ObservableObject {
         var latestThinking = ""
         var latestTools: [String] = []
         var recentUserInputs: [(text: String, createdAt: String)] = []
-        let fullPath = path.replacingOccurrences(of: "/transcript.jsonl", with: "/transcript_full.jsonl")
 
         for line in lines {
             guard let data = line.data(using: .utf8),
@@ -5338,9 +5530,14 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         if isRunningNow {
-            let dataDirForChat = (path as NSString)
-                .deletingLastPathComponent // logs
-                .components(separatedBy: "/brain/").first ?? searchDirs.first ?? ""
+            let dataDirForChat: String
+            if let path = transcriptPath {
+                dataDirForChat = (path as NSString)
+                    .deletingLastPathComponent // logs
+                    .components(separatedBy: "/brain/").first ?? searchDirs.first ?? ""
+            } else {
+                dataDirForChat = searchDirs.first ?? ""
+            }
             let inspection = inspectTranscript(
                 conversationId: conversationId,
                 dataDir: dataDirForChat,
@@ -5372,10 +5569,30 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
+        // If `transcript.jsonl` has not been created or flushed yet (for example a 1-step turn),
+        // hydrate user prompts and errors directly from `conversations/<id>.db` (or `vault/conversations/`).
+        if parsedMessages.isEmpty && parsedSteps.isEmpty,
+           let storeFallback = readStoreFallbackSteps(conversationId: conversationId, searchDirs: searchDirs) {
+            if fallbackModifiedAt == nil {
+                fallbackModifiedAt = storeFallback.modifiedAt
+            }
+            for u in storeFallback.userMessages {
+                recentUserInputs.append((text: u.text, createdAt: u.createdAt))
+                parsedMessages.append(ParsedMessage(
+                    role: "user",
+                    text: String(u.text.prefix(60_000)),
+                    timestamp: u.createdAt,
+                    stepIndex: u.stepIndex,
+                    isTruncated: false
+                ))
+            }
+            parsedSteps.append(contentsOf: storeFallback.steps)
+        }
+
         if !isRunningNow,
            let stored = trailingStoreError(
                conversationId: conversationId,
-               dataDir: transcriptDataDir,
+               dataDir: transcriptDataDir.isEmpty ? (searchDirs.first ?? "") : transcriptDataDir,
                afterStepIndex: parsedSteps.compactMap { $0["step_index"] as? Int }.max() ?? -1
            ) {
             parsedSteps.append([
@@ -5431,7 +5648,7 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
 
-        let messages: [[String: Any]] = recent.map { msg in
+        var messages: [[String: Any]] = recent.map { msg in
             var dict: [String: Any] = [
                 "role": msg.role,
                 "text": msg.text,
@@ -5441,6 +5658,10 @@ final class AntigravityMonitor: ObservableObject {
                 dict["media"] = msg.media
             }
             return dict
+        }
+
+        if messages.isEmpty && parsedSteps.isEmpty {
+            messages = readFTSFallbackMessages(conversationId: conversationId, appDataDir: appDataDir, limit: limit)
         }
 
         // Remove any queued messages that have already been picked up as USER_INPUT in transcript.jsonl
@@ -5495,6 +5716,25 @@ final class AntigravityMonitor: ObservableObject {
                 }
                 break
             }
+        }
+
+        if agentErrorPayload == nil,
+           let unanswered = AGYDerive.unansweredIdleTurnError(
+               isRunningNow: isRunningNow,
+               isWithinRetryGrace: isWithinRetryGrace,
+               hasPendingQuestions: !pendingQuestions.isEmpty,
+               hasQueuedMessages: !queuedPayload.isEmpty,
+               hasExistingError: false,
+               lastMessageRole: messages.last?["role"] as? String,
+               lastMessageTimestamp: (messages.last?["timestamp"] as? String) ?? "",
+               fallbackModifiedAt: fallbackModifiedAt,
+               now: Date()
+           ) {
+            agentErrorPayload = [
+                "title": unanswered.title,
+                "message": unanswered.message,
+                "timestamp": unanswered.timestamp
+            ]
         }
 
         return (
@@ -5819,13 +6059,21 @@ final class AntigravityMonitor: ObservableObject {
             return stripped.removingPercentEncoding ?? stripped
         }
         if let decoded = trimmed.removingPercentEncoding, decoded.hasPrefix("/") {
+            if !FileManager.default.fileExists(atPath: decoded),
+               decoded.contains("/brain/"),
+               !decoded.contains("/vault/brain/") {
+                let vaultCandidate = decoded.replacingOccurrences(of: "/brain/", with: "/vault/brain/")
+                if FileManager.default.fileExists(atPath: vaultCandidate) {
+                    return vaultCandidate
+                }
+            }
             return decoded
         }
         // Relative filename inside conversation brain directory (e.g. "01_photo.jpg")
         if !trimmed.hasPrefix("/"), !trimmed.contains("://"), !conversationId.isEmpty {
             let safeName = (trimmed as NSString).lastPathComponent
             if !safeName.isEmpty, !safeName.hasPrefix(".") {
-                for dir in candidateDataDirs {
+                for dir in contentDataDirs() {
                     let candidate = "\(dir)/brain/\(conversationId)/\(safeName)"
                     if FileManager.default.fileExists(atPath: candidate) {
                         return candidate
@@ -5847,7 +6095,8 @@ final class AntigravityMonitor: ObservableObject {
         let mimeType = Self.inferMimeType(forPath: targetPath)
         let isRichMedia = mimeType.hasPrefix("image/") || mimeType.hasPrefix("video/") || mimeType.hasPrefix("audio/")
 
-        var fullAccessRoots: [String] = candidateDataDirs.map { dir in
+        let allContentDirs = contentDataDirs()
+        var fullAccessRoots: [String] = allContentDirs.map { dir in
             URL(fileURLWithPath: "\(dir)/brain/\(conversationId)")
                 .standardizedFileURL.resolvingSymlinksInPath().path
         }
@@ -5856,7 +6105,7 @@ final class AntigravityMonitor: ObservableObject {
             .standardizedFileURL.resolvingSymlinksInPath().path
         fullAccessRoots.append(uploadsRoot)
 
-        var mediaOnlyRoots: [String] = candidateDataDirs.map { dir in
+        var mediaOnlyRoots: [String] = allContentDirs.map { dir in
             URL(fileURLWithPath: "\(dir)/brain")
                 .standardizedFileURL.resolvingSymlinksInPath().path
         }
