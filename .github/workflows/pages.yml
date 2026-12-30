@@ -1,0 +1,52 @@
+name: Publish Landing Page
+
+# Manual only, on purpose. The landing page is public the moment this runs, so
+# it ships when someone decides to ship it, not on every push that touches a
+# paragraph of copy.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time, and never cancel one half-way through.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The site is plain static HTML with no build step, so the only thing to
+      # check is that nothing references a file that is not in the upload.
+      - name: Check every local asset reference resolves
+        run: |
+          cd site
+          missing=0
+          for ref in $(grep -ohE '(src|href)="[^"#:]+"' index.html | sed -E 's/.*="([^"]+)".*/\1/'); do
+            case "$ref" in
+              ''|'/'|http*|mailto:*|\#*) continue ;;
+            esac
+            if [ ! -e "$ref" ]; then
+              echo "missing: site/$ref"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

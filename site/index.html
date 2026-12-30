@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antigravity Remote: steer your coding agents from your phone</title>
+<meta name="description" content="A native Swift companion suite for Google Antigravity and Claude Code. Answer an agent's question, approve a tool call or read a diff from your iPhone, Apple Watch, the MacBook notch, or a local web cockpit. Your Mac talks to your phone directly, with no vendor relay in the middle.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0E0F12">
+<link rel="icon" href="assets/app-icon.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/app-icon.png">
+<link rel="stylesheet" href="styles.css">
+<meta property="og:title" content="Antigravity Remote">
+<meta property="og:description" content="Answer your coding agents from your iPhone, your Apple Watch, the MacBook notch, or a browser tab.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="assets/app-icon.png">
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="topbar-brand" href="#top">
+    <img src="assets/app-icon.png" alt="" width="1024" height="1024" aria-hidden="true">
+    <span>Antigravity Remote</span>
+  </a>
+  <a class="topbar-link" href="https://github.com/loginov-kirill/antigravity-remote">GitHub</a>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top">
+  <img class="hero-icon" src="assets/app-icon.png" width="1024" height="1024"
+       alt="Antigravity Remote app icon">
+  <h1>Answer your coding agents without walking back to your desk.</h1>
+  <p class="hero-sub">
+    Antigravity Remote is a native Swift companion suite for Google Antigravity and Claude Code.
+    It puts the agent that is waiting on you on your iPhone, your Apple Watch, the MacBook notch,
+    and a local web cockpit, so a one-tap answer does not cost you a trip to the keyboard.
+  </p>
+
+  <div class="install-block">
+    <p class="install-label" id="install-label">Install the Mac side, one command:</p>
+    <div class="cmd">
+      <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/loginov-kirill/antigravity-remote/main/scripts/install.sh | bash</code>
+      <button type="button" class="copy-btn" id="copy-btn" data-copy-target="install-cmd"
+              aria-describedby="install-label">Copy</button>
+    </div>
+    <p class="install-note">macOS 14+ on Apple Silicon. The iPhone and Watch apps are built from
+      source in Xcode, there is no App Store build yet.</p>
+  </div>
+
+  <p class="hero-actions">
+    <a class="btn btn-primary" href="https://github.com/loginov-kirill/antigravity-remote">Source on GitHub</a>
+    <a class="btn btn-ghost" href="#install">How to install</a>
+  </p>
+
+  <ul class="hero-facts">
+    <li>Swift, SwiftUI, AppKit, WidgetKit, ActivityKit, WatchKit</li>
+    <li>MIT licensed</li>
+    <li>iOS 17+, watchOS 10+, macOS 14+ Apple Silicon</li>
+  </ul>
+</section>
+
+<section class="section reveal" id="problem" aria-labelledby="problem-h">
+  <h2 id="problem-h">Ten agents are easy. Four of them waiting on you is not.</h2>
+  <p>
+    Starting parallel agents got cheap. The expensive part is what happens two minutes later, when
+    Antigravity asks which rollout strategy to run, Claude Code wants permission for a shell command,
+    and a plan needs a yes before anything else moves.
+  </p>
+  <p>
+    Each of those is a five second decision. Away from the desk it turns into twenty idle minutes.
+    This suite exists to make that five second decision reachable from wherever you are standing.
+  </p>
+</section>
+
+<section class="section reveal" id="surfaces" aria-labelledby="surfaces-h">
+  <h2 id="surfaces-h">Four surfaces, one bridge</h2>
+  <p class="section-lead">
+    All four read the same local bridge on your Mac, so what you see on the watch matches what the
+    notch shows and what the phone streams.
+  </p>
+
+  <article class="surface">
+    <h3>iPhone app</h3>
+    <p class="surface-kicker">AntigravityRemote, iOS 17+</p>
+    <ul class="checks">
+      <li>One list of every agent that is running, waiting on you, or done and unread, across both
+        Antigravity and Claude Code, with recursive subagents folded behind a <code>+N</code> badge.</li>
+      <li>Answer an <code>ask_question</code> prompt, approve a tool permission or a plan, pick an
+        option or write your own, straight from the thread.</li>
+      <li>Open any listening dev server on your Mac (<code>:3000</code>, <code>:5173</code>, whatever
+        your stack binds) through an authenticated HTTPS tunnel.</li>
+      <li>Live Activities on the Lock Screen and Dynamic Island, Home Screen widgets, the Share Sheet
+        to push a screenshot or a stack trace into a conversation, and Action Button and Siri intents.</li>
+    </ul>
+    <div class="shots" role="group" aria-label="iPhone app screenshots">
+      <figure>
+        <img src="assets/01-mission-control.png" width="1206" height="2622" loading="lazy"
+             alt="iPhone screen listing three active agents and one completed one, with colored status stripes and a Waiting for reply badge on the top row.">
+        <figcaption>Active, waiting and completed in one list.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/02-live-agent-approval.png" width="1206" height="2622" loading="lazy"
+             alt="An agent question card on iPhone asking which rollout strategy to run, with three tappable options, a free text field, Skip and Submit Answer buttons.">
+        <figcaption>Answering a question from the thread.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/04-live-previews-hub.png" width="1206" height="2622" loading="lazy"
+             alt="Live Previews screen on iPhone listing ports 3000, 8080 and 5432 found on the Mac, each with an Open Preview button and an HTTPS Live badge.">
+        <figcaption>Localhost ports, opened over HTTPS.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/03-analytics-charts.png" width="1206" height="2622" loading="lazy"
+             alt="Analytics tab on iPhone showing today's message counts, a you versus agent split bar, per-project totals and a seven day stacked bar chart.">
+        <figcaption>Token, step and turn velocity over 7, 14, 30 and 90 days.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/05-projects-overview.png" width="1206" height="2622" loading="lazy"
+             alt="Projects tab on iPhone with two pinned conversations on top and three collapsed project folders below, each showing its unread and total chat counts.">
+        <figcaption>Pinned chats and per-project folders.</figcaption>
+      </figure>
+    </div>
+    <p class="caption-note">Screenshots are from the running iOS app on sample projects.</p>
+  </article>
+
+  <article class="surface">
+    <h3>Apple Watch</h3>
+    <p class="surface-kicker">AntigravityWatch, watchOS 10+</p>
+    <ul class="checks">
+      <li>A haptic tap when an agent stops and waits, with the question on the wrist a second later.</li>
+      <li>Reply by tapping one of the agent's own options, or dictate a custom answer. Transcription
+        runs on device with Parakeet CoreML on the Neural Engine, falling back to local Whisper and
+        then Apple Speech.</li>
+      <li>Complications in the circular, rectangular and inline slots carry the live running and
+        waiting counters onto the watch face.</li>
+    </ul>
+    <p class="surface-note">No Watch screenshots in the repo yet, so there are none on this page.</p>
+  </article>
+
+  <article class="surface">
+    <h3>MacBook notch HUD</h3>
+    <p class="surface-kicker">AntigravityHUD, macOS 14+ on Apple Silicon</p>
+    <ul class="checks">
+      <li>Three counters pinned into the 38pt menu bar band around the notch: running in blue,
+        waiting in orange, completed in green. Hover unfolds a non-activating panel, so your current
+        app never loses focus.</li>
+      <li>It watches the Antigravity SQLite WAL through kernel file system events and opens the store
+        read-only, so there is no polling timer and no lock contention with the desktop app.</li>
+      <li>The same process is the encrypted bridge your phone and watch talk to, and it drives your
+        installed <code>claude</code> CLI over its official stream-json protocol, keeping your
+        <code>CLAUDE.md</code>, skills, hooks and MCP servers exactly as they are.</li>
+      <li>Hold Option and hit Space to talk to a project by name, with transcription on device.</li>
+    </ul>
+  </article>
+
+  <article class="surface">
+    <h3>Web cockpit</h3>
+    <p class="surface-kicker">agent-pod, local Node daemon plus a React app</p>
+    <ul class="checks">
+      <li>Claude Code sessions and Antigravity conversations in one window with the same phases,
+        the same inbox and the same composer.</li>
+      <li>Start a session in the main checkout or on a fresh branch in its own git worktree, so ten
+        agents do not step on each other's files.</li>
+      <li>Review a session's diff with inline notes that go back to the agent, drop into the real
+        Claude Code terminal, or roll a worktree back to a checkpoint.</li>
+      <li>The daemon binds loopback and, if you want, this Mac's Tailscale address, so the phone
+        opens the identical interface with nothing in between.</li>
+    </ul>
+    <p class="surface-note">The cockpit screenshots in this repo are full captures of a real machine
+      and carry private project and chat names, so they are not published here.</p>
+  </article>
+</section>
+
+<section class="section reveal" id="compare" aria-labelledby="compare-h">
+  <h2 id="compare-h">Against a browser QR dashboard</h2>
+  <p class="section-lead">
+    A web dashboard behind a tunnel URL does cover the basics. Here is where a native suite
+    actually behaves differently in daily use.
+  </p>
+  <div class="table-wrap">
+    <table>
+      <caption class="visually-hidden">Web QR dashboard compared with Antigravity Remote</caption>
+      <thead>
+        <tr>
+          <th scope="col">Capability</th>
+          <th scope="col">Web QR dashboard</th>
+          <th scope="col">Antigravity Remote</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">UI runtime</th>
+          <td data-label="Web QR dashboard">Mobile browser tab, evicted when backgrounded</td>
+          <td data-label="Antigravity Remote">Native SwiftUI at 120Hz</td>
+        </tr>
+        <tr>
+          <th scope="row">Reconnect after the Mac wakes</th>
+          <td data-label="Web QR dashboard">Rescan the QR when the tunnel URL rotates</td>
+          <td data-label="Antigravity Remote">Automatic, through an AES-256-GCM rendezvous beacon</td>
+        </tr>
+        <tr>
+          <th scope="row">Apple Watch</th>
+          <td data-label="Web QR dashboard">None</td>
+          <td data-label="Antigravity Remote">Native watchOS app, haptics, voice reply</td>
+        </tr>
+        <tr>
+          <th scope="row">Lock Screen and Dynamic Island</th>
+          <td data-label="Web QR dashboard">None</td>
+          <td data-label="Antigravity Remote">Live Activities and interactive widgets</td>
+        </tr>
+        <tr>
+          <th scope="row">Sharing into a chat</th>
+          <td data-label="Web QR dashboard">Copy and paste by hand</td>
+          <td data-label="Antigravity Remote">iOS Share Extension and Siri intents</td>
+        </tr>
+        <tr>
+          <th scope="row">Desktop footprint</th>
+          <td data-label="Web QR dashboard">A browser tab</td>
+          <td data-label="Antigravity Remote">Notch or screen-edge status strip, driven by file system events</td>
+        </tr>
+        <tr>
+          <th scope="row">Localhost previews on cellular</th>
+          <td data-label="Web QR dashboard">Manual port forwarding</td>
+          <td data-label="Antigravity Remote">One tap HTTPS tunnel to any listening port</td>
+        </tr>
+        <tr>
+          <th scope="row">Slash commands</th>
+          <td data-label="Web QR dashboard">Raw text input</td>
+          <td data-label="Antigravity Remote">Native chips for your own installed commands, plus Send Now</td>
+        </tr>
+        <tr>
+          <th scope="row">Crash recovery</th>
+          <td data-label="Web QR dashboard">Retry on the desktop only</td>
+          <td data-label="Antigravity Remote">Three-tier Retry from the phone, resuming without a duplicate prompt</td>
+        </tr>
+        <tr>
+          <th scope="row">Second agent runtime</th>
+          <td data-label="Web QR dashboard">None</td>
+          <td data-label="Antigravity Remote">Claude Code CLI as a first-class engine, one tap handoff</td>
+        </tr>
+        <tr>
+          <th scope="row">Mac asleep or lid closed</th>
+          <td data-label="Web QR dashboard">Dashboard goes dark</td>
+          <td data-label="Antigravity Remote">Falls over to your own cloud bridge if you run one</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section reveal" id="privacy" aria-labelledby="privacy-h">
+  <h2 id="privacy-h">How it connects, and what that means</h2>
+  <p>
+    Your prompts, diffs and artifacts move between the bridge on your Mac
+    (<code>127.0.0.1:17389</code>) and your own devices. The phone tries transports in this order:
+    a Tailscale WireGuard address, local Wi-Fi over Bonjour, your own ephemeral Cloudflare quick
+    tunnel, and finally your own 24/7 cloud bridge if you run one. There is no vendor-hosted
+    dashboard or message broker holding your code.
+  </p>
+
+  <h3>Where third parties do appear</h3>
+  <ul class="checks">
+    <li>The rendezvous beacon that tells your phone the Mac's current address is published to a
+      public <code>ntfy.sh</code> topic, and optionally to a private GitHub Gist. It carries only
+      AES-256-GCM ciphertext under a key the two devices already share, and the topic name itself is
+      an HMAC-SHA256 derivative of your pairing token. The requests themselves are still visible to
+      those services.</li>
+    <li>Cloudflare terminates the quick tunnel for as long as you have that transport enabled. Skip
+      it and stay on Tailscale or Wi-Fi if you would rather they never saw the traffic.</li>
+    <li>The agents themselves keep talking to Google and Anthropic the way they always did. This
+      suite changes who carries the remote control, not who runs the model.</li>
+  </ul>
+
+  <h3>The pairing itself</h3>
+  <ul class="checks">
+    <li>A 192-bit token from the system CSPRNG, generated locally on first launch, kept in the iOS
+      Keychain on the phone and watch and in a <code>0600</code> file on the Mac.</li>
+    <li>The bridge decides whether a request is local from the socket's real peer address, never
+      from a client-supplied <code>Host</code> header, and compares bearer tokens in constant time.
+      Anything that is not genuinely loopback has to present the token.</li>
+  </ul>
+  <p class="surface-note">
+    Full details live in <code>docs/ARCHITECTURE_AND_ENGINEERING.md</code> and
+    <code>SECURITY.md</code> in the repo.
+  </p>
+</section>
+
+<section class="section reveal" id="install" aria-labelledby="install-h">
+  <h2 id="install-h">Install</h2>
+
+  <article class="step">
+    <h3><span class="step-num" aria-hidden="true">1</span> The Mac HUD and bridge</h3>
+    <p class="req">
+      Needs macOS 14.0+ on Apple Silicon (the HUD builds arm64 only), a Swift toolchain from Xcode
+      or the Command Line Tools (<code>xcode-select --install</code>), and Google Antigravity
+      installed. For the Claude Code engine you also need the <code>claude</code> CLI installed and
+      logged in. Either engine is enough on its own.
+    </p>
+    <div class="cmd">
+      <code id="install-cmd-2">curl -fsSL https://raw.githubusercontent.com/loginov-kirill/antigravity-remote/main/scripts/install.sh | bash</code>
+      <button type="button" class="copy-btn" data-copy-target="install-cmd-2">Copy</button>
+    </div>
+    <p>
+      The script checks the Mac, says plainly what is missing, builds the HUD, installs
+      <code>/Applications/AntigravityHUD.app</code> and launches it. It refuses to replace a HUD that
+      is already running, because that process is the parent of the Claude Code sessions it started.
+      Then click the sparkles icon in the menu bar and pick Connect iPhone.
+    </p>
+  </article>
+
+  <article class="step">
+    <h3><span class="step-num" aria-hidden="true">2</span> The iPhone and Watch apps</h3>
+    <p class="warn">
+      There is no App Store build. You build these from source in Xcode, and on a free personal
+      signing team the installed build stops launching after 7 days and has to be rebuilt. A paid
+      Apple Developer Program membership raises that to a year.
+    </p>
+    <ol class="numbered">
+      <li>Open <code>antigravity-watch/AntigravityWatch.xcodeproj</code>.</li>
+      <li>Under Signing &amp; Capabilities, pick your team for all five targets:
+        <code>AntigravityRemote</code>, <code>AntigravityWidgets</code>,
+        <code>AntigravityShare</code>, <code>AntigravityWatch</code> and
+        <code>AntigravityWatchWidgets</code>. Skip the two watch targets if you do not own a watch.</li>
+      <li>Build and run a Release configuration onto your iPhone and paired watch.</li>
+      <li>On the phone, pick your Mac under Discovered Macs on Wi-Fi, or scan the HUD's QR once.
+        After that, network changes and tunnel URL rotations reconnect on their own.</li>
+    </ol>
+  </article>
+
+  <article class="step">
+    <h3><span class="step-num" aria-hidden="true">3</span> The web cockpit, optional</h3>
+    <p class="req">Needs Node 22+.</p>
+    <div class="cmd">
+      <code id="install-cmd-3">make pod</code>
+      <button type="button" class="copy-btn" data-copy-target="install-cmd-3">Copy</button>
+    </div>
+    <p>
+      That builds the web app and serves it on <code>127.0.0.1:7717</code>.
+      <code>make pod-pair</code> prints the pairing link for the phone. That link carries a secret
+      token, so treat it like a password.
+    </p>
+  </article>
+</section>
+
+<section class="section reveal" id="faq" aria-labelledby="faq-h">
+  <h2 id="faq-h">Questions people actually ask</h2>
+
+  <div class="faq">
+    <h3>Do I need an Apple Watch?</h3>
+    <p>
+      No. The iPhone app is the main surface and works alone. The watch app is a separate Xcode
+      target you can leave unselected. What you give up is the haptic tap on your wrist when an
+      agent stops and waits.
+    </p>
+
+    <h3>Does it work on cellular?</h3>
+    <p>
+      Yes, as long as the Mac is reachable from outside your LAN. Tailscale is the clean way: the
+      phone keeps the mesh address and nothing else changes. Otherwise turn on the Cloudflare quick
+      tunnel in the HUD. Plain Wi-Fi discovery over Bonjour only works on the same network.
+    </p>
+
+    <h3>What happens when my Mac goes to sleep?</h3>
+    <p>
+      On AC power the HUD keeps the Mac reachable with the display asleep. On battery it releases
+      that wake assertion after an idle grace window, 10 minutes if you have a cloud fallback
+      configured and 20 if you do not, so a MacBook in a bag sleeps instead of draining. If you run
+      your own 24/7 cloud bridge the phone moves over to it and names the Mac-only features that are
+      paused while it is there. If you do not, the phone waits for the Mac to wake.
+    </p>
+
+    <h3>Do I need Google Antigravity, or is Claude Code enough?</h3>
+    <p>
+      Either one is enough. The HUD drives your installed <code>claude</code> CLI as a first-class
+      engine over its official protocol, so your settings, skills, slash commands, hooks and MCP
+      servers come along untouched. If <code>~/.gemini/antigravity</code> is missing the installer
+      warns you and the Antigravity side simply stays empty. Run both and you can hand a conversation
+      from one engine to the other and back.
+    </p>
+
+    <h3>Is my code sent anywhere?</h3>
+    <p>
+      Not to this project. Prompts, diffs and artifacts travel between your Mac and your own devices
+      over Tailscale, your LAN, your own Cloudflare tunnel or your own server. The two exceptions are
+      worth knowing: the small rendezvous beacon goes through a public <code>ntfy.sh</code> topic as
+      AES-256-GCM ciphertext, and Cloudflare terminates the quick tunnel while you have it on. The
+      coding agents keep sending your code to their own model vendors exactly as before.
+    </p>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <p>
+    <a href="https://github.com/loginov-kirill/antigravity-remote">GitHub</a>
+    <a href="https://github.com/loginov-kirill/antigravity-remote/blob/main/LICENSE">MIT License</a>
+    <a href="https://solotounicorn.com">solotounicorn.com</a>
+  </p>
+  <p class="disclaimer">
+    Antigravity Remote is an independent, community-built open source companion project. It is not
+    affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.
+  </p>
+</footer>
+
+<script src="main.js" defer></script>
+</body>
+</html>
