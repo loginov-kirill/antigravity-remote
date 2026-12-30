@@ -102,7 +102,8 @@ certificate in front of the daemon, on a name only your tailnet resolves:
 On that address an Android phone can install Pod: tap the host name at the top of the page and press
 "Install Pod". The installed app is part of Chrome's profile and shares the pairing with the tab it
 came from, so it opens paired and there is nothing to carry in the address. Push notifications then
-work with the app closed, through the same Web Push the iPhone app uses.
+work with the app closed, over the same Web Push an iPhone gets when it installs Pod this way. The
+native AntigravityRemote app is a separate thing and uses Apple's own push instead.
 
 A scheme change makes a new browser origin, so the pairing of each device is stored once per address.
 Every phone and every browser pairs one more time when it moves from the http link to the https one.
