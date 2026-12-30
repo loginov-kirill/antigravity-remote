@@ -11,11 +11,21 @@ export function adoptTokenFromUrl(): void {
   const params = new URLSearchParams(hash);
   const token = params.get('token');
   if (!token) return;
-  // A home screen icon opens the link it was made from, every time. If the app
-  // was paired again since, the stored token is the newer one and it wins.
-  const keepStored = isStandalone() && Boolean(getToken());
+  // An iOS home screen icon opens the link it was made from, every time. If the
+  // app was paired again since, the stored token is the newer one and it wins.
+  const keepStored = isIos() && isStandalone() && Boolean(getToken());
   if (/^[a-f0-9]{64}$/.test(token) && !keepStored) setToken(token);
   hideTokenInUrl();
+}
+
+/**
+ * iPhones and iPads, where the home screen app is a copy of a link with
+ * storage of its own. Everywhere else an installed app and the tab it was
+ * installed from share one origin, and with it one pairing token.
+ */
+export function isIos(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
 /** True when the page runs as an app opened from the home screen. */

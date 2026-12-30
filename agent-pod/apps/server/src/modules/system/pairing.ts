@@ -10,19 +10,21 @@ type PairingLink = PairingInfo['links'][number];
 
 /** Lower is better. Local links never qualify: a phone cannot open them. */
 function remoteRank(link: PairingLink): number {
-  if (link.kind === 'lan') return 2;
+  if (link.kind === 'lan') return 3;
   if (link.kind !== 'tailscale') return Number.POSITIVE_INFINITY;
-  let host = '';
+  let url: URL;
   try {
-    host = new URL(link.url).hostname.replace(/^\[|\]$/g, '');
+    url = new URL(link.url);
   } catch {
-    return 1;
+    return 2;
   }
+  // https first: an app on the home screen and its notifications need it.
+  if (url.protocol === 'https:') return 0;
   // The MagicDNS name survives an address change; the bare IP does not.
-  return net.isIP(host) === 0 ? 0 : 1;
+  return net.isIP(url.hostname.replace(/^\[|\]$/g, '')) === 0 ? 1 : 2;
 }
 
-/** The link worth putting in a QR code: Tailscale name, then Tailscale IP, then LAN. */
+/** The link worth putting in a QR code: Tailscale https, then its name, then its IP, then LAN. */
 export function bestRemoteLink(links: PairingLink[]): PairingLink | null {
   let best: PairingLink | null = null;
   let bestRank = Number.POSITIVE_INFINITY;

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ChevronRight, Settings, SquarePlus } from 'lucide-react';
 import type { RemoteAccessInfo } from '@pod/protocol';
+import { canPromptInstall, promptInstall, subscribeInstallPrompt } from '../../lib/install.ts';
+import { isIos } from '../../lib/push.ts';
 import { hideTokenInUrl, isStandalone, showTokenInUrl } from '../../lib/token.ts';
 import { useData, type Connection } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
@@ -20,9 +22,9 @@ function canInstall(): boolean {
 }
 
 /**
- * The steps for putting Pod on the home screen. While this is shown the address
- * carries the pairing token, because the icon keeps the address it was made from
- * and the installed app cannot see this tab's storage.
+ * The steps for putting Pod on the home screen of an iPhone or iPad. While this
+ * is shown the address carries the pairing token, because the icon keeps the
+ * address it was made from and the installed app cannot see this tab's storage.
  */
 function InstallSteps({ onDone }: { onDone(): void }) {
   useEffect(() => {
@@ -38,7 +40,7 @@ function InstallSteps({ onDone }: { onDone(): void }) {
     <div className="m-install">
       <div className="m-install-title">Add Pod to the Home Screen</div>
       <ol className="m-install-steps">
-        <li>Tap the Share button of the browser.</li>
+        <li>Tap the Share button of Safari.</li>
         <li>Choose Add to Home Screen, then Add.</li>
         <li>Open Pod from the new icon. It starts paired.</li>
       </ol>
@@ -50,6 +52,28 @@ function InstallSteps({ onDone }: { onDone(): void }) {
       </button>
     </div>
   );
+}
+
+/**
+ * The install offer Chrome makes on Android. The installed app lives inside
+ * this browser profile and shares its storage, so it is paired already and
+ * nothing has to travel through the address.
+ */
+function InstallButton() {
+  const ready = useSyncExternalStore(subscribeInstallPrompt, canPromptInstall, canPromptInstall);
+
+  if (ready) {
+    return (
+      <button type="button" className="m-action" onClick={() => void promptInstall()}>
+        <SquarePlus size={17} />
+        <span className="truncate">Install Pod</span>
+        <ChevronRight className="m-action-chevron" size={16} aria-hidden="true" />
+      </button>
+    );
+  }
+  // A browser offers no install on a plain http address, and never will.
+  if (typeof window === 'undefined' || window.isSecureContext) return null;
+  return <p className="m-install-hint">Installing Pod needs the https address of this Mac. See Remote access in Settings.</p>;
 }
 
 const CONNECTION_TEXT: Record<Connection, string> = {
@@ -72,6 +96,7 @@ export function HostSheet({ onClose }: { onClose(): void }) {
   const online = connection === 'online';
   const [installing, setInstalling] = useState(false);
   const [installable] = useState(canInstall);
+  const [ios] = useState(isIos);
   // Stable, so the steps do not take the token out of the address and put it back on every render.
   const stopInstalling = useCallback(() => setInstalling(false), []);
 
@@ -107,13 +132,14 @@ export function HostSheet({ onClose }: { onClose(): void }) {
       {installing ? <InstallSteps onDone={stopInstalling} /> : null}
 
       <div className="m-actions">
-        {installable && online && !installing ? (
+        {installable && online && ios && !installing ? (
           <button type="button" className="m-action" onClick={() => setInstalling(true)}>
             <SquarePlus size={17} />
             <span className="truncate">Add to Home Screen</span>
             <ChevronRight className="m-action-chevron" size={16} aria-hidden="true" />
           </button>
         ) : null}
+        {installable && online && !ios ? <InstallButton /> : null}
         <button
           type="button"
           className="m-action"

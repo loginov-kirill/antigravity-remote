@@ -102,6 +102,18 @@ describe('push notifications', () => {
     expect(sent[1]!.payload).toMatchObject({ title: 'Pod', tag: 'pod-test' });
   });
 
+  it('takes an Android subscription, which goes through Google rather than Apple', async () => {
+    const { t, sent } = await boot();
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/dEadBeef:APA91bH-example';
+    const added = await t.call<PushDevice>('POST', '/api/push/subscriptions', subscription(endpoint, 'Android phone'));
+    expect(added.status).toBe(200);
+    expect(added.body).toMatchObject({ label: 'Android phone', service: 'fcm.googleapis.com' });
+
+    await t.ctx.services.push.send({ title: 'Waiting for reply: Pod', body: 'Session: Allow npm test?', sessionId: 'ses_2', tag: 'pod-ses_2' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.endpoint).toBe(endpoint);
+  });
+
   it('keeps keys and subscriptions on disk, readable only by the owner', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pod-push-'));
     tempDirs.push(dir);

@@ -12,8 +12,11 @@
     <meta name="apple-mobile-web-app-title" content="Pod" />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <!-- No web manifest on purpose: without one, a home screen icon opens the address the page had
-         when it was added, which is how the installed app receives its pairing link. -->
+    <!-- No web manifest link here on purpose: main.tsx adds one everywhere but iOS. Without a
+         manifest, a home screen icon opens the address the page had when it was added, which is how
+         the installed iOS app receives its pairing link; a manifest would send it to start_url
+         instead and it would come up unpaired. Android installs from its own storage, so there a
+         manifest costs nothing and is what makes the app installable at all. -->
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Pod</title>
     <!-- A file, not an inline script: the daemon's content security policy allows scripts from this origin only. -->

@@ -221,11 +221,13 @@ describe('pairing', () => {
     expect(png.subarray(1, 4).toString('latin1')).toBe('PNG');
   });
 
-  it('prefers the Tailscale name, then the Tailscale address, then the LAN', () => {
+  it('prefers https, then the Tailscale name, then the Tailscale address, then the LAN', () => {
     const local = { kind: 'local' as const, url: 'http://127.0.0.1:7717/#token=x' };
+    const https = { kind: 'tailscale' as const, url: 'https://pod-host.tailnet.example/#token=x' };
     const name = { kind: 'tailscale' as const, url: 'http://pod-host.tailnet.example:7717/#token=x' };
     const ip = { kind: 'tailscale' as const, url: 'http://192.0.2.10:7717/#token=x' };
     const lan = { kind: 'lan' as const, url: 'http://192.0.2.20:7717/#token=x' };
+    expect(bestRemoteLink([local, lan, ip, name, https])).toBe(https);
     expect(bestRemoteLink([local, lan, ip, name])).toBe(name);
     expect(bestRemoteLink([local, lan, ip])).toBe(ip);
     expect(bestRemoteLink([lan, local])).toBe(lan);

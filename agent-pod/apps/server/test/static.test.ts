@@ -38,6 +38,14 @@ describe('serving the web app', () => {
     expect(script.headers['cache-control']).toContain('immutable');
   });
 
+  it('serves the web manifest, without which no browser offers to install Pod', async () => {
+    const app = await boot();
+    fs.writeFileSync(path.join(dist!, 'manifest.webmanifest'), '{"name":"Pod"}');
+    const manifest = await get(app, '/manifest.webmanifest');
+    expect(manifest.statusCode).toBe(200);
+    expect(manifest.headers['content-type']).toContain('manifest');
+  });
+
   it('serves a file written after startup, as a rebuild does', async () => {
     const app = await boot();
     fs.writeFileSync(path.join(dist!, 'assets', 'index-new.js'), 'console.log("new")');

@@ -154,6 +154,15 @@ cloud. The phone also stops depending on the Mac being awake.
   one line that counts them, system messages lose the boilerplate first line
   the app wraps them in, and a background task report keeps the task, how it
   ended and a short tail of its output.
+- **Android phones get the cockpit as an app.** With `tailscale serve` in front
+  of the daemon, Pod hands out an `https://<mac>.<tailnet>.ts.net` pairing link
+  and puts it in the QR code. On that address Chrome installs Pod from a web
+  manifest with a one-tap "Install Pod" button in the host sheet, and Web Push
+  works with the app closed, the same notifications the iPhone already got. The
+  installed Android app shares the pairing with the tab it came from, so it
+  opens paired. iPhone keeps its own "Add to Home Screen" flow untouched.
+  Moving a device from the http link to the https one costs one more pairing.
+  Where push is impossible, settings now say why instead of hiding the switch.
 - **`make pod`, `make pod-pair`, `make pod-test`, `make pod-app`,
   `make pod-install-app`** with `POD_PORT` and `POD_HOME`, so a second instance
   can run next to the one that already serves live sessions.

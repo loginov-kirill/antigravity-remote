@@ -10,6 +10,10 @@ the daemon with a valid token can do the same. This page explains what protects 
   address (an address in `100.64.0.0/10` on the Tailscale interface) and pipes connections to
   loopback. With "Reachable on the local network" on, the same happens for the LAN address. Both are
   off by default and can be turned off again at any time without a restart.
+- With `tailscale serve` set up by hand, tailscaled terminates TLS for this machine's MagicDNS name
+  and proxies to loopback itself. That front end carries a Let's Encrypt certificate, stays inside
+  the tailnet, and is what gives a phone a secure page: no service worker, installable app or push
+  notification exists on a plain http address. `tailscale serve reset` takes it down again.
 - There is no cloud relay and no account. Phone traffic stays inside your tailnet.
 
 ## The pairing token
@@ -37,7 +41,8 @@ Treat a pairing link like a password. Do not paste it into chats or screenshots.
 Every request passes three checks before any handler runs:
 
 1. **Host allowlist.** The `Host` header must be one of the names the daemon actually serves:
-   loopback, and the Tailscale or LAN address while that access is on. This blocks DNS rebinding,
+   loopback, the Tailscale or LAN address while that access is on, and the MagicDNS name while
+   `tailscale serve` fronts the daemon on it. This blocks DNS rebinding,
    where a hostile page resolves its own name to `127.0.0.1`.
 2. **Origin allowlist.** A browser `Origin` header, when present, must be one of the same hosts.
    Cross-origin pages are refused even if they somehow had the token.
@@ -103,6 +108,8 @@ terminal, because you asked for them.
 - Anyone with access to your unlocked user account on the Mac can read the token file.
 - Tailscale access control is yours to configure. Pod trusts any device on your tailnet that
   presents the token.
-- Traffic to the Tailscale address is plain HTTP inside the encrypted Tailscale tunnel. Do not expose
-  the port through a public tunnel or a reverse proxy without adding TLS and your own access control.
+- Traffic to the Tailscale address is plain HTTP inside the encrypted Tailscale tunnel, unless
+  `tailscale serve` is in front of it. Do not expose the port through a public tunnel or a reverse
+  proxy without adding TLS and your own access control. `tailscale funnel` would do exactly that, and
+  Pod never sets it up.
 - LAN access has no transport encryption at all. Use it only on networks you control.

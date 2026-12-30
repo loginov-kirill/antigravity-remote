@@ -32,8 +32,34 @@ const EVENTS: { id: NotifyEvent; label: string; hint: string }[] = [
 ];
 
 /**
- * Push to this device and the list of every device that asked for it. Shown
- * only where the browser can do push at all.
+ * Why this browser has no push switch. An insecure origin is the common one:
+ * the daemon's plain http addresses give the page no service worker at all.
+ */
+function PushUnavailable() {
+  const insecure = typeof window !== 'undefined' && !window.isSecureContext;
+  return (
+    <>
+      <SectionLabel>Push to this device</SectionLabel>
+      <div className="dlg-rows">
+        <SwitchRow
+          label="Push notifications on this device"
+          hint={
+            insecure
+              ? 'Push needs the https address of this Mac, because browsers give notifications to secure pages only. Turn on Tailscale https under Remote access, then open Pod from that address and pair again.'
+              : 'This browser has no Web Push. Chrome, Edge, Firefox and Safari 16.4 or newer have it.'
+          }
+          checked={false}
+          disabled
+          onChange={() => {}}
+        />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Push to this device and the list of every device that asked for it. Where
+ * the browser cannot do push, it says so instead of showing nothing.
  */
 function PushRows() {
   const supported = pushSupported();
@@ -96,7 +122,7 @@ function PushRows() {
     setTesting(false);
   };
 
-  if (!supported && !needsHomeScreen) return null;
+  if (!supported && !needsHomeScreen) return <PushUnavailable />;
   const list = devices.data?.devices ?? [];
 
   return (

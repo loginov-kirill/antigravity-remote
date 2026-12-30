@@ -5,7 +5,7 @@ const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
 
 /** A minimal browser: an address with a fragment, local storage and a display mode. */
-function browser(hash: string, standalone = false) {
+function browser(hash: string, standalone = false, ua = 'iPhone') {
   const store = new Map<string, string>();
   const location = { pathname: '/', search: '', hash };
   vi.stubGlobal('localStorage', {
@@ -13,7 +13,8 @@ function browser(hash: string, standalone = false) {
     setItem: (key: string, value: string) => void store.set(key, value),
     removeItem: (key: string) => void store.delete(key),
   });
-  vi.stubGlobal('navigator', { standalone });
+  // Only Safari sets `standalone`; a manifest install reports the display mode instead.
+  vi.stubGlobal('navigator', ua === 'iPhone' ? { standalone, userAgent: ua } : { userAgent: ua });
   vi.stubGlobal('window', {
     location,
     matchMedia: () => ({ matches: standalone }),
@@ -58,6 +59,14 @@ describe('pairing token in the address', () => {
     adoptTokenFromUrl();
     expect(getToken()).toBe(B);
     expect(location.hash).toBe('');
+  });
+
+  it('lets a new link replace the stored token in an installed Android app', () => {
+    // There the app and the tab share one origin, so a link is never the older of the two.
+    browser(`#token=${B}`, true, 'Android');
+    setToken(A);
+    adoptTokenFromUrl();
+    expect(getToken()).toBe(B);
   });
 
   it('pairs a freshly added home screen app from its icon link', () => {

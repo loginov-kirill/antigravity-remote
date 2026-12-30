@@ -10,6 +10,10 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(self.clients.claim());
 });
 
+// Nothing is served from here: the listener exists because a browser counts a
+// page as installable only when its service worker handles fetch at all.
+self.addEventListener('fetch', function () {});
+
 self.addEventListener('push', function (event) {
   var data = {};
   try {

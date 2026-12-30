@@ -95,14 +95,16 @@ function isIpAddress(host: string): boolean {
 
 /** Lower is better. Local links never qualify: a phone cannot open them. */
 function remoteRank(link: PairingLink): number {
-  if (link.kind === 'lan') return 2;
+  if (link.kind === 'lan') return 3;
   if (link.kind !== 'tailscale') return Number.POSITIVE_INFINITY;
+  // https first: an app on the home screen and its notifications need it.
+  if (/^https:\/\//i.test(link.url)) return 0;
   const host = hostOf(link.url);
   // The MagicDNS name survives an address change; the bare address does not.
-  return host && !isIpAddress(host) ? 0 : 1;
+  return host && !isIpAddress(host) ? 1 : 2;
 }
 
-/** The link a phone should open: Tailscale name, then Tailscale address, then the local network. */
+/** The link a phone should open: Tailscale https, then its name, then its address, then the local network. */
 export function bestRemoteLink(links: readonly PairingLink[]): PairingLink | null {
   let best: PairingLink | null = null;
   let bestRank = Number.POSITIVE_INFINITY;

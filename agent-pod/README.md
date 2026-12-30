@@ -77,13 +77,35 @@ Pod listens on loopback only. To reach it from your phone:
 1. Open Settings, Remote access, and turn on "Reachable over Tailscale". Pod then also listens on
    this Mac's Tailscale address, and nowhere else.
 2. Scan the QR code with the phone camera, or open the Tailscale link it shows. The phone must be on
-   the same tailnet.
-3. To get an app icon, tap the host name at the top of the page, choose "Add to Home Screen" and
+   the same tailnet, which on Android and iPhone means the Tailscale app, signed in and connected.
+   Without it, the only way in is the same Wi-Fi as the Mac with "Reachable on the local network" on.
+3. On an iPhone or iPad, tap the host name at the top of the page, choose "Add to Home Screen" and
    follow the three steps. The icon opens Pod already paired. While those steps are on screen the
    page address carries the pairing link, so do not share the page from that screen.
 
-There is no cloud relay. Traffic goes from the phone to the Mac inside your tailnet. The link is
-plain http: Tailscale already encrypts the connection between your devices.
+There is no cloud relay. Traffic goes from the phone to the Mac inside your tailnet, which encrypts
+it whether the address is http or https.
+
+### The https address, for an Android phone and for notifications
+
+Browsers give service workers, installable apps and push notifications to secure pages only, and
+`http://100.x.y.z:7717` is not one, no matter what encrypts the wire underneath. Tailscale can put a real
+certificate in front of the daemon, on a name only your tailnet resolves:
+
+1. In the Tailscale admin console, open DNS and turn on MagicDNS, then HTTPS Certificates.
+2. On this Mac, run `tailscale serve --bg 7717`. On a Mac App Store install the command lives at
+   `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Use `tailscale serve reset` to undo it.
+3. Pod notices within half a minute and puts `https://<this-mac>.<tailnet>.ts.net` at the top of the
+   pairing links and into the QR code. Nothing is exposed to the internet: that is `tailscale funnel`,
+   which Pod never asks for.
+
+On that address an Android phone can install Pod: tap the host name at the top of the page and press
+"Install Pod". The installed app is part of Chrome's profile and shares the pairing with the tab it
+came from, so it opens paired and there is nothing to carry in the address. Push notifications then
+work with the app closed, through the same Web Push the iPhone app uses.
+
+A scheme change makes a new browser origin, so the pairing of each device is stored once per address.
+Every phone and every browser pairs one more time when it moves from the http link to the https one.
 
 ## The sidebar
 

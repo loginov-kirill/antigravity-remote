@@ -2,9 +2,20 @@ import type { RemoteAccessInfo } from '@pod/protocol';
 import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { createLogger } from './log.ts';
-import { detectTailscale, findLanIp, Forwarder, type TailscaleInfo } from './net.ts';
+import {
+  detectTailscale,
+  findLanIp,
+  findTailscaleServe,
+  Forwarder,
+  type TailscaleInfo,
+  type TailscaleServeInfo,
+} from './net.ts';
 
 const log = createLogger('network');
+
+function serveUrl(serve: TailscaleServeInfo): string {
+  return serve.port === 443 ? `https://${serve.host}` : `https://${serve.host}:${serve.port}`;
+}
 
 /**
  * Owns which addresses reach the daemon. The HTTP server itself only ever
@@ -13,6 +24,7 @@ const log = createLogger('network');
  */
 export class Network {
   private tailscale: TailscaleInfo = { detected: false, ip: null, dnsName: null };
+  private serve: TailscaleServeInfo | null = null;
   private lanIp: string | null = null;
   private readonly tsForwarder: Forwarder;
   private readonly lanForwarder: Forwarder;
@@ -23,6 +35,8 @@ export class Network {
     private readonly config: Config,
     private readonly db: Db,
     private readonly onChange: () => void,
+    /** Replaced in tests, which must not depend on how this machine is set up. */
+    private readonly probeServe: (port: number) => Promise<TailscaleServeInfo | null> = findTailscaleServe,
   ) {
     this.tsForwarder = new Forwarder(config.port, 'tailscale');
     this.lanForwarder = new Forwarder(config.port, 'lan');
@@ -49,6 +63,9 @@ export class Network {
     const before = JSON.stringify(this.info());
     try {
       this.tailscale = await detectTailscale();
+      // Serve reaches 127.0.0.1 from inside tailscaled, so it works whether or
+      // not the Tailscale forwarder below is on.
+      this.serve = await this.probeServe(this.config.port);
       this.lanIp = findLanIp();
       const { remoteAccess, lanAccess } = this.db.settings;
       await this.tsForwarder.set(remoteAccess ? this.tailscale.ip : null);
@@ -61,7 +78,11 @@ export class Network {
 
   info(): RemoteAccessInfo {
     const port = this.config.port;
-    const urls: RemoteAccessInfo['urls'] = [{ kind: 'local', url: `http://127.0.0.1:${port}` }];
+    const urls: RemoteAccessInfo['urls'] = [];
+    // First: the https address is the only one a phone can install as an app,
+    // because a browser gives service workers and push to secure origins only.
+    if (this.serve) urls.push({ kind: 'tailscale', url: serveUrl(this.serve) });
+    urls.push({ kind: 'local', url: `http://127.0.0.1:${port}` });
     if (this.tsForwarder.address) {
       if (this.tailscale.dnsName) urls.push({ kind: 'tailscale', url: `http://${this.tailscale.dnsName}:${port}` });
       urls.push({ kind: 'tailscale', url: `http://${this.tsForwarder.address}:${port}` });
@@ -70,7 +91,7 @@ export class Network {
       urls.push({ kind: 'lan', url: `http://${this.lanForwarder.address}:${port}` });
     }
     return {
-      enabled: Boolean(this.tsForwarder.address || this.lanForwarder.address),
+      enabled: Boolean(this.serve || this.tsForwarder.address || this.lanForwarder.address),
       port,
       urls,
       tailscale: this.tailscale,
@@ -86,6 +107,8 @@ export class Network {
     if (!hostHeader) return false;
     const host = hostHeader.trim().toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
     if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return true;
+    // A request through `tailscale serve` arrives with the served name in Host.
+    if (this.serve && host === this.serve.host.toLowerCase()) return true;
     if (this.tsForwarder.address) {
       if (host === this.tsForwarder.address) return true;
       if (this.tailscale.dnsName && host === this.tailscale.dnsName.toLowerCase()) return true;

@@ -1,12 +1,15 @@
 import type { PushDevice } from '@pod/protocol';
 import { api } from './api.ts';
-import { isStandalone } from './token.ts';
+import { isIos, isStandalone } from './token.ts';
 
 /**
  * Web Push for a paired phone. The browser subscribes through its own push
  * service, the daemon keeps the subscription and sends to it when a session
  * needs attention. The service worker in public/sw.js shows the result.
  */
+
+// Defined with the token rules, which turn on the same difference between platforms.
+export { isIos };
 
 export function pushSupported(): boolean {
   return (
@@ -16,11 +19,6 @@ export function pushSupported(): boolean {
     typeof Notification !== 'undefined' &&
     window.isSecureContext
   );
-}
-
-export function isIos(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
 /** iPhones and iPads deliver pushes to home screen apps only. */
@@ -48,6 +46,20 @@ export function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(new ArrayBuffer(raw.length));
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   return bytes;
+}
+
+/**
+ * Put the service worker in place without asking the user for anything. Chrome
+ * offers to install a page only once one is registered, and that offer has to
+ * be there before the user goes looking for it.
+ */
+export async function ensureServiceWorker(): Promise<void> {
+  if (!pushSupported()) return;
+  try {
+    await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  } catch {
+    // Turning on push registers it again, and reports the failure then.
+  }
 }
 
 async function registration(): Promise<ServiceWorkerRegistration> {

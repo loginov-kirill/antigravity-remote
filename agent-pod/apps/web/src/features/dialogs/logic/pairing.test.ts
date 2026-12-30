@@ -138,6 +138,12 @@ describe('bestRemoteLink and sortLinks', () => {
   const tsIp: PairingLink = { kind: 'tailscale', url: 'http://100.64.0.1:7717/#token=x' };
   const tsName: PairingLink = { kind: 'tailscale', url: 'http://pod.example.ts.net:7717/#token=x' };
   const tsV6: PairingLink = { kind: 'tailscale', url: 'http://[fd7a:115c:a1e0::1]:7717/#token=x' };
+  const tsHttps: PairingLink = { kind: 'tailscale', url: 'https://pod.example.ts.net/#token=x' };
+
+  it('prefers https, which is the only address a phone can install', () => {
+    expect(bestRemoteLink([local, lan, tsIp, tsName, tsHttps])).toBe(tsHttps);
+    expect(sortLinks([local, lan, tsIp, tsName, tsHttps])).toEqual([tsHttps, tsName, tsIp, lan, local]);
+  });
 
   it('prefers the Tailscale name, then its address, then the local network', () => {
     expect(bestRemoteLink([local, lan, tsIp, tsName])).toBe(tsName);

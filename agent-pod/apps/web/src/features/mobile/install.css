@@ -43,3 +43,11 @@
   font-size: 15px;
   font-weight: 600;
 }
+
+/* Why there is no install button, on an address a browser will not install. */
+.m-install-hint {
+  margin: 6px 2px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--sb-ink-muted);
+}
