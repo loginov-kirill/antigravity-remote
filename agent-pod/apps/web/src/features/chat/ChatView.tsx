@@ -1,17 +1,25 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Paperclip } from 'lucide-react';
-import { isLive, type Id, type Session, type SessionPhase, type SessionTodo, type TranscriptItem } from '@pod/protocol';
-import { loadOlderTranscript, markRead } from '../../lib/actions.ts';
+import { isLive, type Id, type Session, type SessionPhase, type SessionTodo, type TranscriptItem, type UserItem } from '@pod/protocol';
+import { loadOlderTranscript, markRead, usePendingSend } from '../../lib/actions.ts';
 import { useIsMobile, useLiveTranscript } from '../../lib/hooks.ts';
 import { data, useData, useSession, useSessionRequests } from '../../state/store.ts';
 import { ui, useUi } from '../../state/ui.ts';
 import { useNarrow } from '../workbench/dom.ts';
-import { ActivityGroup } from './ActivityGroup.tsx';
+import { ActivityGroup, LiveThinkingCard } from './ActivityGroup.tsx';
 import { attachFiles, carriesFiles } from './attachments.ts';
 import { Composer } from './Composer.tsx';
 import { QuoteBox } from './QuoteBox.tsx';
 import { QueuedList, SelectionTray } from './ComposerExtras.tsx';
-import { groupTranscript, reconcileBlocks, retryTargetId, turnFileChanges, type Block, type TurnFileChange } from './grouping.ts';
+import {
+  groupTranscript,
+  needsTrailingThinkingCard,
+  reconcileBlocks,
+  retryTargetId,
+  turnFileChanges,
+  type Block,
+  type TurnFileChange,
+} from './grouping.ts';
 import { AssistantMessage, EmptyConversation, ErrorCard, NoticeLine, ResultLine, UserMessage } from './Messages.tsx';
 import { Minimap } from './Minimap.tsx';
 import { RequestCards } from './RequestCards.tsx';
@@ -121,6 +129,38 @@ function ChatBody({ session }: { session: Session }) {
   const failed = phase === 'error';
   const todos = session.todos && session.todos.length ? session.todos : null;
 
+  const pendingSend = usePendingSend(sessionId);
+  const pendingDelivered = useMemo(
+    () =>
+      pendingSend
+        ? transcript.items.some(
+            (item) =>
+              item.kind === 'user' &&
+              (item.text.trim() !== '' || item.attachments.length > 0) &&
+              item.ts >= pendingSend.startedAt - 2_000,
+          )
+        : false,
+    [pendingSend, transcript.items],
+  );
+  const activePendingSend = pendingSend && !pendingDelivered ? pendingSend : null;
+  const optimisticUserItem = useMemo<UserItem | null>(
+    () =>
+      activePendingSend
+        ? {
+            id: activePendingSend.id,
+            seq: 0,
+            ts: activePendingSend.startedAt,
+            kind: 'user',
+            text: activePendingSend.text,
+            attachments: activePendingSend.attachments,
+          }
+        : null,
+    [activePendingSend],
+  );
+  const showTrailingThinking =
+    (transcript.loaded || optimisticUserItem !== null) &&
+    needsTrailingThinkingCard(blocks, phase, optimisticUserItem !== null);
+
   // ---- Scrolling --------------------------------------------------------
 
   const scrollToBottom = useCallback((smooth: boolean) => {
@@ -193,7 +233,7 @@ function ChatBody({ session }: { session: Session }) {
     previousFirstId.current = firstId;
     lastHeight.current = node.scrollHeight;
     lastTop.current = node.scrollTop;
-  }, [transcript.items, firstId, requests.length]);
+  }, [transcript.items, firstId, requests.length, optimisticUserItem?.id, showTrailingThinking]);
 
   // A first page shorter than the screen never scrolls, so ask from here too.
   useEffect(() => {
@@ -282,7 +322,10 @@ function ChatBody({ session }: { session: Session }) {
   );
 
   const lastIndex = blocks.length - 1;
-  const empty = transcript.loaded && !blocks.length && !requests.length && !failed;
+  const lastBlock = blocks[lastIndex];
+  const lastBlockTs = lastBlock ? (lastBlock.kind === 'activity' ? (lastBlock.items[0]?.ts ?? 0) : lastBlock.item.ts) : 0;
+  const thinkingSince = activePendingSend?.startedAt ?? session.turnStartedAt ?? (lastBlockTs || session.updatedAt);
+  const empty = transcript.loaded && !blocks.length && !optimisticUserItem && !showTrailingThinking && !requests.length && !failed;
 
   return (
     <div
@@ -305,22 +348,39 @@ function ChatBody({ session }: { session: Session }) {
             </div>
           ) : null}
           {empty ? <EmptyConversation session={session} onPick={pickSuggestion} /> : null}
-          {blocks.map((block, index) => (
-            <div key={block.key} className="chat-block" data-block-key={block.key} data-item-id={anchorItemId(block)}>
-              <BlockView
-                block={block}
-                sessionId={sessionId}
-                phase={phase}
-                isLast={index === lastIndex}
-                activity={index === lastIndex ? session.activity : null}
-                todos={index === lastIndex ? todos : null}
-                selectable={selectable}
-                canRetry={failed && block.key === retryId}
-                files={block.kind === 'result' ? filesByResult.get(block.item.id) : undefined}
-                reviewWorkspaceId={reviewWorkspaceId}
+          {blocks.map((block, index) => {
+            const isTrailingBlock = !optimisticUserItem && index === lastIndex;
+            return (
+              <div key={block.key} className="chat-block" data-block-key={block.key} data-item-id={anchorItemId(block)}>
+                <BlockView
+                  block={block}
+                  sessionId={sessionId}
+                  phase={phase}
+                  isLast={isTrailingBlock}
+                  activity={isTrailingBlock ? session.activity : null}
+                  todos={isTrailingBlock ? todos : null}
+                  selectable={selectable}
+                  canRetry={failed && block.key === retryId}
+                  files={block.kind === 'result' ? filesByResult.get(block.item.id) : undefined}
+                  reviewWorkspaceId={reviewWorkspaceId}
+                />
+              </div>
+            );
+          })}
+          {optimisticUserItem ? (
+            <div key={optimisticUserItem.id} className="chat-block" data-block-key={optimisticUserItem.id}>
+              <UserMessage item={optimisticUserItem} sessionId={sessionId} />
+            </div>
+          ) : null}
+          {showTrailingThinking ? (
+            <div key="__live_thinking__" className="chat-block" data-block-key="__live_thinking__">
+              <LiveThinkingCard
+                activity={phase === 'running' ? session.activity : 'Thinking'}
+                since={thinkingSince}
+                todos={todos}
               />
             </div>
-          ))}
+          ) : null}
           {failed && transcript.loaded && !retryId ? (
             <ErrorCard sessionId={sessionId} text={session.lastError ?? 'The last turn failed.'} canRetry />
           ) : null}

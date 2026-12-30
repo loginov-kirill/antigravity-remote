@@ -92,7 +92,7 @@ export class TranscriptMapper {
     if (event.type === 'message_start') {
       this.settleStream(key);
       this.streams.set(key, { messageId: asString(asRecord(event.message).id), blocks: new Map() });
-      return [];
+      return parent ? [] : [{ type: 'activity', text: 'Thinking' }];
     }
 
     let stream = this.streams.get(key);

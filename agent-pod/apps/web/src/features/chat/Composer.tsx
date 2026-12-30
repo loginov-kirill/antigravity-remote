@@ -3,7 +3,7 @@ import { ArrowUp, File as FileIcon, Folder, MessageSquareText, Plus, Square, X }
 import { isLive, type Attachment, type FileEntry, type Session, type SlashCommandInfo } from '@pod/protocol';
 import { ModelPicker } from '../../components/ModelPicker.tsx';
 import { PermissionPicker } from '../../components/PermissionPicker.tsx';
-import { interruptSession, sendMessage, setSessionOptions } from '../../lib/actions.ts';
+import { interruptSession, sendMessage, setSessionOptions, usePendingSend } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
 import { hotkeyLabel, useAsync, useMediaQuery } from '../../lib/hooks.ts';
 import { ui, useUi } from '../../state/ui.ts';
@@ -343,9 +343,10 @@ export const Composer = memo(function Composer({ session, inputRef, onSend }: Co
     void attachFiles(sessionId, Array.from(event.clipboardData.files));
   };
 
+  const pendingSend = usePendingSend(sessionId);
   const hint = pendingArgumentHint(draft, commands);
   const context = contextFillLabel(session.usage.contextFill);
-  const activity = session.phase === 'running' ? session.activity : null;
+  const activity = session.phase === 'running' ? (session.activity || 'Thinking') : pendingSend ? 'Thinking' : null;
   const optionId = (index: number) => `${listId}-option-${index}`;
 
   return (

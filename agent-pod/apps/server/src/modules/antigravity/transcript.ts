@@ -506,6 +506,8 @@ export function mapTranscript(steps: AgStep[], opts: MapOptions): MappedTranscri
             requests.push(questionRequest(opts.sessionId, `${id}c${index}`, call, ts, opts.cwd));
           }
         });
+        // Once every tool call of the step has returned, a still-live conversation is back to thinking.
+        activity ??= 'Thinking';
         break;
       }
       case 'GENERIC': {

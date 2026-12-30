@@ -8,6 +8,7 @@ import { firstLine, formatElapsed, textTail } from './format.ts';
 import {
   activityLine,
   currentStepLabel,
+  hasStreamingThinking,
   latestThinking,
   sameStep,
   summarizeActivity,
@@ -161,15 +162,57 @@ const StepRow = memo(
   (a, b) => a.live === b.live && sameStep(a.step, b.step),
 );
 
-function StepList({ steps, live }: { steps: ActivityStep[]; live: boolean }) {
+function StepList({ steps, live, trailingLabel }: { steps: ActivityStep[]; live: boolean; trailingLabel?: string | null }) {
   return (
     <div className="chat-steps" role="list">
       {steps.map((step) => (
         <StepRow key={step.item.id} step={step} live={live} />
       ))}
+      {live && trailingLabel ? (
+        <div className="chat-step" role="listitem">
+          <div className="chat-step-line">
+            <div className="chat-step-row">
+              <Brain size={14} className="chat-step-icon" aria-hidden="true" />
+              <span className="chat-step-title truncate">{trailingLabel}</span>
+              <span className="chat-step-end">
+                <span className="spinner chat-step-spinner" role="img" aria-label="Running" />
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
+
+export interface LiveThinkingCardProps {
+  activity: string | null;
+  since: number;
+  todos?: readonly SessionTodo[] | null;
+}
+
+/**
+ * Shown at the tail of a running conversation before its next thinking or tool
+ * item lands in the transcript (turn start, after an intermediate note or
+ * notice, redacted/silent thinking, or while a prompt is in flight).
+ */
+export const LiveThinkingCard = memo(function LiveThinkingCard({ activity, since, todos }: LiveThinkingCardProps) {
+  const label = activity?.trim() || 'Thinking';
+  return (
+    <div className="chat-live" data-phase="running">
+      <div className="chat-live-head">
+        <PhaseIndicator phase="running" />
+        <span className="chat-live-step truncate">{label}</span>
+        <Elapsed since={since} />
+      </div>
+      {todos?.length ? (
+        <div className="chat-live-todos">
+          <TodoList todos={todos} limit={TODO_LIMIT} />
+        </div>
+      ) : null}
+    </div>
+  );
+});
 
 /**
  * The work between two answers. While the turn runs it is a live card with
@@ -180,8 +223,7 @@ export const ActivityGroup = memo(function ActivityGroup({ block, phase, isLast,
   const [open, setOpen] = useState(false);
   const summary = useMemo(() => summarizeActivity(block), [block]);
   const sessionLive = phase === 'running' || phase === 'waiting';
-  const lastItem = block.items[block.items.length - 1];
-  const stillThinking = lastItem?.kind === 'thinking' && lastItem.streaming;
+  const stillThinking = hasStreamingThinking(block);
   const live = sessionLive && (isLast || summary.running > 0 || stillThinking);
 
   if (!live) {
@@ -197,7 +239,8 @@ export const ActivityGroup = memo(function ActivityGroup({ block, phase, isLast,
   }
 
   const waiting = phase === 'waiting';
-  const label = currentStepLabel(block) ?? activity ?? (waiting ? 'Waiting for your reply' : 'Working');
+  const label = currentStepLabel(block) ?? activity ?? (waiting ? 'Waiting for your reply' : 'Thinking');
+  const trailingLabel = !waiting && summary.running === 0 && !stillThinking ? (activity?.trim() || 'Thinking') : null;
   const tools = block.items.filter((item): item is ToolItem => item.kind === 'tool');
   const chips = tools.slice(-CHIP_LIMIT);
   const earlier = tools.length - chips.length;
@@ -248,7 +291,7 @@ export const ActivityGroup = memo(function ActivityGroup({ block, phase, isLast,
           <div>{thinking}</div>
         </div>
       ) : null}
-      {open ? <StepList steps={block.steps} live /> : null}
+      {open ? <StepList steps={block.steps} live trailingLabel={trailingLabel} /> : null}
     </div>
   );
 });

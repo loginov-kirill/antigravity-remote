@@ -1520,9 +1520,12 @@ async function pollChatMessages() {
     for (const m of (data.messages || [])) {
       html += `<div class="msg ${m.role === 'user' ? 'user' : 'assistant'}">${esc(m.text)}</div>`;
     }
-    if (data.liveThinking || (data.liveTools && data.liveTools.length)) {
+    const isWorking = (chat.phase === 'running' || chat.phase === 'backgroundTask');
+    if (data.liveThinking || (data.liveTools && data.liveTools.length) || isWorking) {
       const tools = (data.liveTools || []).join(', ');
-      html += `<div class="msg assistant" style="opacity:.8"><em>${esc(tools || 'Working...')}\\n${esc(data.liveThinking || '')}</em></div>`;
+      const head = tools || chat.currentAction || 'Thinking...';
+      const body = data.liveThinking ? `\\n${esc(data.liveThinking)}` : '';
+      html += `<div class="msg assistant" style="opacity:.8"><em>${esc(head)}${body}</em></div>`;
     }
     if (data.agentError) {
       const altLbl = String(openChatId || '').startsWith('cc:') ? 'Continue in AGY' : 'Continue in Claude';

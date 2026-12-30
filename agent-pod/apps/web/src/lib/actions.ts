@@ -1,12 +1,14 @@
-import type {
-  Attachment,
-  CreateSessionBody,
-  Id,
-  LabelColorId,
-  ReviewNote,
-  Session,
-  UpdateProjectBody,
-  UpdateSessionBody,
+import { create } from 'zustand';
+import {
+  isLive,
+  type Attachment,
+  type CreateSessionBody,
+  type Id,
+  type LabelColorId,
+  type ReviewNote,
+  type Session,
+  type UpdateProjectBody,
+  type UpdateSessionBody,
 } from '@pod/protocol';
 import { data, useData } from '../state/store.ts';
 import { ui } from '../state/ui.ts';
@@ -122,7 +124,52 @@ export interface SendOptions {
   reviewNotes?: ReviewNote[];
 }
 
+export interface PendingSend {
+  id: Id;
+  text: string;
+  attachments: Attachment[];
+  startedAt: number;
+}
+
+interface PendingSendsState {
+  bySession: Record<Id, PendingSend>;
+  set(sessionId: Id, pending: PendingSend): void;
+  clear(sessionId: Id, id?: Id): void;
+}
+
+let pendingSeq = 0;
+
+export const usePendingSends = create<PendingSendsState>((set) => ({
+  bySession: {},
+  set: (sessionId, pending) => set((s) => ({ bySession: { ...s.bySession, [sessionId]: pending } })),
+  clear: (sessionId, id) =>
+    set((s) => {
+      const current = s.bySession[sessionId];
+      if (!current || (id && current.id !== id)) return s;
+      const bySession = { ...s.bySession };
+      delete bySession[sessionId];
+      return { bySession };
+    }),
+}));
+
+export function usePendingSend(sessionId: Id): PendingSend | null {
+  return usePendingSends((s) => s.bySession[sessionId] ?? null);
+}
+
 export async function sendMessage(sessionId: Id, text: string, options: SendOptions = {}): Promise<boolean> {
+  const before = data().sessions[sessionId];
+  const willQueue = Boolean(before && isLive(before.phase) && options.delivery !== 'now');
+  let optimisticId: Id | null = null;
+  const startedAt = Date.now();
+  if (!willQueue) {
+    optimisticId = `optimistic_${++pendingSeq}`;
+    usePendingSends.getState().set(sessionId, {
+      id: optimisticId,
+      text: text || (options.reviewNotes?.length ? `${options.reviewNotes.length} review note(s)` : ''),
+      attachments: options.attachments ? [...options.attachments] : [],
+      startedAt,
+    });
+  }
   const result = await guard(
     api.sessions.send(sessionId, {
       text,
@@ -132,7 +179,54 @@ export async function sendMessage(sessionId: Id, text: string, options: SendOpti
     }),
     'Message not sent',
   );
-  return Boolean(result);
+  if (!result || result.queued) {
+    if (optimisticId) usePendingSends.getState().clear(sessionId, optimisticId);
+    return Boolean(result);
+  }
+  const current = data().sessions[sessionId];
+  if (current && !isLive(current.phase)) {
+    data().mergeSession({
+      ...current,
+      phase: 'running',
+      activity: current.activity || 'Thinking',
+      turnStartedAt: current.turnStartedAt ?? startedAt,
+      lastError: null,
+    });
+  }
+  if (optimisticId) {
+    const idToClear = optimisticId;
+    const hasArrived = () =>
+      (data().transcripts[sessionId]?.items ?? []).some(
+        (item) =>
+          item.kind === 'user' &&
+          (item.text.trim() !== '' || item.attachments.length > 0) &&
+          item.ts >= startedAt - 2_000,
+      );
+    if (hasArrived()) usePendingSends.getState().clear(sessionId, idToClear);
+    else window.setTimeout(() => usePendingSends.getState().clear(sessionId, idToClear), 1_500);
+  }
+  return true;
+}
+
+export async function retrySession(sessionId: Id): Promise<boolean> {
+  const before = data().sessions[sessionId];
+  const now = Date.now();
+  if (before) {
+    data().mergeSession({
+      ...before,
+      phase: 'running',
+      activity: 'Thinking',
+      turnStartedAt: now,
+      lastStartedAt: now,
+      lastError: null,
+    });
+  }
+  const result = await guard(api.sessions.retry(sessionId), 'Could not retry');
+  if (!result && before && data().sessions[sessionId]?.phase === 'running') {
+    data().mergeSession(before);
+    return false;
+  }
+  return true;
 }
 
 export async function interruptSession(sessionId: Id): Promise<void> {

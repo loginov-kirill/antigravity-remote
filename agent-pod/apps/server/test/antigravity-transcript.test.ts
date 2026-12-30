@@ -303,4 +303,11 @@ describe('antigravity index and annotations', () => {
     expect(notice).toMatchObject({ code: 'system', text: 'The screenshots are up to date.' });
   });
 
+  it('switches activity back to Thinking once every tool call of the latest step has finished', () => {
+    const steps = parseTranscript(lines(USER, PLANNER, RESULT_1, RESULT_2));
+    const live = mapTranscript(steps, { sessionId: 'ses_1', cwd: CWD, live: true });
+    expect(live.toolsPending).toBe(false);
+    expect(live.activity).toBe('Thinking');
+  });
+
 });

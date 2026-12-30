@@ -1,8 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, CircleAlert, File as FileIcon, FilePen, GitBranch, Image as ImageIcon, RotateCcw, X } from 'lucide-react';
 import type { AssistantItem, Attachment, Id, NoticeItem, ResultItem, Session, UserItem } from '@pod/protocol';
-import { guard } from '../../lib/actions.ts';
-import { api } from '../../lib/api.ts';
+import { retrySession } from '../../lib/actions.ts';
 import { baseName, formatBytes } from '../../lib/format.ts';
 import { useData, useProject, useWorkspace } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
@@ -142,7 +141,7 @@ export function ErrorCard({ sessionId, text, canRetry }: ErrorCardProps) {
   const otherEngine = engine === 'antigravity' ? 'claude' : antigravityFound ? 'antigravity' : null;
   const retry = async () => {
     setBusy(true);
-    await guard(api.sessions.retry(sessionId), 'Could not retry');
+    await retrySession(sessionId);
     setBusy(false);
   };
   const handoff = async () => {

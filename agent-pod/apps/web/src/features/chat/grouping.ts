@@ -3,6 +3,7 @@ import type {
   Id,
   NoticeItem,
   ResultItem,
+  SessionPhase,
   ThinkingItem,
   ToolItem,
   TranscriptItem,
@@ -209,15 +210,38 @@ export function activityLine(summary: ActivitySummary): string {
   return parts.join(' · ');
 }
 
+/** True when any thinking item inside the group is still streaming. */
+export function hasStreamingThinking(block: ActivityBlock): boolean {
+  return block.items.some((item) => item.kind === 'thinking' && item.streaming);
+}
+
 /** What the live card names as the current step, or null when the caller should fall back. */
 export function currentStepLabel(block: ActivityBlock): string | null {
   for (let i = block.items.length - 1; i >= 0; i--) {
     const item = block.items[i]!;
     if (item.kind === 'tool' && item.status === 'running') return item.summary || item.name;
   }
-  const last = block.items[block.items.length - 1];
-  if (last?.kind === 'thinking' && last.streaming) return 'Thinking';
+  if (hasStreamingThinking(block)) return 'Thinking';
   return null;
+}
+
+/**
+ * True when the agent is actively working (or a newly sent message is in
+ * flight) and the last block of the transcript does not already render a live
+ * activity card or an actively streaming reply.
+ */
+export function needsTrailingThinkingCard(
+  blocks: readonly Block[],
+  phase: SessionPhase,
+  hasPendingSend = false,
+): boolean {
+  if (hasPendingSend) return true;
+  if (phase !== 'running') return false;
+  const last = blocks[blocks.length - 1];
+  if (!last) return true;
+  if (last.kind === 'activity') return false;
+  if (last.kind === 'assistant' && last.item.streaming) return false;
+  return true;
 }
 
 /** The newest thinking text of a group, for the live card. */

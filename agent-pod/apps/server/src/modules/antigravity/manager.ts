@@ -450,7 +450,8 @@ export class AntigravityManager implements AntigravityService {
         ? existing.title
         : row.title.trim() || annotations.title?.trim() || deriveTitle(row.preview) || existing?.title || 'New conversation';
 
-    const activity = busy ? (mapped?.activity ?? existing?.activity ?? 'Working') : null;
+    const fallbackActivity = isRunningStatus(row.status) ? 'Thinking' : liveChildren > 0 ? 'Subagent working' : 'Working';
+    const activity = busy ? (mapped?.activity ?? existing?.activity ?? fallbackActivity) : null;
     const lastStartedAt = row.lastUserInputAt ?? existing?.lastStartedAt ?? row.lastModifiedAt;
 
     const patch: Partial<Session> = {
@@ -818,7 +819,7 @@ export class AntigravityManager implements AntigravityService {
       engine: 'antigravity',
       antigravityConversationId: conversationId,
       phase: 'running',
-      activity: 'Starting',
+      activity: 'Thinking',
       subagentCount: 0,
       pendingRequestCount: 0,
       label: null,
@@ -934,7 +935,23 @@ export class AntigravityManager implements AntigravityService {
     } catch (err) {
       throw conflict(errorMessage(err), 'antigravity_failed');
     }
-    this.save(id, { queue: session.queue.filter((queued) => queued.id !== messageId) });
+    const at = this.now();
+    this.hot.set(id, at);
+    this.ctx.db.transcripts.append(id, {
+      id: `pending_${newId('msg')}`,
+      ts: at,
+      kind: 'user',
+      text: message.text,
+      attachments: message.attachments,
+    });
+    this.save(id, {
+      queue: session.queue.filter((queued) => queued.id !== messageId),
+      phase: 'running',
+      activity: 'Thinking',
+      lastError: null,
+      turnStartedAt: session.turnStartedAt ?? at,
+      lastStartedAt: at,
+    });
     this.scheduleScan(400);
     return this.ctx.db.sessions.require(id);
   }

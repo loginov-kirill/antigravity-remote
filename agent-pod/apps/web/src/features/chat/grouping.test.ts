@@ -4,7 +4,9 @@ import {
   activityLine,
   currentStepLabel,
   groupTranscript,
+  hasStreamingThinking,
   latestThinking,
+  needsTrailingThinkingCard,
   reconcileBlocks,
   retryTargetId,
   sameStep,
@@ -262,6 +264,34 @@ describe('live card helpers', () => {
   it('returns the newest non-empty thinking text', () => {
     const group = activity(groupTranscript([thinking('t1', 0, undefined, 'first'), tool('a'), thinking('t2', 0, undefined, '  ')])[0]);
     expect(latestThinking(group)).toBe('first');
+  });
+
+  it('detects streaming thinking even when a finished sibling step follows it', () => {
+    const task = tool('task', 0, { name: 'Task', toolUseId: 'T1', status: 'done' });
+    const subThink: ThinkingItem = { ...thinking('st', 0, 'T1'), streaming: true };
+    const subTool = tool('sd', 0, { parentToolUseId: 'T1', status: 'done' });
+    const group = activity(groupTranscript([task, subThink, subTool])[0]);
+    expect(hasStreamingThinking(group)).toBe(true);
+    expect(currentStepLabel(group)).toBe('Thinking');
+  });
+
+  it('requires a trailing thinking card whenever a running turn has no trailing live activity or streaming reply', () => {
+    expect(needsTrailingThinkingCard([], 'running')).toBe(true);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'running')).toBe(true);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), answer('a1')]), 'running')).toBe(true);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), notice('n1')]), 'running')).toBe(true);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), answer('a1'), result('r1')]), 'running')).toBe(true);
+
+    // Already handled by the trailing live ActivityGroup or actively streaming prose.
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), tool('t1')]), 'running')).toBe(false);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1'), { ...answer('a1'), streaming: true }]), 'running')).toBe(false);
+
+    // Quiet phases never render a live thinking card unless a new prompt is in flight.
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'idle')).toBe(false);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'completed')).toBe(false);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'waiting')).toBe(false);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'error')).toBe(false);
+    expect(needsTrailingThinkingCard(groupTranscript([user('u1')]), 'idle', true)).toBe(true);
   });
 });
 

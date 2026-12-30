@@ -1096,7 +1096,7 @@ export class SessionManager implements SessionService {
       // A background agent can ask after the turn ended; then the session goes back to how it was.
       const before = runtime?.phaseBeforeWaiting ?? 'running';
       patch.phase = isLive(before) ? 'running' : before;
-      patch.activity = patch.phase === 'running' ? 'Working' : null;
+      patch.activity = patch.phase === 'running' ? 'Thinking' : null;
     }
     this.save(sessionId, patch);
   }

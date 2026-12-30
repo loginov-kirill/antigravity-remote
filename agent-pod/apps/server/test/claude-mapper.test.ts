@@ -140,7 +140,9 @@ describe('a stream closed early', () => {
 describe('thinking', () => {
   it('shows thinking only when there is readable text', () => {
     const h = harness();
-    h.mapper.handleStreamEvent(stream({ type: 'message_start', message: { id: 'msg_1' } }));
+    const startEvents = h.mapper.handleStreamEvent(stream({ type: 'message_start', message: { id: 'msg_1' } }));
+    expect(startEvents).toEqual([{ type: 'activity', text: 'Thinking' }]);
+    expect(h.mapper.handleStreamEvent(stream({ type: 'message_start', message: { id: 'msg_sub' } }, 'tu_sub'))).toEqual([]);
     const events = h.mapper.handleStreamEvent(stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }));
     expect(events).toEqual([{ type: 'activity', text: 'Thinking' }]);
     expect(h.items).toHaveLength(0);

@@ -3184,7 +3184,8 @@ struct ChatCardView: View {
                 }
                 .padding(.vertical, 4)
             } else if chat.isCloud {
-                if !cloudMessages.isEmpty || !cloudLiveThinking.isEmpty {
+                let isCloudWorking = (chat.phase == .running || chat.phase == .backgroundTask)
+                if !cloudMessages.isEmpty || !cloudLiveThinking.isEmpty || isCloudWorking {
                     ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(cloudMessages.suffix(4)) { msg in
@@ -3208,6 +3209,15 @@ struct ChatCardView: View {
                                     .font(.system(size: 9.5, design: .monospaced))
                                     .foregroundStyle(cloudCyan.opacity(0.82))
                                     .lineLimit(3)
+                            } else if isCloudWorking {
+                                HStack(spacing: 5) {
+                                    OrbitalSpinner(color: cloudCyan, size: 8)
+                                    Text(chat.currentAction.isEmpty ? "Thinking..." : chat.currentAction)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(cloudCyan.opacity(0.85))
+                                        .lineLimit(1)
+                                }
+                                .padding(.vertical, 2)
                             }
                         }
                     }
