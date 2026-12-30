@@ -2,7 +2,7 @@ import { Check, FolderPlus, Smartphone, TriangleAlert } from 'lucide-react';
 import { hotkeyLabel } from '../../lib/hooks.ts';
 import { isUserProject } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
-import { ui } from '../../state/ui.ts';
+import { ui, useUi } from '../../state/ui.ts';
 import { Fleet } from './Fleet.tsx';
 
 function Mark() {
@@ -111,6 +111,7 @@ function Setup() {
 
 /** The main area with no session selected: the fleet at a glance, or the first-run checklist. */
 export function Welcome() {
+  const engineFilter = useUi((s) => s.engineFilter);
   const hasProjects = useData((s) => Object.values(s.projects).some(isUserProject));
   const claudeReady = useData((s) => {
     const claude = s.host?.claude;
@@ -118,7 +119,8 @@ export function Welcome() {
   });
   if (hasProjects) {
     return (
-      <div className="wb-welcome wb-welcome-fleet">
+      // Keyed by the filter so each list starts from its top, not from the last scroll position.
+      <div key={engineFilter} className="wb-welcome wb-welcome-fleet">
         {claudeReady ? null : <Setup />}
         <Fleet />
         <Shortcuts />

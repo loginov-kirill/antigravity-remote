@@ -88,6 +88,8 @@ export interface UiState {
   setSelectedSession(id: Id | null): void;
   setView(view: MainView): void;
   setEngineFilter(filter: EngineFilter): void;
+  /** Filter by engine and bring the fleet overview up, whatever the main area was showing. */
+  showFleet(filter: EngineFilter): void;
   setPreferredEngine(engine: SessionEngine): void;
   toggleSidebar(): void;
   setSidebarWidth(width: number): void;
@@ -151,6 +153,7 @@ export const useUi = create<UiState>()(
       setSelectedSession: (id) => set({ selectedSessionId: id }),
       setView: (view) => set({ view }),
       setEngineFilter: (engineFilter) => set({ engineFilter }),
+      showFleet: (engineFilter) => set({ engineFilter, view: 'session', selectedSessionId: null }),
       setPreferredEngine: (preferredEngine) => set({ preferredEngine }),
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setSidebarWidth: (width) => set({ sidebarWidth: clamp(Math.round(width), SIDEBAR_MIN, SIDEBAR_MAX) }),

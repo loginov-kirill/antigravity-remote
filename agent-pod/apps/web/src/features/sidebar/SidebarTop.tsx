@@ -146,7 +146,7 @@ export function SidebarTop() {
               type="button"
               className={engineFilter === item.id ? 'sb-engine-btn active' : 'sb-engine-btn'}
               aria-pressed={engineFilter === item.id}
-              onClick={() => ui().setEngineFilter(item.id)}
+              onClick={() => ui().showFleet(item.id)}
             >
               {item.id === 'all' ? null : <EngineMark engine={item.id} size={11} decorative />}
               <span>{item.label}</span>
