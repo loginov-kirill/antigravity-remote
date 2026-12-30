@@ -330,6 +330,82 @@ def extract_markdown_links(text: str) -> List[Tuple[str, str]]:
 
 
 # ---------------------------------------------------------------------------
+# Chat Search (`GET /api/search`)
+# ---------------------------------------------------------------------------
+
+# Hard budgets so a search can never stall the status polling path or read a whole
+# brain directory into RAM. The phone only ever renders a page of results anyway.
+SEARCH_MAX_RESULTS = 100
+SEARCH_MAX_QUERY_CHARS = 200
+SEARCH_MAX_TERMS = 8
+SEARCH_SNIPPET_CHARS = 240
+SEARCH_MAX_SCANNED_CHATS = 80
+SEARCH_MAX_SCANNED_BYTES = 8 * 1024 * 1024
+SEARCH_MAX_FILE_BYTES = 512 * 1024
+SEARCH_CACHE_TTL_SEC = 15.0
+SEARCH_CACHE_MAX_ENTRIES = 64
+SEARCH_TITLE_WEIGHT = 10.0
+SEARCH_SUMMARY_WEIGHT = 6.0
+SEARCH_MESSAGE_WEIGHT = 3.0
+SEARCH_PHRASE_BONUS = 1.75
+SEARCH_RECENCY_WEIGHT = 6.0
+SEARCH_RECENCY_HALF_LIFE_DAYS = 7.0
+
+
+def flatten_search_text(raw: str) -> str:
+    """Collapse any transcript chunk into single-line plain text.
+
+    Works on `str`, never on raw bytes, so multi-byte text (Cyrillic, CJK, emoji)
+    is sliced on character boundaries and can never be cut in half.
+    """
+    text = ANSI_ESCAPE_RE.sub(" ", raw or "")
+    text = "".join(ch if (ch in "\t\n\r" or ch >= " ") else " " for ch in text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def build_search_snippet(raw: str, needle: str, max_len: int = SEARCH_SNIPPET_CHARS) -> str:
+    """Return at most `max_len` characters of plain text centred on the match."""
+    flat = flatten_search_text(raw)
+    if len(flat) <= max_len:
+        return flat
+    idx = flat.lower().find((needle or "").lower()) if needle else -1
+    start = max(0, idx - 80) if idx > 0 else 0
+    if start + max_len > len(flat):
+        start = len(flat) - max_len
+    snippet = flat[start : start + max_len]
+    if start > 0:
+        snippet = "..." + snippet[3:]
+    if start + max_len < len(flat):
+        snippet = snippet[: max_len - 3] + "..."
+    return snippet
+
+
+def parse_search_terms(raw_query: str) -> Tuple[str, List[str]]:
+    """Return `(normalized_phrase, unique_lowercase_terms)` for one query string."""
+    phrase = flatten_search_text(raw_query)[:SEARCH_MAX_QUERY_CHARS].lower()
+    terms: List[str] = []
+    seen: Set[str] = set()
+    for term in re.split(r"[\s,]+", phrase):
+        if term and term not in seen:
+            seen.add(term)
+            terms.append(term)
+    return phrase, terms[:SEARCH_MAX_TERMS]
+
+
+def score_search_field(text: str, phrase: str, terms: List[str], weight: float) -> Tuple[float, str]:
+    """Score one searchable field and report which term produced the best hit."""
+    low = (text or "").lower()
+    if not low or not terms:
+        return 0.0, ""
+    if len(terms) > 1 and phrase and phrase in low:
+        return weight * SEARCH_PHRASE_BONUS, phrase
+    hits = [t for t in terms if t in low]
+    if not hits:
+        return 0.0, ""
+    return weight * (len(hits) / len(terms)), hits[0]
+
+
+# ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
@@ -1324,6 +1400,55 @@ class AgyTranscriptInspector:
             "pendingQuestions": pending_questions,
             "agentError": agent_error,
         }
+
+    def read_transcript_texts(
+        self,
+        chat_id: str,
+        app_data_dir: str = "",
+        max_bytes: int = SEARCH_MAX_FILE_BYTES,
+    ) -> Tuple[List[str], int, bool]:
+        """Byte-capped plain-text view of `transcript.jsonl` for `GET /api/search`.
+
+        Returns `(message_texts, bytes_read, clipped)`. Unlike `read_transcript_stream`
+        this never loads the whole file, never resolves media and never touches live
+        session state, so it is safe to call from a worker thread for many chats.
+        """
+        t_path = self.find_transcript_path(chat_id, app_data_dir)
+        if not t_path or not t_path.is_file():
+            return [], 0, False
+        try:
+            size = t_path.stat().st_size
+            with t_path.open("rb") as fh:
+                raw = fh.read(max(0, min(size, max_bytes)))
+        except OSError:
+            return [], 0, False
+
+        clipped = size > len(raw)
+        if clipped:
+            # Drop the trailing partial JSONL record so no multi-byte character is split.
+            nl = raw.rfind(b"\n")
+            raw = raw[: nl + 1] if nl >= 0 else b""
+
+        texts: List[str] = []
+        for raw_line in raw.splitlines():
+            if not raw_line.strip():
+                continue
+            try:
+                obj = json.loads(raw_line.decode("utf-8", errors="replace"))
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            step_type = str(obj.get("type") or "")
+            if step_type == "USER_INPUT":
+                txt = clean_user_prompt_text(str(obj.get("content") or ""))
+            elif step_type == "PLANNER_RESPONSE":
+                txt = str(obj.get("content") or "").strip()
+            else:
+                continue
+            if txt:
+                texts.append(txt)
+        return texts, len(raw), clipped
 
     def resolve_allowed_media_file(
         self,
@@ -3769,6 +3894,53 @@ class ClaudeCodeCloudManager:
             "agentError": sess.agent_error if (sess and sess.agent_error and not sess.turn_active) else None,
         }
 
+    def read_transcript_texts(
+        self,
+        chat_id: str,
+        max_bytes: int = SEARCH_MAX_FILE_BYTES,
+    ) -> Tuple[List[str], int, bool]:
+        """Byte-capped plain-text view of a Claude Code JSONL transcript for `GET /api/search`.
+
+        Returns `(message_texts, bytes_read, clipped)`. Reuses the same user/assistant
+        extraction as `read_transcript_stream` but skips live session merging so it can
+        run off the event loop.
+        """
+        t_path = self.find_transcript_path(self.make_chat_id(self.raw_session_id(chat_id)))
+        if not t_path or not t_path.is_file():
+            return [], 0, False
+        try:
+            size = t_path.stat().st_size
+            with t_path.open("rb") as fh:
+                raw = fh.read(max(0, min(size, max_bytes)))
+        except OSError:
+            return [], 0, False
+
+        clipped = size > len(raw)
+        if clipped:
+            nl = raw.rfind(b"\n")
+            raw = raw[: nl + 1] if nl >= 0 else b""
+
+        texts: List[str] = []
+        for raw_line in raw.splitlines():
+            if not raw_line.strip():
+                continue
+            try:
+                obj = json.loads(raw_line.decode("utf-8", errors="replace"))
+            except Exception:
+                continue
+            if not isinstance(obj, dict) or obj.get("parent_tool_use_id") is not None:
+                continue
+            t = str(obj.get("type") or "")
+            if t == "user":
+                txt = self._extract_user_text(obj.get("message"))
+            elif t == "assistant":
+                txt = self._extract_assistant_text(obj.get("message"))
+            else:
+                continue
+            if txt:
+                texts.append(txt)
+        return texts, len(raw), clipped
+
     # -----------------------------------------------------------------------
     # Live Subprocess Orchestration (`claude --input-format stream-json`)
     # -----------------------------------------------------------------------
@@ -4928,6 +5100,8 @@ class AntigravityLinuxBridge:
         # Frozen row slot per active chat so same-phase rows never trade places on the phone.
         self._active_row_slots: Dict[str, Tuple[int, float]] = {}
         self._next_active_row_slot: int = 0
+        # Short-lived `GET /api/search` cache keyed by query + filters (read-only, never a store write).
+        self._search_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
     def schedule_sse_broadcast(self) -> None:
         if not self._sse_clients:
@@ -5310,6 +5484,188 @@ class AntigravityLinuxBridge:
                 agy_seen += 1
             take += 1
         return idle_chats[:take]
+
+    # -----------------------------------------------------------------------
+    # Chat Search (`GET /api/search`)
+    # -----------------------------------------------------------------------
+
+    def invalidate_search_cache(self) -> None:
+        """Drop cached search pages after a flag change moves a chat between live and vault."""
+        self._search_cache.clear()
+
+    def _build_search_candidates(self, engine_filter: str, source_filter: str) -> Tuple[List[Dict[str, Any]], bool]:
+        """Collect searchable chat headers, newest first, plus a missing-source flag.
+
+        `live` means the conversation can still be resumed on this host: it lives in the
+        headless `agy` CLI store, in an in-flight session, or in a local Claude Code
+        transcript. `vault` is read-only history: archived chats and the mirrored macOS
+        `conversation_summaries.db` snapshot that `sync_mac_to_hetzner.sh` copies over,
+        which has no brain transcript here and therefore cannot be opened live.
+        """
+        non_archived, archived_list, _ = self._collect_all_chats()
+        db_convos = self.inspector.load_db_conversations()
+        local_convos = self.store.list_local_conversations()
+
+        candidates: List[Dict[str, Any]] = []
+        for chat, is_archived in [(c, False) for c in non_archived] + [(c, True) for c in archived_list]:
+            cid = str(chat.get("id") or "")
+            if not cid:
+                continue
+            is_cc = chat.get("engine") == "claude_code"
+            db_row = db_convos.get(cid) or {}
+            resumable = (
+                is_cc
+                or bool(db_row.get("is_cli_db"))
+                or cid in self.sessions.sessions
+                or cid in local_convos
+            )
+            source = "live" if (resumable and not is_archived) else "vault"
+            if source_filter in ("live", "vault") and source != source_filter:
+                continue
+            if engine_filter == "claude_code" and not is_cc:
+                continue
+            if engine_filter == "antigravity" and is_cc:
+                continue
+
+            summary = " ".join(
+                part
+                for part in (
+                    str(chat.get("summaryText") or ""),
+                    str(chat.get("actionNeededText") or ""),
+                    str(db_row.get("preview") or ""),
+                )
+                if part
+            )
+            candidates.append(
+                {
+                    "chatId": cid,
+                    "engine": "claude_code" if is_cc else "antigravity",
+                    "title": str(chat.get("title") or ""),
+                    "projectId": str(chat.get("projectId") or ""),
+                    "projectName": str(chat.get("projectName") or ""),
+                    "updatedAt": str(chat.get("lastModifiedAt") or ""),
+                    "modTs": float(chat.get("_mod_ts") or 0.0),
+                    "appDataDir": str(chat.get("_app_data_dir") or ""),
+                    "summary": summary,
+                    "source": source,
+                    "openable": source == "live",
+                }
+            )
+
+        candidates.sort(key=lambda c: (c["modTs"], c["chatId"]), reverse=True)
+
+        # Claude Code history is not mirrored to the cloud host by `sync_mac_to_hetzner.sh`.
+        # When that store is absent the answer is honestly partial rather than empty.
+        missing_source = engine_filter in ("all", "claude_code") and not (self.cfg.claude_dir / "projects").is_dir()
+        return candidates, missing_source
+
+    def _scan_search_candidates(
+        self,
+        candidates: List[Dict[str, Any]],
+        phrase: str,
+        terms: List[str],
+        limit: int,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """Rank candidates by relevance blended with recency. Runs off the event loop."""
+        now = time.time()
+        scanned_chats = 0
+        scanned_bytes = 0
+        budget_spent = False
+        ranked: List[Dict[str, Any]] = []
+
+        for cand in candidates:
+            title_score, title_hit = score_search_field(cand["title"], phrase, terms, SEARCH_TITLE_WEIGHT)
+            summary_score, summary_hit = score_search_field(cand["summary"], phrase, terms, SEARCH_SUMMARY_WEIGHT)
+
+            message_score = 0.0
+            message_hit = ""
+            message_text = ""
+            if scanned_chats >= SEARCH_MAX_SCANNED_CHATS or scanned_bytes >= SEARCH_MAX_SCANNED_BYTES:
+                budget_spent = True
+            else:
+                scanned_chats += 1
+                if cand["engine"] == "claude_code":
+                    texts, used, clipped = self.claude.read_transcript_texts(cand["chatId"])
+                else:
+                    texts, used, clipped = self.inspector.read_transcript_texts(cand["chatId"], cand["appDataDir"])
+                scanned_bytes += used
+                if clipped:
+                    budget_spent = True
+                for text in texts:
+                    hit_score, hit_term = score_search_field(text, phrase, terms, SEARCH_MESSAGE_WEIGHT)
+                    if hit_score > message_score:
+                        message_score, message_hit, message_text = hit_score, hit_term, text
+                    if message_score >= SEARCH_MESSAGE_WEIGHT * SEARCH_PHRASE_BONUS:
+                        break
+
+            total = title_score + summary_score + message_score
+            if total <= 0.0:
+                continue
+
+            if title_score >= summary_score and title_score >= message_score:
+                matched_in, needle, snippet_src = "title", title_hit, cand["title"]
+            elif summary_score >= message_score:
+                matched_in, needle, snippet_src = "summary", summary_hit, cand["summary"]
+            else:
+                matched_in, needle, snippet_src = "message", message_hit, message_text
+
+            age_days = max(0.0, (now - cand["modTs"]) / 86400.0) if cand["modTs"] > 0 else 3650.0
+            total += SEARCH_RECENCY_WEIGHT / (1.0 + age_days / SEARCH_RECENCY_HALF_LIFE_DAYS)
+
+            ranked.append(
+                {
+                    "chatId": cand["chatId"],
+                    "engine": cand["engine"],
+                    "title": flatten_search_text(cand["title"]),
+                    "projectId": cand["projectId"],
+                    "projectName": cand["projectName"],
+                    "updatedAt": cand["updatedAt"],
+                    "source": cand["source"],
+                    "matchedIn": matched_in,
+                    "snippet": build_search_snippet(snippet_src, needle),
+                    "score": round(total, 2),
+                    "openable": cand["openable"],
+                    "_mod_ts": cand["modTs"],
+                }
+            )
+
+        ranked.sort(key=lambda r: (r["score"], r["_mod_ts"], r["chatId"]), reverse=True)
+        truncated = budget_spent or len(ranked) > limit
+        return [self._strip_internal_fields(r) for r in ranked[:limit]], truncated
+
+    async def search_chats(self, raw_query: str, limit: int, engine: str, source: str) -> Dict[str, Any]:
+        """Serve `GET /api/search` over the stores this host genuinely holds."""
+        started = time.monotonic()
+        display_query = flatten_search_text(raw_query)[:SEARCH_MAX_QUERY_CHARS]
+        phrase, terms = parse_search_terms(raw_query)
+        if not terms:
+            return {"ok": True, "query": display_query, "tookMs": 0, "truncated": False, "results": []}
+
+        cache_key = "\x1f".join((phrase, str(limit), engine, source))
+        cached = self._search_cache.get(cache_key)
+        now = time.time()
+        if cached is not None and (now - cached[0]) < SEARCH_CACHE_TTL_SEC:
+            payload = dict(cached[1])
+            payload["results"] = [dict(r) for r in cached[1]["results"]]
+            payload["tookMs"] = int((time.monotonic() - started) * 1000)
+            return payload
+
+        candidates, missing_source = self._build_search_candidates(engine, source)
+        results, truncated = await asyncio.to_thread(
+            self._scan_search_candidates, candidates, phrase, terms, limit
+        )
+        payload = {
+            "ok": True,
+            "query": display_query,
+            "tookMs": int((time.monotonic() - started) * 1000),
+            "truncated": bool(truncated or missing_source),
+            "results": results,
+        }
+        if len(self._search_cache) >= SEARCH_CACHE_MAX_ENTRIES:
+            oldest = min(self._search_cache.items(), key=lambda kv: kv[1][0])[0]
+            self._search_cache.pop(oldest, None)
+        self._search_cache[cache_key] = (now, payload)
+        return payload
 
     def build_status_payload(self, lite: bool = False) -> Dict[str, Any]:
         non_archived, archived_list, by_id = self._collect_all_chats()
@@ -5863,6 +6219,24 @@ class AntigravityLinuxBridge:
                     "hasMore": (offset + len(page)) < len(archived_list),
                 }
             )
+
+        # GET /api/search?q=...&limit=40&engine=all|antigravity|claude_code&source=all|live|vault
+        if method == "GET" and path == "/api/search":
+            raw_q = query.get("q", query.get("query", ""))
+            try:
+                s_limit = max(1, min(int(query.get("limit", "40") or 40), SEARCH_MAX_RESULTS))
+            except ValueError:
+                s_limit = 40
+            raw_eng = (query.get("engine") or "all").strip().lower()
+            s_engine = (
+                "claude_code"
+                if raw_eng in ("claude_code", "claude")
+                else ("antigravity" if raw_eng in ("antigravity", "agy") else "all")
+            )
+            raw_src = (query.get("source") or "all").strip().lower()
+            s_source = raw_src if raw_src in ("live", "vault") else "all"
+            # No ETag: `tookMs` is measured per call, so every body would hash differently anyway.
+            return _json(await self.search_chats(raw_q, s_limit, s_engine, s_source))
 
         # GET /api/commands?projectId=...&engine=...
         if method == "GET" and path == "/api/commands":
@@ -6622,11 +6996,13 @@ class AntigravityLinuxBridge:
 
             if method == "POST" and action == "archive":
                 self.store.set_archived(chat_id, True)
+                self.invalidate_search_cache()
                 self.schedule_sse_broadcast()
                 return _json({"ok": True, "chatId": chat_id})
 
             if method == "POST" and action == "unarchive":
                 self.store.set_archived(chat_id, False)
+                self.invalidate_search_cache()
                 self.schedule_sse_broadcast()
                 return _json({"ok": True, "chatId": chat_id})
 
@@ -6638,6 +7014,7 @@ class AntigravityLinuxBridge:
                     await self.sessions.stop_chat(chat_id)
                     self.sessions.sessions.pop(chat_id, None)
                 self.store.set_deleted(chat_id, True)
+                self.invalidate_search_cache()
                 self.schedule_sse_broadcast()
                 return _json({"ok": True, "chatId": chat_id})
 

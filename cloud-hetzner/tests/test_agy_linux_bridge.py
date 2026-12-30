@@ -1459,6 +1459,306 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.agent_error["message"], "Credit balance is too low")
         self.assertFalse(session.turn_active)
 
+    # -----------------------------------------------------------------------
+    # Chat Search (`GET /api/search`) fixtures
+    # -----------------------------------------------------------------------
+
+    def _seed_agy_chat(
+        self,
+        conv_id: str,
+        title: str,
+        preview: str = "",
+        messages: Optional[List[Tuple[str, str]]] = None,
+        store_dir: Optional[Path] = None,
+        age_days: float = 0.0,
+    ) -> str:
+        """Write one `conversation_summaries.db` row plus its brain transcript."""
+        base = store_dir or self.cli_dir
+        mod_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age_days * 86400.0))
+        db_path = base / "conversation_summaries.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries ("
+            "conversation_id text PRIMARY KEY, title text, preview text, step_count integer, "
+            "last_modified_time datetime, workspace_uris text, status text, source text, "
+            "project_id text, agent_name text, parent_conversation_id text, nesting_depth integer, "
+            "not_fully_idle numeric, killed numeric, last_user_input_time datetime, app_data_dir text)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                conv_id,
+                title,
+                preview,
+                2,
+                mod_iso,
+                f"file://{self.demo_repo}",
+                "CASCADE_RUN_STATUS_IDLE",
+                "cli",
+                "proj-demo-uuid",
+                "",
+                "",
+                0,
+                0,
+                0,
+                mod_iso,
+                str(base),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        if messages:
+            logs = base / "brain" / conv_id / ".system_generated" / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            with (logs / "transcript.jsonl").open("w", encoding="utf-8") as fh:
+                for idx, (role, text) in enumerate(messages):
+                    if role == "user":
+                        rec = {
+                            "step_index": idx,
+                            "source": "USER_EXPLICIT",
+                            "type": "USER_INPUT",
+                            "status": "DONE",
+                            "created_at": mod_iso,
+                            "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>",
+                        }
+                    else:
+                        rec = {
+                            "step_index": idx,
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "created_at": mod_iso,
+                            "content": text,
+                        }
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return conv_id
+
+    def _seed_claude_chat(self, session_id: str, user_text: str, assistant_text: str) -> str:
+        """Write one Claude Code JSONL transcript exactly where the bridge looks for it."""
+        slug = str(self.demo_repo).replace("/", "-")
+        proj_dir = self.claude_dir / "projects" / slug
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        with (proj_dir / f"{session_id}.jsonl").open("w", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "cwd": str(self.demo_repo),
+                        "timestamp": now_iso,
+                        "origin": {"kind": "human"},
+                        "message": {"role": "user", "content": user_text},
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "cwd": str(self.demo_repo),
+                        "timestamp": now_iso,
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": assistant_text}]},
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        return f"cc:{session_id}"
+
+    async def _search(self, qs: str, auth: bool = True) -> Tuple[int, Dict[str, Any]]:
+        code, _, raw = await self._http(f"/api/search?{qs}", auth=auth)
+        if code != 200:
+            return code, {}
+        return code, json.loads(raw.decode("utf-8"))
+
+    async def test_search_contract_auth_filters_and_ranking(self) -> None:
+        live_title_id = self._seed_agy_chat(
+            "11111111-1111-4111-8111-111111111111",
+            "Watch widget rollout",
+            preview="Shipped the watch widget complication",
+            messages=[("user", "Ship the widget"), ("assistant", "Done")],
+        )
+        live_body_id = self._seed_agy_chat(
+            "22222222-2222-4222-8222-222222222222",
+            "Quarterly billing audit",
+            preview="Reconciled invoices",
+            messages=[
+                ("user", "Audit the invoices"),
+                ("assistant", "I also fixed the watch widget timeline provider while I was in there."),
+            ],
+            age_days=2.0,
+        )
+        vault_id = self._seed_agy_chat(
+            "33333333-3333-4333-8333-333333333333",
+            "Watch widget notes mirrored from the MacBook",
+            preview="Older history replica",
+            store_dir=self.desktop_dir,
+            age_days=30.0,
+        )
+        cc_id = self._seed_claude_chat(
+            "44444444-4444-4444-8444-444444444444",
+            "Watch widget deep link handling",
+            "**TL;DR:** Watch widget deep links now resolve.",
+        )
+
+        # Unauthenticated search is rejected exactly like every other API route
+        code_401, _, _ = await self._http("/api/search?q=watch+widget", auth=False)
+        self.assertEqual(code_401, 401)
+
+        # Searching must never mutate the bridge state store
+        flags_before = self.bridge.store.get_all_flags()
+
+        # An empty query is answered, not errored, so the phone can clear its field
+        code_empty, empty_payload = await self._search("q=&limit=40")
+        self.assertEqual(code_empty, 200)
+        self.assertTrue(empty_payload["ok"])
+        self.assertEqual(empty_payload["results"], [])
+        self.assertFalse(empty_payload["truncated"])
+        self.assertEqual(empty_payload["query"], "")
+
+        # The brain transcript scan is a background write, so poll instead of asserting once
+        async def _all_indexed() -> bool:
+            _, payload = await self._search("q=watch+widget&limit=40")
+            found = {r["chatId"] for r in payload["results"]}
+            return {live_title_id, live_body_id, vault_id, cc_id}.issubset(found)
+
+        await self._wait_until(_all_indexed, timeout=10.0)
+
+        _, payload = await self._search("q=watch+widget&limit=40")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["query"], "watch widget")
+        self.assertIsInstance(payload["tookMs"], int)
+        self.assertFalse(payload["truncated"])
+
+        by_id = {r["chatId"]: r for r in payload["results"]}
+        for result in payload["results"]:
+            self.assertEqual(
+                set(result.keys()),
+                {
+                    "chatId",
+                    "engine",
+                    "title",
+                    "projectId",
+                    "projectName",
+                    "updatedAt",
+                    "source",
+                    "matchedIn",
+                    "snippet",
+                    "score",
+                    "openable",
+                },
+            )
+            self.assertIn(result["engine"], ("antigravity", "claude_code"))
+            self.assertIn(result["matchedIn"], ("title", "summary", "message"))
+            self.assertIn(result["source"], ("live", "vault"))
+            self.assertLessEqual(len(result["snippet"]), 240)
+            self.assertTrue(result["updatedAt"].endswith("Z"))
+
+        # Scores are sorted descending, relevance blended with recency
+        scores = [r["score"] for r in payload["results"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        # A title hit on a fresh chat outranks a body-only hit and stale mirrored history
+        self.assertGreater(by_id[live_title_id]["score"], by_id[live_body_id]["score"])
+        self.assertGreater(by_id[live_title_id]["score"], by_id[vault_id]["score"])
+        self.assertEqual(by_id[live_title_id]["matchedIn"], "title")
+        self.assertEqual(by_id[live_title_id]["projectName"], "demo-repo")
+
+        # A chat that only matches inside a message body reports `message`
+        self.assertEqual(by_id[live_body_id]["matchedIn"], "message")
+        self.assertIn("timeline provider", by_id[live_body_id]["snippet"])
+
+        # The mirrored macOS history replica is vault history and cannot be opened live
+        self.assertEqual(by_id[vault_id]["source"], "vault")
+        self.assertFalse(by_id[vault_id]["openable"])
+        self.assertTrue(by_id[live_title_id]["openable"])
+        self.assertEqual(by_id[live_title_id]["source"], "live")
+
+        # `chatId` is exactly what `/api/chat/{id}/messages` accepts, `cc:` prefix included
+        self.assertTrue(cc_id.startswith("cc:"))
+        code_msg, _, msg_raw = await self._http(f"/api/chat/{cc_id}/messages?prefetch=1")
+        self.assertEqual(code_msg, 200)
+        self.assertEqual(json.loads(msg_raw)["engine"], "claude_code")
+        code_msg2, _, msg_raw2 = await self._http(f"/api/chat/{live_title_id}/messages?prefetch=1")
+        self.assertEqual(code_msg2, 200)
+        self.assertEqual(json.loads(msg_raw2)["engine"], "antigravity")
+
+        # Engine filter
+        _, cc_only = await self._search("q=watch+widget&engine=claude_code")
+        self.assertTrue(cc_only["results"])
+        self.assertTrue(all(r["engine"] == "claude_code" for r in cc_only["results"]))
+        self.assertIn(cc_id, {r["chatId"] for r in cc_only["results"]})
+
+        _, agy_only = await self._search("q=watch+widget&engine=antigravity")
+        self.assertTrue(agy_only["results"])
+        self.assertTrue(all(r["engine"] == "antigravity" for r in agy_only["results"]))
+        self.assertNotIn(cc_id, {r["chatId"] for r in agy_only["results"]})
+
+        # Source filter
+        _, vault_only = await self._search("q=watch+widget&source=vault")
+        self.assertTrue(all(r["source"] == "vault" and not r["openable"] for r in vault_only["results"]))
+        self.assertIn(vault_id, {r["chatId"] for r in vault_only["results"]})
+
+        _, live_only = await self._search("q=watch+widget&source=live")
+        self.assertTrue(all(r["source"] == "live" and r["openable"] for r in live_only["results"]))
+        self.assertNotIn(vault_id, {r["chatId"] for r in live_only["results"]})
+
+        # `limit` is honoured and reports honest truncation
+        _, capped = await self._search("q=watch+widget&limit=1")
+        self.assertEqual(len(capped["results"]), 1)
+        self.assertTrue(capped["truncated"])
+
+        # Every query so far was read-only: no pin, archive, delete or read flag moved
+        self.assertEqual(self.bridge.store.get_all_flags(), flags_before)
+
+        # Archiving a live chat drops it out of `live` and marks it unopenable
+        await self._http(f"/api/chat/{live_title_id}/archive", method="POST")
+
+        async def _archived_is_vault() -> bool:
+            _, after = await self._search("q=watch+widget&limit=40&source=vault")
+            hit = next((r for r in after["results"] if r["chatId"] == live_title_id), None)
+            return hit is not None and hit["source"] == "vault" and hit["openable"] is False
+
+        await self._wait_until(_archived_is_vault, timeout=10.0)
+
+    async def test_search_snippets_stay_safe_on_multi_byte_text(self) -> None:
+        long_ru = (
+            "Мы перенесли виджет на часы и переписали таймлайн-провайдер, "
+            "чтобы он не падал на холодном старте. " * 6
+        )
+        mb_id = self._seed_agy_chat(
+            "55555555-5555-4555-8555-555555555555",
+            "Отчёт по виджету 🛰 для часов",
+            preview="Короткая сводка",
+            messages=[("user", "Проверь виджет"), ("assistant", long_ru)],
+        )
+        self.assertGreater(len(long_ru), 240)
+
+        async def _indexed() -> bool:
+            _, payload = await self._search("q=" + urllib.parse.quote("таймлайн-провайдер"))
+            return any(r["chatId"] == mb_id for r in payload["results"])
+
+        await self._wait_until(_indexed, timeout=10.0)
+
+        _, payload = await self._search("q=" + urllib.parse.quote("таймлайн-провайдер"))
+        hit = next(r for r in payload["results"] if r["chatId"] == mb_id)
+        self.assertEqual(hit["matchedIn"], "message")
+        snippet = hit["snippet"]
+        # Sliced by characters, never by bytes: no replacement glyphs, never over the cap
+        self.assertEqual(len(snippet), 240)
+        self.assertNotIn("�", snippet)
+        self.assertIn("таймлайн-провайдер", snippet)
+        self.assertEqual(snippet, snippet.encode("utf-8").decode("utf-8"))
+        self.assertNotIn("\n", snippet)
+
+        # A multi-byte title match keeps the emoji intact and stays plain text
+        _, title_payload = await self._search("q=" + urllib.parse.quote("Отчёт по виджету"))
+        title_hit = next(r for r in title_payload["results"] if r["chatId"] == mb_id)
+        self.assertEqual(title_hit["matchedIn"], "title")
+        self.assertIn("🛰", title_hit["title"])
+
 
 if __name__ == "__main__":
     unittest.main()
