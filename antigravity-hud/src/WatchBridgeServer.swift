@@ -1318,6 +1318,13 @@ final class WatchBridgeServer {
             )
         }
 
+        // GET /api/search?q=&limit=40&engine=all|antigravity|claude_code&source=all|live|vault
+        // Full-text chat search across the live Antigravity store, the pruned-history vault archive
+        // and every Claude Code transcript. See `handleChatSearch` for the implementation.
+        if req.method == "GET" && req.path == "/api/search" {
+            return await handleChatSearch(req)
+        }
+
         // POST /api/phone/open-chat — Apple Watch widget status-counter relay to iPhone over SSE
         if req.method == "POST" && req.path == "/api/phone/open-chat" {
             guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
@@ -2634,6 +2641,103 @@ final class WatchBridgeServer {
         }
 
         return .json(["ok": false, "error": "Not found"], statusCode: 404, statusText: "Not Found")
+    }
+
+    // MARK: - Full-Text Chat Search
+
+    /// `GET /api/search`. Authorization already happened in `dispatchParsedRequest`, so an
+    /// unauthenticated caller never reaches this far and gets the same `401` as every other route.
+    ///
+    /// All SQLite and transcript scanning happens inside `Task.detached`, never on `@MainActor`:
+    /// 2,400+ conversations and 2 GB of Claude Code JSONL would otherwise stall the HUD for
+    /// seconds (LESSONS_LEARNED sections 34 and 49). The main actor only builds the two tiny
+    /// context snapshots, resolves project labels for the final page, and serializes JSON.
+    @MainActor
+    private func handleChatSearch(_ req: HTTPRequest) async -> HTTPResponse {
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        // `URLComponents.queryItems` already percent-decoded this. Decoding twice drops any
+        // literal `%` the person typed (LESSONS_LEARNED section 46).
+        let rawQuery = req.query["q"] ?? ""
+        let limit = max(1, min(Int(req.query["limit"] ?? "40") ?? 40, 100))
+        let engineFilter = ChatSearchEngineFilter.parse(req.query["engine"] ?? "")
+        let sourceFilter = ChatSearchSourceFilter.parse(req.query["source"] ?? "")
+        let request = ChatSearchRequest(
+            rawQuery: rawQuery,
+            limit: limit,
+            engine: engineFilter,
+            source: sourceFilter
+        )
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        guard !request.isEmpty else {
+            return .json([
+                "ok": true,
+                "query": request.rawQuery,
+                "tookMs": 0,
+                "truncated": false,
+                "results": [] as [[String: Any]]
+            ])
+        }
+
+        let cacheKey = request.cacheKey
+        let outcome: ChatSearchOutcome
+        if let cached = await ChatSearchIndex.shared.cachedOutcome(for: cacheKey) {
+            outcome = cached
+        } else {
+            let antigravityContext = AntigravityMonitor.shared.chatSearchContext()
+            let claudeRunner = ClaudeCodeMonitor.shared.chatSearchRunner()
+            let searchRequest = request
+            outcome = await Task.detached(priority: .userInitiated) { () -> ChatSearchOutcome in
+                let now = Date()
+                var hits: [ChatSearchHit] = []
+                var truncated = false
+                if searchRequest.engine.includesAntigravity {
+                    let result = AntigravityMonitor.searchChats(
+                        request: searchRequest,
+                        context: antigravityContext,
+                        now: now
+                    )
+                    hits.append(contentsOf: result.hits)
+                    truncated = truncated || result.truncated
+                }
+                if searchRequest.engine.includesClaudeCode {
+                    let result = claudeRunner(searchRequest, now)
+                    hits.append(contentsOf: result.hits)
+                    truncated = truncated || result.truncated
+                }
+                return ChatSearchEngine.finalize(hits, request: searchRequest, scanTruncated: truncated)
+            }.value
+            await ChatSearchIndex.shared.store(outcome, for: cacheKey)
+        }
+
+        let resolved = AntigravityMonitor.shared.resolveChatSearchProjects(outcome.hits)
+        var results: [[String: Any]] = []
+        results.reserveCapacity(resolved.count)
+        for hit in resolved {
+            results.append([
+                "chatId": hit.chatId,
+                "engine": hit.engine,
+                "title": hit.title,
+                "projectId": hit.projectId,
+                "projectName": hit.projectName,
+                "updatedAt": iso.string(from: hit.updatedAt),
+                "source": hit.source,
+                "matchedIn": hit.matchedIn,
+                "snippet": hit.snippet,
+                "score": hit.score,
+                "openable": hit.openable
+            ])
+        }
+        let tookMs = Int(((ProcessInfo.processInfo.systemUptime - startedAt) * 1000.0).rounded())
+        return .json([
+            "ok": true,
+            "query": request.rawQuery,
+            "tookMs": tookMs,
+            "truncated": outcome.truncated,
+            "results": results
+        ])
     }
 
     @MainActor
