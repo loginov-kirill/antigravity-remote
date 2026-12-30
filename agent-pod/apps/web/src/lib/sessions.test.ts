@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Project, Session } from '@pod/protocol';
-import { buildActiveModel, buildSidebarModel, findBlankChat, fuzzyScore, type SidebarSettings } from './sessions.ts';
+import { buildActiveModel, buildSidebarModel, findBlankChat, fuzzyScore, seeAllToggle, STALE_AFTER_MS, type SidebarSettings } from './sessions.ts';
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
   id,
@@ -66,7 +66,7 @@ const settings: SidebarSettings = {
 describe('buildSidebarModel', () => {
   it('shows the newest two sessions and counts the rest as hidden', () => {
     const sessions = [session('a', 'p'), session('b', 'p'), session('c', 'p'), session('d', 'p')];
-    const model = buildSidebarModel({ projects: [project('p')], sessions, settings, selectedSessionId: null });
+    const model = buildSidebarModel({ now: 0, projects: [project('p')], sessions, settings, selectedSessionId: null });
     expect(model.projects[0]!.visible.map((s) => s.id)).toEqual(['d', 'c']);
     expect(model.projects[0]!.hiddenCount).toBe(2);
   });
@@ -83,7 +83,7 @@ describe('buildSidebarModel', () => {
       session('n1', 'p'),
       session('n2', 'p'),
     ];
-    const model = buildSidebarModel({ projects: [project('p')], sessions, settings, selectedSessionId: 'sel' });
+    const model = buildSidebarModel({ now: 0, projects: [project('p')], sessions, settings, selectedSessionId: 'sel' });
     const visible = model.projects[0]!.visible.map((s) => s.id);
     expect(visible).toEqual(['n2', 'n1', 'sel', 'tag', 'fail', 'done', 'wait', 'run']);
     expect(model.projects[0]!.hiddenCount).toBe(1);
@@ -92,6 +92,7 @@ describe('buildSidebarModel', () => {
   it('shows everything when "See all" is on', () => {
     const sessions = [session('a', 'p'), session('b', 'p'), session('c', 'p')];
     const model = buildSidebarModel({
+      now: 0,
       projects: [project('p', { showAll: true })],
       sessions,
       settings,
@@ -103,7 +104,7 @@ describe('buildSidebarModel', () => {
 
   it('moves pinned sessions to their own section and archived ones out of the way', () => {
     const sessions = [session('pin', 'p', { pinned: true }), session('arch', 'p', { archived: true }), session('x', 'p')];
-    const model = buildSidebarModel({ projects: [project('p')], sessions, settings, selectedSessionId: null });
+    const model = buildSidebarModel({ now: 0, projects: [project('p')], sessions, settings, selectedSessionId: null });
     expect(model.pinned.map((s) => s.id)).toEqual(['pin']);
     expect(model.archived.map((s) => s.id)).toEqual(['arch']);
     expect(model.projects[0]!.sessions.map((s) => s.id)).toEqual(['x']);
@@ -116,6 +117,7 @@ describe('buildSidebarModel', () => {
       session('auto2', 'bot', { origin: 'automation' }),
     ];
     const model = buildSidebarModel({
+      now: 0,
       projects: [project('p'), project('bot', { isAutomation: true })],
       sessions,
       settings,
@@ -131,6 +133,7 @@ describe('buildSidebarModel', () => {
   it('keeps automation sessions inline when grouping is off', () => {
     const sessions = [session('mine', 'p'), session('auto', 'p', { origin: 'automation' })];
     const model = buildSidebarModel({
+      now: 0,
       projects: [project('p')],
       sessions,
       settings: { ...settings, sidebarGroupAutomations: false },
@@ -141,9 +144,72 @@ describe('buildSidebarModel', () => {
   });
 
   it('lists a project with no sessions so one can be started in it', () => {
-    const model = buildSidebarModel({ projects: [project('empty')], sessions: [], settings, selectedSessionId: null });
+    const model = buildSidebarModel({ now: 0, projects: [project('empty')], sessions: [], settings, selectedSessionId: null });
     expect(model.projects).toHaveLength(1);
     expect(model.projects[0]!.sessions).toHaveLength(0);
+  });
+});
+
+describe('stale sessions', () => {
+  const now = 10 * STALE_AFTER_MS;
+  const old = { updatedAt: now - STALE_AFTER_MS, lastStartedAt: now - STALE_AFTER_MS };
+  const fresh = { updatedAt: now - STALE_AFTER_MS + 1, lastStartedAt: now - STALE_AFTER_MS + 1 };
+  const build = (p: Project, sessions: Session[], over: Partial<Parameters<typeof buildSidebarModel>[0]> = {}) =>
+    buildSidebarModel({ now, projects: [p], sessions, settings, selectedSessionId: null, ...over });
+
+  it('hides a quiet session two days after its last activity', () => {
+    const group = build(project('p'), [session('old', 'p', old), session('fresh', 'p', fresh)]).projects[0]!;
+    expect(group.visible.map((s) => s.id)).toEqual(['fresh']);
+    expect(seeAllToggle(group)).toEqual({ label: 'See all (2)', showAll: true });
+  });
+
+  it('keeps old sessions that have a status, a label, a pin or are open', () => {
+    const model = build(
+      project('p'),
+      [
+        session('fail', 'p', { ...old, phase: 'error' }),
+        session('done', 'p', { ...old, phase: 'completed' }),
+        session('wait', 'p', { ...old, phase: 'waiting' }),
+        session('run', 'p', { ...old, phase: 'running' }),
+        session('tag', 'p', { ...old, label: 'red' }),
+        session('open', 'p', old),
+        session('pin', 'p', { ...old, pinned: true }),
+        session('quiet', 'p', old),
+      ],
+      { selectedSessionId: 'open' },
+    );
+    expect(model.projects[0]!.visible.map((s) => s.id).sort()).toEqual(['done', 'fail', 'open', 'run', 'tag', 'wait']);
+    expect(model.pinned.map((s) => s.id)).toEqual(['pin']);
+  });
+
+  it('leaves only the header button when every session is stale, and shows them all behind it', () => {
+    const sessions = [session('a', 'p', old), session('b', 'p', old)];
+    const short = build(project('p'), sessions).projects[0]!;
+    expect(short.visible).toEqual([]);
+    expect(seeAllToggle(short)).toEqual({ label: 'See all (2)', showAll: true });
+    const full = build(project('p', { showAll: true }), sessions).projects[0]!;
+    expect(full.visible).toHaveLength(2);
+    expect(seeAllToggle(full)).toEqual({ label: 'See less', showAll: false });
+  });
+
+  it('does not let a stale session take the place of a fresh one', () => {
+    const sessions = [session('a', 'p', old), session('b', 'p', fresh), session('c', 'p', fresh)];
+    const byTitle = { ...settings, sidebarSessionSort: 'name' as const };
+    const group = build(project('p'), sessions, { settings: byTitle }).projects[0]!;
+    expect(group.visible.map((s) => s.id)).toEqual(['b', 'c']);
+  });
+
+  it('applies the age rule to chats, without a row limit and with their own switch', () => {
+    // The daemon stores the chats project with `showAll` on, which must not count here.
+    const home = project('chats', { isChats: true, showAll: true });
+    const sessions = [
+      session('old', 'chats', old),
+      ...['c1', 'c2', 'c3'].map((id) => session(id, 'chats', fresh)),
+    ];
+    const chats = build(home, sessions).chats!;
+    expect(chats.visible.map((s) => s.id).sort()).toEqual(['c1', 'c2', 'c3']);
+    expect(seeAllToggle(chats)).toEqual({ label: 'See all (4)', showAll: true });
+    expect(build(home, sessions, { showAllChats: true }).chats!.visible).toHaveLength(4);
   });
 });
 
@@ -155,6 +221,7 @@ describe('sidebar sorting', () => {
   ];
   const order = (sort: SidebarSettings['sidebarSessionSort']) =>
     buildSidebarModel({
+      now: 0,
       projects: [project('p', { showAll: true })],
       sessions,
       settings: { ...settings, sidebarSessionSort: sort },
@@ -171,6 +238,7 @@ describe('sidebar sorting', () => {
 
   it('applies the session order to the pinned and archived sections too', () => {
     const model = buildSidebarModel({
+      now: 0,
       projects: [project('p')],
       sessions: [
         session('zoe', 'p', { pinned: true }),
@@ -188,6 +256,7 @@ describe('sidebar sorting', () => {
   const projects = [project('zebra'), project('apple'), project('mango')];
   const projectOrder = (sort: SidebarSettings['sidebarProjectSort']) =>
     buildSidebarModel({
+      now: 0,
       projects,
       sessions: [
         session('z', 'zebra', { lastStartedAt: 5000 }),
@@ -206,6 +275,7 @@ describe('sidebar sorting', () => {
 
   it('lists the chats project flat, and never as a folder', () => {
     const model = buildSidebarModel({
+      now: 0,
       projects: [project('p'), project('chats', { isChats: true })],
       sessions: [
         session('work', 'p', { updatedAt: 5 }),
@@ -217,7 +287,7 @@ describe('sidebar sorting', () => {
       settings,
       selectedSessionId: null,
     });
-    expect(model.chats.map((entry) => entry.id)).toEqual(['chat-new', 'chat-old']);
+    expect(model.chats?.visible.map((entry) => entry.id)).toEqual(['chat-new', 'chat-old']);
     expect(model.projects.map((group) => group.project.id)).toEqual(['p']);
     expect(model.pinned.map((entry) => entry.id)).toEqual(['chat-pinned']);
     expect(model.archived.map((entry) => entry.id)).toEqual(['chat-gone']);
@@ -225,6 +295,7 @@ describe('sidebar sorting', () => {
 
   it('reports the newest run of a group, 0 when it is empty', () => {
     const model = buildSidebarModel({
+      now: 0,
       projects: [project('p'), project('empty')],
       sessions: [session('old', 'p', { lastStartedAt: 10 }), session('new', 'p', { lastStartedAt: 40 })],
       settings: { ...settings, sidebarSessionSort: 'name' },
@@ -241,6 +312,7 @@ describe('sidebar sorting', () => {
       session('ag-pin', 'p', { engine: 'antigravity', pinned: true }),
     ];
     const agOnly = buildSidebarModel({
+      now: 0,
       projects: [project('p')],
       sessions,
       settings,

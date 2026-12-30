@@ -22,6 +22,8 @@ export interface ProjectGroup {
   /** What the collapsed list shows. Equal to `sessions` when "See all" is on. */
   visible: Session[];
   hiddenCount: number;
+  /** How many rows the collapsed list has, whether or not "See all" is on. */
+  shortCount: number;
   /** Sessions that are running or waiting. */
   liveCount: number;
   /** Start of the newest run in the group, whatever the order. 0 when it has no sessions. */
@@ -30,8 +32,8 @@ export interface ProjectGroup {
 
 export interface SidebarModel {
   pinned: Session[];
-  /** Chats started without a project, listed flat at the bottom with no folder. */
-  chats: Session[];
+  /** Chats started without a project, listed flat at the bottom with no folder. Null before the first one. */
+  chats: ProjectGroup | null;
   projects: ProjectGroup[];
   /** Projects that hold automation-created sessions, shown under "Automations". */
   automations: ProjectGroup[];
@@ -130,26 +132,56 @@ export function mustShow(session: Session, selectedSessionId: Id | null): boolea
   );
 }
 
-function buildGroup(
-  project: Project,
-  sessions: Session[],
-  limit: number,
-  selectedSessionId: Id | null,
-  order: (a: Session, b: Session) => number,
-): ProjectGroup {
+/** A quiet session leaves the collapsed list this long after its last activity. */
+export const STALE_AFTER_MS = 2 * 24 * 60 * 60 * 1000;
+
+/** Quiet for two days or more, by the same timestamp the row shows, so "2d" and older are out. */
+export function isStale(session: Session, now: EpochMs): boolean {
+  return now - session.updatedAt >= STALE_AFTER_MS;
+}
+
+interface GroupRules {
+  limit: number;
+  selectedSessionId: Id | null;
+  order: (a: Session, b: Session) => number;
+  now: EpochMs;
+}
+
+function buildGroup(project: Project, sessions: Session[], rules: GroupRules): ProjectGroup {
+  const { limit, selectedSessionId, order, now } = rules;
   const sorted = [...sessions].sort(order);
-  let visible = sorted;
-  if (!project.showAll) {
-    visible = sorted.filter((session, index) => index < limit || mustShow(session, selectedSessionId));
-  }
+  // Stale rows go first, so they never use up a place a fresh one could take.
+  const short = sorted
+    .filter((session) => !isStale(session, now) || mustShow(session, selectedSessionId))
+    .filter((session, index) => index < limit || mustShow(session, selectedSessionId));
+  const visible = project.showAll ? sorted : short;
   return {
     project,
     sessions: sorted,
     visible,
     hiddenCount: sorted.length - visible.length,
+    shortCount: short.length,
     liveCount: sorted.filter((s) => s.phase === 'running' || s.phase === 'waiting').length,
     lastStartedAt: sorted.reduce((newest, session) => Math.max(newest, runStartedAt(session)), 0),
   };
+}
+
+export interface SeeAllToggle {
+  label: string;
+  /** The value `project.showAll` takes when the button is pressed. */
+  showAll: boolean;
+}
+
+/**
+ * The "See all (N)" / "See less" button of a group, where N is the total.
+ * Null when the full list and the short list are the same, so the button
+ * would do nothing.
+ */
+export function seeAllToggle(group: ProjectGroup): SeeAllToggle | null {
+  if (group.shortCount === group.sessions.length) return null;
+  return group.project.showAll
+    ? { label: 'See less', showAll: false }
+    : { label: `See all (${group.sessions.length})`, showAll: true };
 }
 
 /** The part of the settings the lists read. */
@@ -169,15 +201,19 @@ export function buildSidebarModel(input: {
   sessions: Session[];
   settings: SidebarSettings;
   selectedSessionId: Id | null;
+  now: EpochMs;
   engineFilter?: EngineFilter;
+  /** "See all" of the chats section. The device keeps it: the chats project is stored with `showAll` on. */
+  showAllChats?: boolean;
 }): SidebarModel {
-  const { projects, sessions, settings, selectedSessionId, engineFilter = 'all' } = input;
+  const { projects, sessions, settings, selectedSessionId, now, engineFilter = 'all', showAllChats = false } = input;
   const filteredSessions = engineFilter === 'all' ? sessions : sessions.filter((s) => matchesEngine(s, engineFilter));
   const limit = Math.max(1, settings.sidebarSessionsPerProject);
   const sessionOrder = SESSION_ORDER[settings.sidebarSessionSort];
   const projectOrder = PROJECT_ORDER[settings.sidebarProjectSort];
+  const rules: GroupRules = { limit, selectedSessionId, order: sessionOrder, now };
 
-  const chatsProjectId = projects.find((project) => project.isChats)?.id ?? null;
+  const chatsProject = projects.find((project) => project.isChats) ?? null;
   const archived: Session[] = [];
   const pinned: Session[] = [];
   const chats: Session[] = [];
@@ -193,7 +229,7 @@ export function buildSidebarModel(input: {
       pinned.push(session);
       continue;
     }
-    if (session.projectId === chatsProjectId) {
+    if (session.projectId === chatsProject?.id) {
       chats.push(session);
       continue;
     }
@@ -210,11 +246,11 @@ export function buildSidebarModel(input: {
     if (project.isChats) continue;
     const own = regular.get(project.id) ?? [];
     const auto = automated.get(project.id) ?? [];
-    if (auto.length) automationGroups.push(buildGroup(project, auto, limit, selectedSessionId, sessionOrder));
+    if (auto.length) automationGroups.push(buildGroup(project, auto, rules));
     // A project that only ever ran automations lives under "Automations" alone.
     const automationOnly = settings.sidebarGroupAutomations && own.length === 0 && (auto.length > 0 || project.isAutomation);
-    if (!automationOnly) projectGroups.push(buildGroup(project, own, limit, selectedSessionId, sessionOrder));
-    else if (!auto.length) automationGroups.push(buildGroup(project, [], limit, selectedSessionId, sessionOrder));
+    if (!automationOnly) projectGroups.push(buildGroup(project, own, rules));
+    else if (!auto.length) automationGroups.push(buildGroup(project, [], rules));
   }
 
   projectGroups.sort(projectOrder);
@@ -229,7 +265,10 @@ export function buildSidebarModel(input: {
 
   return {
     pinned: pinned.sort(sessionOrder),
-    chats: chats.sort(sessionOrder),
+    // Chats have no row limit, only the age rule.
+    chats: chatsProject
+      ? buildGroup({ ...chatsProject, showAll: showAllChats }, chats, { ...rules, limit: Number.POSITIVE_INFINITY })
+      : null,
     projects: projectGroups,
     automations: automationGroups,
     automationSessionCount,

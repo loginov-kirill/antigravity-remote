@@ -1,31 +1,6 @@
-import { phaseRank, relativeTime, type EpochMs, type Id, type Session, type SessionPhase } from '@pod/protocol';
-import { mustShow, type ProjectGroup } from '../../lib/sessions.ts';
+import { phaseRank, relativeTime, type EpochMs, type Session, type SessionPhase } from '@pod/protocol';
 
 /** Pure helpers for the phone lists. */
-
-export interface SeeAllToggle {
-  label: string;
-  /** The value `project.showAll` takes when the button is pressed. */
-  showAll: boolean;
-}
-
-/**
- * The "See all (N)" / "See less" button of a project, by the same rule as
- * the desktop sidebar: N is the total, and the button is absent when the
- * short list and the full list are the same.
- */
-export function seeAllToggle(
-  group: ProjectGroup,
-  sessionsPerProject: number,
-  selectedSessionId: Id | null,
-): SeeAllToggle | null {
-  if (!group.project.showAll) {
-    return group.hiddenCount > 0 ? { label: `See all (${group.sessions.length})`, showAll: true } : null;
-  }
-  const limit = Math.max(1, sessionsPerProject);
-  const wouldHide = group.sessions.some((session, index) => index >= limit && !mustShow(session, selectedSessionId));
-  return wouldHide ? { label: 'See less', showAll: false } : null;
-}
 
 /** The most urgent phase among sessions: waiting, failed, running, unread, then idle. */
 export function topPhase(sessions: readonly Session[]): SessionPhase {

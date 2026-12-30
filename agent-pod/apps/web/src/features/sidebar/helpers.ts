@@ -1,5 +1,5 @@
 import type { AntigravityQuotaBucket, Id, RateLimitInfo, RemoteAccessInfo } from '@pod/protocol';
-import { mustShow, type ProjectGroup, type SidebarModel } from '../../lib/sessions.ts';
+import type { ProjectGroup, SidebarModel } from '../../lib/sessions.ts';
 
 /** Which collapsible parts of the list are open. Project headers carry their own flag. */
 export interface SectionState {
@@ -20,7 +20,7 @@ export function visibleRowOrder(model: SidebarModel, state: SectionState): Id[] 
   if (!state.pinnedCollapsed) for (const session of model.pinned) order.push(session.id);
   pushGroups(model.projects);
   if (state.automationsExpanded) pushGroups(model.automations);
-  for (const session of model.chats) order.push(session.id);
+  for (const session of model.chats?.visible ?? []) order.push(session.id);
   if (state.archivedExpanded) for (const session of model.archived) order.push(session.id);
   return order;
 }
@@ -47,29 +47,6 @@ export function rowAfterMove(order: readonly Id[], current: Id | null, move: Row
 export function tabStopRow(order: readonly Id[], selectedSessionId: Id | null): Id | null {
   if (selectedSessionId && order.includes(selectedSessionId)) return selectedSessionId;
   return order[0] ?? null;
-}
-
-export interface SeeAllToggle {
-  label: string;
-  /** The value `project.showAll` takes when the button is pressed. */
-  showAll: boolean;
-}
-
-/**
- * The inline header button of a project. Null when the full list and the
- * short list are the same, so the button would do nothing.
- */
-export function seeAllToggle(
-  group: ProjectGroup,
-  sessionsPerProject: number,
-  selectedSessionId: Id | null,
-): SeeAllToggle | null {
-  if (!group.project.showAll) {
-    return group.hiddenCount > 0 ? { label: `See all (${group.sessions.length})`, showAll: true } : null;
-  }
-  const limit = Math.max(1, sessionsPerProject);
-  const wouldHide = group.sessions.some((session, index) => index >= limit && !mustShow(session, selectedSessionId));
-  return wouldHide ? { label: 'See less', showAll: false } : null;
 }
 
 export type UsageTone = 'normal' | 'warn' | 'full';

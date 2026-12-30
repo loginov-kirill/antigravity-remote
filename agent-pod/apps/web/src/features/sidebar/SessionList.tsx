@@ -4,15 +4,16 @@ import { ChevronRight, FolderPlus, Plus, SlidersHorizontal } from 'lucide-react'
 import { isLive, type Id, type Session } from '@pod/protocol';
 import { newChat } from '../../lib/actions.ts';
 import { useNow } from '../../lib/hooks.ts';
-import { buildSidebarModel, type ProjectGroup } from '../../lib/sessions.ts';
+import { buildSidebarModel, seeAllToggle, type ProjectGroup } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
 import { ui, useUi } from '../../state/ui.ts';
-import { rowAfterMove, seeAllToggle, tabStopRow, visibleRowOrder, type RowMove } from './helpers.ts';
+import { rowAfterMove, tabStopRow, visibleRowOrder, type RowMove } from './helpers.ts';
 import { NowContext, setAutomationsExpanded, useStoredFlag } from './hooks.ts';
 import { ProjectHeader } from './ProjectHeader.tsx';
 import { SessionRow } from './SessionRow.tsx';
 
 const PINNED_COLLAPSED_KEY = 'pod.sidebar.pinnedCollapsed';
+const ALL_CHATS_KEY = 'pod.sidebar.allChats';
 
 const MOVES: Record<string, RowMove> = { ArrowDown: 'down', ArrowUp: 'up', Home: 'first', End: 'last' };
 
@@ -64,6 +65,7 @@ export function SessionList() {
   const now = useNow();
 
   const [pinnedCollapsed, setPinnedCollapsed] = useStoredFlag(PINNED_COLLAPSED_KEY, false);
+  const [showAllChats, setShowAllChats] = useStoredFlag(ALL_CHATS_KEY, false);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const automationsExpanded = settings.automationsExpanded;
 
@@ -77,8 +79,10 @@ export function SessionList() {
         settings,
         selectedSessionId,
         engineFilter,
+        now,
+        showAllChats,
       }),
-    [projects, sessions, settings, selectedSessionId, engineFilter],
+    [projects, sessions, settings, selectedSessionId, engineFilter, now, showAllChats],
   );
 
   const order = useMemo(
@@ -124,7 +128,7 @@ export function SessionList() {
   const groups = (list: ProjectGroup[]) =>
     list.map((entry) => {
       const { project } = entry;
-      const toggle = seeAllToggle(entry, settings.sidebarSessionsPerProject, selectedSessionId);
+      const toggle = seeAllToggle(entry);
       return (
         <div className="sb-group" key={project.id} role="group" aria-label={project.name}>
           <ProjectHeader
@@ -144,6 +148,7 @@ export function SessionList() {
       );
     });
 
+  const chatsToggle = model.chats ? seeAllToggle(model.chats) : null;
   // The chats project is not a folder the user added, so it does not count here.
   const hasProjects = model.projects.length > 0;
   const pinnedLive = pinnedCollapsed ? model.pinned.filter((session) => isLive(session.phase)).length : 0;
@@ -199,8 +204,13 @@ export function SessionList() {
             <button type="button" className="sb-proj-act" title="New chat" aria-label="New chat" onClick={() => void newChat()}>
               <Plus size={14} />
             </button>
+            {chatsToggle ? (
+              <button type="button" className="sb-see-all" onClick={() => setShowAllChats(chatsToggle.showAll)}>
+                {chatsToggle.label}
+              </button>
+            ) : null}
           </div>
-          {model.chats.length ? rows(model.chats) : <div className="sb-none">No chats yet</div>}
+          {model.chats?.sessions.length ? rows(model.chats.visible) : <div className="sb-none">No chats yet</div>}
         </section>
 
         {model.archived.length ? (

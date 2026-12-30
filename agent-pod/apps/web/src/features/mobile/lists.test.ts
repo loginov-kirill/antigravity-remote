@@ -1,28 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Project, Session } from '@pod/protocol';
-import { buildSidebarModel, type SidebarSettings } from '../../lib/sessions.ts';
-import { depthOf, rowTime, seeAllToggle, tabCounts, topPhase } from './lists.ts';
-
-const project = (id: string, over: Partial<Project> = {}): Project => ({
-  id,
-  name: id,
-  path: `/repo/${id}`,
-  isGitRepo: true,
-  defaultBranch: 'main',
-  createdAt: 0,
-  lastActivityAt: 0,
-  collapsed: false,
-  showAll: false,
-  defaultModel: null,
-  defaultEffort: null,
-  defaultPermissionMode: null,
-  isAutomation: false,
-  isChats: false,
-  setupScript: null,
-  checkCommand: null,
-  copyOnCreate: [],
-  ...over,
-});
+import type { Session } from '@pod/protocol';
+import { depthOf, rowTime, tabCounts, topPhase } from './lists.ts';
 
 let clock = 1000;
 const session = (id: string, over: Partial<Session> = {}): Session => ({
@@ -54,48 +32,6 @@ const session = (id: string, over: Partial<Session> = {}): Session => ({
   lastError: null,
   transcriptLength: 0,
   ...over,
-});
-
-const settings: SidebarSettings = {
-  sidebarSessionsPerProject: 2,
-  sidebarGroupAutomations: true,
-  sidebarSessionSort: 'recent',
-  sidebarProjectSort: 'name',
-};
-
-function groupOf(p: Project, sessions: Session[], selectedSessionId: string | null = null) {
-  return buildSidebarModel({ projects: [p], sessions, settings, selectedSessionId }).projects[0]!;
-}
-
-describe('seeAllToggle', () => {
-  const four = () => [session('a'), session('b'), session('c'), session('d')];
-
-  it('offers "See all" with the total when sessions are hidden', () => {
-    expect(seeAllToggle(groupOf(project('p'), four()), 2, null)).toEqual({ label: 'See all (4)', showAll: true });
-  });
-
-  it('offers nothing when the short list already shows everything', () => {
-    expect(seeAllToggle(groupOf(project('p'), [session('a'), session('b')]), 2, null)).toBeNull();
-  });
-
-  it('offers "See less" only when collapsing would hide something', () => {
-    const open = project('p', { showAll: true });
-    expect(seeAllToggle(groupOf(open, four()), 2, null)).toEqual({ label: 'See less', showAll: false });
-    expect(seeAllToggle(groupOf(open, [session('a'), session('b')]), 2, null)).toBeNull();
-  });
-
-  it('does not offer "See less" when every extra session must stay visible anyway', () => {
-    const open = project('p', { showAll: true });
-    const kept = [session('a', { label: 'red' }), session('b', { phase: 'running' }), session('c'), session('d')];
-    expect(seeAllToggle(groupOf(open, kept), 2, null)).toBeNull();
-  });
-
-  it('treats the selected session as one that stays', () => {
-    const open = project('p', { showAll: true });
-    const sessions = [session('old'), session('n1'), session('n2')];
-    expect(seeAllToggle(groupOf(open, sessions, 'old'), 2, 'old')).toBeNull();
-    expect(seeAllToggle(groupOf(open, sessions), 2, null)).toEqual({ label: 'See less', showAll: false });
-  });
 });
 
 describe('topPhase', () => {

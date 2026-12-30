@@ -333,6 +333,12 @@
   display: inline-flex;
   margin-left: auto;
 }
+/* The heading is small caps, the button in it reads like the one of a project. */
+.sb-chats-head .sb-see-all {
+  font-weight: 450;
+  letter-spacing: 0;
+  text-transform: none;
+}
 
 .sb-none {
   display: flex;

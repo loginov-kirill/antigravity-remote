@@ -4,11 +4,11 @@ import type { Id, Session } from '@pod/protocol';
 import { guard, newChat, updateProject } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
 import { useNow } from '../../lib/hooks.ts';
-import { buildSidebarModel, isUserProject, type ProjectGroup } from '../../lib/sessions.ts';
+import { buildSidebarModel, isUserProject, seeAllToggle, type ProjectGroup } from '../../lib/sessions.ts';
 import { data, useData } from '../../state/store.ts';
 import { ui, useUi } from '../../state/ui.ts';
 import type { TabProps } from './ActiveTab.tsx';
-import { rowTime, seeAllToggle, topPhase } from './lists.ts';
+import { rowTime, topPhase } from './lists.ts';
 import { useStoredFlag } from './navigation.ts';
 import { SessionRow } from './SessionRow.tsx';
 
@@ -95,6 +95,7 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
   const engineFilter = useUi((s) => s.engineFilter);
   const now = useNow();
   const [pinnedCollapsed, setPinnedCollapsed] = useStoredFlag('pod.mobile.pinnedCollapsed', false);
+  const [showAllChats, setShowAllChats] = useStoredFlag('pod.mobile.allChats', false);
   const [archivedOpen, setArchivedOpen] = useState(false);
 
   const model = useMemo(
@@ -110,8 +111,21 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
         },
         selectedSessionId,
         engineFilter,
+        now,
+        showAllChats,
       }),
-    [projects, sessions, perProject, groupAutomations, sessionSort, projectSort, selectedSessionId, engineFilter],
+    [
+      projects,
+      sessions,
+      perProject,
+      groupAutomations,
+      sessionSort,
+      projectSort,
+      selectedSessionId,
+      engineFilter,
+      now,
+      showAllChats,
+    ],
   );
 
   // Under the "Chats" heading the project name would only repeat the heading.
@@ -132,7 +146,7 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
     groups.map((group) => {
       const { project } = group;
       const open = !project.collapsed;
-      const toggle = open ? seeAllToggle(group, perProject, selectedSessionId) : null;
+      const toggle = open ? seeAllToggle(group) : null;
       return (
         <div key={project.id} className="m-group">
           <GroupHead
@@ -166,11 +180,12 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
               </button>
             }
           />
-          {open ? group.visible.length ? rows(group.visible) : <p className="m-quiet m-quiet-nested">No sessions yet</p> : null}
+          {open ? group.sessions.length ? rows(group.visible) : <p className="m-quiet m-quiet-nested">No sessions yet</p> : null}
         </div>
       );
     });
 
+  const chatsToggle = model.chats ? seeAllToggle(model.chats) : null;
   const pinnedLive = model.pinned.filter((s) => s.phase === 'running' || s.phase === 'waiting').length;
 
   return (
@@ -233,14 +248,21 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
           open
           icon={<MessageSquare className="m-chats-icon" size={15} aria-hidden="true" />}
           name="Chats"
-          count={model.chats.length || undefined}
+          count={chatsToggle?.showAll ? undefined : model.chats?.sessions.length || undefined}
+          leading={
+            chatsToggle ? (
+              <button type="button" className="m-see-all" onClick={() => setShowAllChats(chatsToggle.showAll)}>
+                {chatsToggle.label}
+              </button>
+            ) : null
+          }
           trailing={
             <button type="button" className="icon-btn m-group-add" aria-label="New chat" onClick={() => void newChat()}>
               <Plus size={17} />
             </button>
           }
         />
-        {model.chats.length ? rows(model.chats, false, true) : <p className="m-quiet m-quiet-nested">No chats yet</p>}
+        {model.chats?.sessions.length ? rows(model.chats.visible, false, true) : <p className="m-quiet m-quiet-nested">No chats yet</p>}
       </div>
 
       {model.archived.length ? (

@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Project, RateLimitInfo, Session } from '@pod/protocol';
-import { buildSidebarModel, type SidebarSettings } from '../../lib/sessions.ts';
+import { buildSidebarModel, seeAllToggle, type SidebarSettings } from '../../lib/sessions.ts';
 import {
   quotaRows,
   remoteAccessLabel,
   rowAfterMove,
-  seeAllToggle,
   tabStopRow,
   timeLeft,
   usageMeters,
@@ -83,7 +82,7 @@ const settings: SidebarSettings = {
 const allOpen = { pinnedCollapsed: false, automationsExpanded: true, archivedExpanded: true };
 
 function model(projects: Project[], sessions: Session[], selectedSessionId: string | null = null) {
-  return buildSidebarModel({ projects, sessions, settings, selectedSessionId });
+  return buildSidebarModel({ now: 0, projects, sessions, settings, selectedSessionId });
 }
 
 describe('visibleRowOrder', () => {
@@ -177,18 +176,18 @@ describe('seeAllToggle', () => {
   };
 
   it('offers "See all" with the total number of sessions when some are hidden', () => {
-    expect(seeAllToggle(groupOf(project('p'), four()), 2, null)).toEqual({ label: 'See all (4)', showAll: true });
+    expect(seeAllToggle(groupOf(project('p'), four()))).toEqual({ label: 'See all (4)', showAll: true });
   });
 
   it('offers nothing when the short list already shows everything', () => {
-    expect(seeAllToggle(groupOf(project('p'), four().slice(0, 2)), 2, null)).toBeNull();
-    expect(seeAllToggle(groupOf(project('p'), []), 2, null)).toBeNull();
+    expect(seeAllToggle(groupOf(project('p'), four().slice(0, 2)))).toBeNull();
+    expect(seeAllToggle(groupOf(project('p'), []))).toBeNull();
   });
 
   it('offers "See less" only when collapsing would hide something', () => {
     const open = project('p', { showAll: true });
-    expect(seeAllToggle(groupOf(open, four()), 2, null)).toEqual({ label: 'See less', showAll: false });
-    expect(seeAllToggle(groupOf(open, four().slice(0, 2)), 2, null)).toBeNull();
+    expect(seeAllToggle(groupOf(open, four()))).toEqual({ label: 'See less', showAll: false });
+    expect(seeAllToggle(groupOf(open, four().slice(0, 2)))).toBeNull();
   });
 
   it('does not count sessions the short list must keep: live, unread, failed, labeled or open', () => {
@@ -200,14 +199,8 @@ describe('seeAllToggle', () => {
       session('s4', 'p', { label: 'red' }),
       session('s5', 'p'),
     ];
-    expect(seeAllToggle(groupOf(open, kept, 's5'), 2, 's5')).toBeNull();
-    expect(seeAllToggle(groupOf(open, kept), 2, null)).toEqual({ label: 'See less', showAll: false });
-  });
-
-  it('treats a limit below one as one, like the list itself', () => {
-    const open = project('p', { showAll: true });
-    const two = four().slice(0, 2);
-    expect(seeAllToggle(groupOf(open, two), 0, null)).toEqual({ label: 'See less', showAll: false });
+    expect(seeAllToggle(groupOf(open, kept, 's5'))).toBeNull();
+    expect(seeAllToggle(groupOf(open, kept))).toEqual({ label: 'See less', showAll: false });
   });
 });
 
