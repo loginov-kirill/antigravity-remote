@@ -3990,22 +3990,30 @@ struct iOSNewChatSheet: View {
                 )
             }
             .onChange(of: selectedProjectId) { oldPid, newPid in
-                let oldKey = iOSBridgeClient.newChatDraftKey(for: oldPid)
+                // The composer travels with the project switch, so it must not stay behind
+                // as a second copy on the project the user just left.
+                client.clearDraft(for: iOSBridgeClient.newChatDraftKey(for: oldPid))
+                let newKey = iOSBridgeClient.newChatDraftKey(for: newPid)
+                let nextSaved = client.loadChatState(for: newKey)
+                // Whatever is already typed or dictated follows the user to the new project:
+                // only an empty composer falls back to that project's saved draft.
+                if promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    promptText = nextSaved.text
+                    selectedSlashCommand = nextSaved.slashCommandName.flatMap { name in
+                        activeCommands.first(where: { $0.name == name })
+                    }
+                }
+                if pendingAttachments.isEmpty {
+                    pendingAttachments = nextSaved.attachments
+                }
                 client.saveChatState(
-                    chatId: oldKey,
-                    projectId: oldPid,
+                    chatId: newKey,
+                    projectId: newPid,
                     text: promptText,
                     slashCommandName: selectedSlashCommand?.name,
                     attachments: pendingAttachments,
                     immediate: true
                 )
-                let newKey = iOSBridgeClient.newChatDraftKey(for: newPid)
-                let nextSaved = client.loadChatState(for: newKey)
-                promptText = nextSaved.text
-                pendingAttachments = nextSaved.attachments
-                selectedSlashCommand = nextSaved.slashCommandName.flatMap { name in
-                    activeCommands.first(where: { $0.name == name })
-                }
                 Task { await client.fetchSlashCommands(projectId: newPid, engine: selectedEngine) }
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
@@ -5609,7 +5617,7 @@ struct iOSChatDetailView: View {
                                 .buttonStyle(.plain)
 
                                 Button {
-                                    Task { await finishAndSendVoiceFromUI() }
+                                    Task { await finishVoiceDictationIntoComposer() }
                                 } label: {
                                     HStack(spacing: 5) {
                                         Circle()
@@ -5617,7 +5625,7 @@ struct iOSChatDetailView: View {
                                             .frame(width: 6, height: 6)
                                         Text(String(format: "%d:%02d", voiceRecorder.elapsedSeconds / 60, voiceRecorder.elapsedSeconds % 60))
                                             .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                        Image(systemName: "arrow.up")
+                                        Image(systemName: "checkmark")
                                             .font(.system(size: 11, weight: .bold))
                                     }
                                     .foregroundStyle(.white)
@@ -5627,45 +5635,44 @@ struct iOSChatDetailView: View {
                                     .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Stop recording and insert the transcript")
                             }
                         } else {
-                            if pendingAttachments.isEmpty && draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                let hasSelectedContext = !selectedListItems.isEmpty
-                                Button {
-                                    Task {
-                                        let ok = await voiceRecorder.startRecording()
-                                        if !ok, let err = voiceRecorder.errorMessage {
-                                            bannerIsError = true
-                                            statusBanner = err
-                                            if voiceRecorder.permissionDenied {
-                                                showMicPermissionAlert = true
-                                            }
+                            let hasSelectedContext = !selectedListItems.isEmpty
+                            Button {
+                                Task {
+                                    let ok = await voiceRecorder.startRecording()
+                                    if !ok, let err = voiceRecorder.errorMessage {
+                                        bannerIsError = true
+                                        statusBanner = err
+                                        if voiceRecorder.permissionDenied {
+                                            showMicPermissionAlert = true
                                         }
                                     }
-                                } label: {
-                                    Group {
-                                        if isSendingVoice {
-                                            ProgressView()
-                                                .controlSize(.mini)
-                                                .tint(AGYTheme.accent)
-                                        } else {
-                                            Image(systemName: "mic.fill")
-                                                .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(hasSelectedContext ? AGYTheme.accent : AGYTheme.textPrimary)
-                                        }
-                                    }
-                                    .frame(width: 30, height: 30)
-                                    .background(hasSelectedContext ? AGYTheme.accent.opacity(0.16) : AGYTheme.surfaceElevated)
-                                    .overlay(
-                                        Circle()
-                                            .stroke(hasSelectedContext ? AGYTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1)
-                                    )
-                                    .clipShape(Circle())
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(isSending || isSendingVoice || !client.isConnected)
-                                .accessibilityLabel(hasSelectedContext ? "Record voice instruction for selected items" : "Record voice message")
+                            } label: {
+                                Group {
+                                    if isSendingVoice {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .tint(AGYTheme.accent)
+                                    } else {
+                                        Image(systemName: "mic.fill")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(hasSelectedContext ? AGYTheme.accent : AGYTheme.textPrimary)
+                                    }
+                                }
+                                .frame(width: 30, height: 30)
+                                .background(hasSelectedContext ? AGYTheme.accent.opacity(0.16) : AGYTheme.surfaceElevated)
+                                .overlay(
+                                    Circle()
+                                        .stroke(hasSelectedContext ? AGYTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1)
+                                )
+                                .clipShape(Circle())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(isSending || isSendingVoice || !(client.isConnected || client.isCloudFallbackAllowed))
+                            .accessibilityLabel(hasSelectedContext ? "Record voice instruction for selected items" : "Record voice message")
 
                             if liveChat.isWorking && canSend {
                                 Button {
@@ -6093,10 +6100,6 @@ struct iOSChatDetailView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(AGYTheme.textSecondary)
-
                     let cardLabel: String = {
                         if liveChat.activeSubagents > 0 {
                             let noun = liveChat.activeSubagents == 1 ? "subagent" : "subagents"
@@ -6107,9 +6110,7 @@ struct iOSChatDetailView: View {
                         }
                         return "Thinking"
                     }()
-                    Text(cardLabel)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(AGYTheme.textPrimary.opacity(0.9))
+                    AGYShimmerLabel(text: cardLabel)
                         .lineLimit(1)
 
                     if !liveTools.isEmpty && !isThinkingExpanded {
@@ -6160,16 +6161,17 @@ struct iOSChatDetailView: View {
                 if !liveThinking.isEmpty {
                     HStack(alignment: .top, spacing: 10) {
                         Capsule()
-                            .fill(Color.white.opacity(0.14))
+                            .fill(
+                                LinearGradient(
+                                    colors: [AGYTheme.accent.opacity(0.42), Color.white.opacity(0.06)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                             .frame(width: 2)
                             .padding(.vertical, 2)
 
-                        Text(liveThinking)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(AGYTheme.textSecondary)
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
+                        AGYLiveThinkingText(text: liveThinking)
                     }
                 }
             }
@@ -6963,106 +6965,47 @@ struct iOSChatDetailView: View {
         }
     }
 
-    private func finishAndSendVoiceFromUI() async {
+    /// Dictation inside an open chat: the transcript lands in the composer as text so it can be
+    /// edited, appended to or combined with selected items before the user taps send.
+    private func finishVoiceDictationIntoComposer() async {
         guard let audioData = voiceRecorder.stopAndReadData(), !audioData.isEmpty else {
             bannerIsError = true
             statusBanner = "Recording is empty"
             return
         }
-        let capturedSelectedItems = selectedListItems
-        let capturedSlashCommand = selectedSlashCommand
-        let voiceLang = preferredVoiceLanguage()
 
         isSendingVoice = true
         statusBanner = nil
-        didPositionInitialMessages = true
-        scrollController.lockViewport(collapsingMessageIds: [], duration: 0.6)
-        beginOptimisticThinking()
-
-        if !capturedSelectedItems.isEmpty {
-            let res = await client.sendVoice(
-                chatId: liveChat.id,
-                projectId: liveChat.projectId,
-                audioData: audioData,
-                lang: voiceLang,
-                command: nil,
-                transcribeOnly: true
-            )
-            isSendingVoice = false
-
-            guard res.ok else {
-                clearOptimisticThinking()
-                bannerIsError = true
-                statusBanner = res.error ?? "Voice transcription error"
-                return
-            }
-
-            let spoken = (res.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            scrollController.lockViewport(collapsingMessageIds: selectingMessageIds, duration: 1.15)
-            selectedSlashCommand = nil
-            selectedListItems.removeAll()
-            selectingMessageIds.removeAll()
-            isSelectedItemsTrayExpanded = false
-
-            // If server supported transcribeOnly, combine selected items + spoken instruction and send via Outbox.
-            if res.transcribedOnly, !spoken.isEmpty {
-                let combinedPrompt = composePromptWithSelectedItems(
-                    slashCommand: capturedSlashCommand,
-                    selectedItems: capturedSelectedItems,
-                    userInstruction: spoken
-                )
-                guard let outboxId = client.enqueueOutboxMessage(
-                    chatId: liveChat.id,
-                    projectId: liveChat.projectId,
-                    text: combinedPrompt,
-                    attachments: []
-                ) else {
-                    clearOptimisticThinking()
-                    return
-                }
-                let ok = await client.sendOutboxMessage(id: outboxId)
-                if ok {
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    bannerIsError = false
-                    statusBanner = "✓ \"\(spoken)\""
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    await loadMessages(forceFresh: true)
-                    await client.refreshStatus()
-                } else {
-                    clearOptimisticThinking()
-                }
-            } else {
-                bannerIsError = false
-                statusBanner = spoken.isEmpty ? "✓ Sent" : "✓ \"\(spoken)\""
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                await loadMessages(forceFresh: true)
-            }
-            return
-        }
-
         let res = await client.sendVoice(
             chatId: liveChat.id,
             projectId: liveChat.projectId,
             audioData: audioData,
-            lang: voiceLang,
-            command: capturedSlashCommand?.name
+            lang: preferredVoiceLanguage(),
+            command: nil,
+            transcribeOnly: true
         )
         isSendingVoice = false
-        if res.ok {
-            selectedSlashCommand = nil
-            bannerIsError = false
-            if let text = res.text, !text.isEmpty {
-                statusBanner = "✓ \"\(text)\""
-            } else {
-                statusBanner = "✓ Sent"
-            }
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            await loadMessages(forceFresh: true)
-        } else {
-            clearOptimisticThinking()
+
+        let spoken = (res.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard res.ok, !spoken.isEmpty else {
             bannerIsError = true
-            statusBanner = res.error ?? "Voice transcription error"
+            statusBanner = res.error ?? "Speech not recognized"
+            return
         }
+
+        guard res.transcribedOnly else {
+            // An older runtime ignored transcribeOnly and already delivered the message.
+            bannerIsError = false
+            statusBanner = "✓ \"\(spoken)\""
+            didPositionInitialMessages = true
+            await loadMessages(forceFresh: true)
+            return
+        }
+
+        let current = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        draftText = current.isEmpty ? spoken : "\(current) \(spoken)"
+        isComposerFocused = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private static func mergeSessionMessages(existing: [WatchMessage], incoming: [WatchMessage]) -> [WatchMessage] {
@@ -7605,6 +7548,141 @@ struct iOSChatDetailView: View {
                 await MainActor.run {
                     clearOptimisticThinking()
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Live Thinking Presentation
+
+/// Status line for an agent that is mid-turn: a light sweep runs across the word instead of a
+/// spinner sitting next to it, which reads as "still going" without the mechanical look.
+private struct AGYShimmerLabel: View {
+    let text: String
+    var font: Font = .system(size: 12.5, weight: .semibold)
+
+    @State private var phase: CGFloat = 0
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(AGYTheme.textSecondary)
+            .overlay {
+                GeometryReader { geo in
+                    let width = max(geo.size.width, 1)
+                    let band = max(width * 0.42, 44)
+                    LinearGradient(
+                        colors: [.clear, AGYTheme.textPrimary, .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: band)
+                    .offset(x: -band + phase * (width + band))
+                }
+                .mask(Text(text).font(font))
+                .allowsHitTesting(false)
+            }
+            .onAppear {
+                phase = 0
+                withAnimation(.linear(duration: 1.9).repeatForever(autoreverses: false)) {
+                    phase = 1
+                }
+            }
+    }
+}
+
+/// Streaming reasoning text. Paragraphs are split apart and inline markdown is rendered, and while
+/// the turn is long only its tail is shown under a soft fade so the card stops growing without end.
+private struct AGYLiveThinkingText: View {
+    let text: String
+
+    @State private var showFull = false
+
+    private static let tailLimit = 520
+
+    private var trimmed: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canCollapse: Bool {
+        trimmed.count > Self.tailLimit
+    }
+
+    private var isTruncated: Bool {
+        canCollapse && !showFull
+    }
+
+    private var visibleText: String {
+        guard isTruncated else { return trimmed }
+        var tail = String(trimmed.suffix(Self.tailLimit))
+        if let paragraph = tail.range(of: "\n\n") {
+            tail = String(tail[paragraph.upperBound...])
+        } else if let boundary = tail.firstIndex(where: { $0 == " " || $0 == "\n" }) {
+            tail = String(tail[tail.index(after: boundary)...])
+        }
+        return tail.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var paragraphs: [String] {
+        visibleText
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func styled(_ paragraph: String) -> AttributedString {
+        if let parsed = try? AttributedString(
+            markdown: paragraph,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return parsed
+        }
+        return AttributedString(paragraph)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                    Text(styled(paragraph))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AGYTheme.textSecondary)
+                        .lineSpacing(3.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .mask(
+                LinearGradient(
+                    stops: isTruncated
+                        ? [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.18),
+                            .init(color: .black, location: 1)
+                        ]
+                        : [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 1)
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            if canCollapse {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showFull.toggle()
+                    }
+                } label: {
+                    Text(showFull ? "Show less" : "Show full reasoning")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AGYTheme.textMuted)
+                }
+                .buttonStyle(.plain)
             }
         }
     }

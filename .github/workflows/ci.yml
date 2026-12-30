@@ -6,12 +6,41 @@ on:
   pull_request:
     branches: [main]
 
+# A push lands here several times an hour. Without this, every superseded run
+# keeps holding a scarce macOS arm64 runner slot (or keeps queueing for one).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Fast, always-available signal: the hosted macOS pool regularly fails to
+  # hand out a runner at all, so the Python suites are the only gate that is
+  # guaranteed to report something within a minute of a push.
+  python-suites:
+    name: Harness Doctor, Cloud Sync & Cloud Ops (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Shell syntax check
+        run: |
+          for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+      - name: harness_doctor unit tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+      - name: cloud-sync unit tests
+        run: python3 -m unittest discover -s cloud-sync/tests -v
+      - name: cloud-hetzner unit tests
+        run: python3 -m unittest discover -s cloud-hetzner/tests -v
+
   build-macos-hud:
     name: macOS HUD & Bridge (Swift)
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compile AntigravityHUD.app
         working-directory: antigravity-hud
         run: |
@@ -20,15 +49,24 @@ jobs:
           test -x bin/AntigravityHUD.app/Contents/MacOS/AntigravityHUD
 
   build-ios-remote:
-    name: iOS App, Widgets & Share Extension
+    name: iOS App, Widgets, Share Extension & watchOS
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Typecheck & Build AntigravityRemote (iOS Simulator)
         run: |
           xcodebuild \
             -project antigravity-watch/AntigravityWatch.xcodeproj \
             -scheme AntigravityRemote \
             -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tail -n 40
+      - name: Typecheck & Build AntigravityWatch (watchOS Simulator)
+        run: |
+          xcodebuild \
+            -project antigravity-watch/AntigravityWatch.xcodeproj \
+            -scheme AntigravityWatch \
+            -destination 'generic/platform=watchOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
             build | tail -n 40
