@@ -1,13 +1,13 @@
-# Claude Code Session Supervision (Surviving A HUD Restart)
+# Claude Code Session Supervision (Surviving A Notch App Restart)
 
 A Claude Code session started from the iPhone used to be a plain `Process` child of
-`AntigravityHUD.app`. Quitting or reinstalling the HUD closed the child's stdin (EOF) and destroyed
+`AntigravityHUD.app`. Quitting or reinstalling the notch app closed the child's stdin (EOF) and destroyed
 its stdout reader, so `claude` exited mid-turn. On 2026-12-29 one `make restart` orphaned four live
 sessions at once: the phone showed `running 0`, no completion arrived, and the final replies existed
-only inside `~/.claude/projects/<slug>/<sessionId>.jsonl`. Because new HUD builds ship several times
+only inside `~/.claude/projects/<slug>/<sessionId>.jsonl`. Because new notch app builds ship several times
 a day, every install was a choice between shipping and killing work in flight.
 
-Sessions are now detached from the HUD process. The HUD is a viewer and a controller, not the owner.
+Sessions are now detached from the notch app process. The notch app is a viewer and a controller, not the owner.
 
 ---
 
@@ -15,11 +15,11 @@ Sessions are now detached from the HUD process. The HUD is a viewer and a contro
 
 | | Before | Now |
 | :-- | :--- | :--- |
-| Spawn | `Foundation.Process`, child of the HUD, same process group | `posix_spawn` + `POSIX_SPAWN_SETSID`, own session and process group |
-| stdin | anonymous pipe, dies with the HUD (EOF kills `claude`) | named FIFO opened `O_RDWR`, never reports EOF |
-| stdout | anonymous pipe, reader thread dies with the HUD | append-only file, the child never blocks and never gets `SIGPIPE` |
-| HUD restart | session killed mid-turn, reply lost to the transcript | session keeps running, next HUD reattaches and keeps streaming |
-| HUD crash | same as a restart | identical recovery path, nothing special |
+| Spawn | `Foundation.Process`, child of the notch app, same process group | `posix_spawn` + `POSIX_SPAWN_SETSID`, own session and process group |
+| stdin | anonymous pipe, dies with the notch app (EOF kills `claude`) | named FIFO opened `O_RDWR`, never reports EOF |
+| stdout | anonymous pipe, reader thread dies with the notch app | append-only file, the child never blocks and never gets `SIGPIPE` |
+| Notch app restart | session killed mid-turn, reply lost to the transcript | session keeps running, next notch app reattaches and keeps streaming |
+| Notch app crash | same as a restart | identical recovery path, nothing special |
 | Dead session | silent `running` chat forever | closed out honestly, completion delivered once |
 
 ## 2. State Directory
@@ -30,19 +30,19 @@ One directory per session under
 
 | File | Role |
 | :-- | :--- |
-| `stdin.fifo` | `mkfifo`, opened `O_RDWR` and dup'ed onto the child's fd 0. The descriptor carries a reader and a writer at once, so fd 0 never reports EOF even when no HUD process exists. A fresh HUD reopens the same path `O_RDWR` and keeps writing control frames. |
+| `stdin.fifo` | `mkfifo`, opened `O_RDWR` and dup'ed onto the child's fd 0. The descriptor carries a reader and a writer at once, so fd 0 never reports EOF even when no notch app process exists. A fresh notch app reopens the same path `O_RDWR` and keeps writing control frames. |
 | `stdout.ndjson` | The child's fd 1. A regular file, so writes never block on a reader and never raise `SIGPIPE`. The full NDJSON control stream stays on disk, which is what makes an exact state replay possible. |
 | `stderr.log` | The child's fd 2. Only its last 4 KB is ever read, as the error note for an unexpected exit. |
 | `meta.json` | pid, process start time (to the microsecond), cwd, executable, model, effort, permission mode, title hint, start time and the prompts queued behind the running turn. |
-| `answered.log` | One `can_use_tool` request id per line. A replay uses it to skip a permission prompt the previous HUD already answered. |
+| `answered.log` | One `can_use_tool` request id per line. A replay uses it to skip a permission prompt the previous notch app already answered. |
 
-`POSIX_SPAWN_SETSID` matters as much as the FIFO: the HUD normally runs as a LaunchAgent, and
+`POSIX_SPAWN_SETSID` matters as much as the FIFO: the notch app normally runs as a LaunchAgent, and
 `launchctl kickstart -k` tears down the job's whole process group. A session that leads its own
 session is not in that group.
 
 `POSIX_SPAWN_CLOEXEC_DEFAULT` keeps the child from inheriting the bridge's listening sockets, which
 is what `Foundation.Process` did implicitly. Without it a surviving session would hold port `17389`
-and the fresh HUD could not bind it.
+and the fresh notch app could not bind it.
 
 ## 3. Launch Sequence
 
@@ -57,7 +57,7 @@ The pass runs off the main thread and, per persisted session:
    prompts and an outstanding `can_use_tool` request, which can then be answered from the phone with
    its original `request_id` because the child is still blocked waiting for exactly that response.
 2. **Gone**: the tail of `stdout.ndjson` is scanned for the terminal `result` frame.
-   - A clean `result` means the turn finished while no HUD was watching. The chat is surfaced as
+   - A clean `result` means the turn finished while no notch app was watching. The chat is surfaced as
      completed with the transcript's own final reply, which delivers the completion push.
    - No `result`, or assistant frames after the last one, means the turn was cut off. The chat is
      still surfaced as completed, with the honest note
@@ -96,7 +96,7 @@ negated pid first so the whole session group goes down, including MCP servers an
 deletes the state directory. Nothing in `applicationWillTerminate` touches sessions: that is the
 entire point.
 
-## 7. Verifying Without Touching The Running HUD
+## 7. Verifying Without Touching The Running Notch App
 
 `antigravity-hud/tools/session_supervisor_harness.swift` drives the real supervisor against a
 disposable state root:
@@ -122,18 +122,18 @@ every guard and check here uses `ps` with the bracket trick.
 ## 8. `make restart`
 
 Detached sessions survive a restart, so the guard no longer blocks on them. It now refuses only when
-`claude` processes are still direct children of the running HUD, which only happens with a binary
+`claude` processes are still direct children of the running notch app, which only happens with a binary
 built before the supervisor landed. `FORCE=1` still overrides.
 
 ## 9. Not Done Yet
 
 - **Partial-turn text on reattach.** The replay rebuilds structural state, but `streamingAssistantText`
-  only refills from frames that arrive after the reattach. Text streamed while no HUD was running is
+  only refills from frames that arrive after the reattach. Text streamed while no notch app was running is
   in the transcript, not in the live card, so the chat shows the committed turns and then continues
   from the current frame. Rebuilding mid-turn partial text means replaying `content_block_delta`
   frames for the open block only, keyed off the last `message_start`.
 - **Model and effort drift.** `meta.json` records the model, effort and permission mode, and a
-  reattached box reuses them, but the HUD does not re-send `set_model` after adopting a session: the
+  reattached box reuses them, but the notch app does not re-send `set_model` after adopting a session: the
   child already has the right flags from its own spawn, and a mismatch is only possible if the state
   file was edited by hand.
 - **Unbounded `stdout.ndjson`.** The file holds the full `--include-partial-messages` stream for the

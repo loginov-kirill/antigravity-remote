@@ -1,6 +1,6 @@
 # Mac and Cloud Bridge: What Runs Where
 
-The phone and Watch apps can talk to two hosts: `AntigravityHUD` on your Mac, and the optional headless bridge from `cloud-hetzner/` on your own server. This page describes the split between them and how the phone moves from one to the other.
+The phone and Watch apps can talk to two hosts: the notch app (`AntigravityHUD`) on your Mac, and the optional headless bridge from `cloud-hetzner/` on your own server. This page describes the split between them and how the phone moves from one to the other.
 
 ---
 

@@ -1,6 +1,6 @@
 # Google AI Futures Fund — Model Development & Agentic Evaluation Exercise
 
-Prepared by **Kirill Loginov** ([Antigravity Remote](https://github.com/loginov-kirill/antigravity-remote)) following the official 5-column AIFF evaluation schema (`Prompt`, `Ideal Response`, `Model Used`, `Response 1`, `Response 1 PASS or FAIL - Why`) drawn from real production multi-file Swift, AppKit, React, and SQLite agentic coding sessions.
+Prepared by **Kirill Loginov** ([Showcaller](https://github.com/loginov-kirill/antigravity-remote)) following the official 5-column AIFF evaluation schema (`Prompt`, `Ideal Response`, `Model Used`, `Response 1`, `Response 1 PASS or FAIL - Why`) drawn from real production multi-file Swift, AppKit, React, and SQLite agentic coding sessions.
 
 ---
 

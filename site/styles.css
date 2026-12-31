@@ -1,6 +1,6 @@
-/* Antigravity Remote landing page.
+/* Showcaller landing page.
    Palette taken from AGYTheme in antigravity-watch/AntigravityRemote/iOSContentView.swift
-   and the HUD status colors (running blue, waiting orange, completed green). */
+   and the notch app status colors (running blue, waiting orange, completed green). */
 
 :root {
   --bg: #0E0F12;

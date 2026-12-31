@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Antigravity Remote: steer your coding agents from your phone</title>
+<title>Showcaller: steer your coding agents from your phone</title>
 <meta name="description" content="A native Swift companion suite for Google Antigravity and Claude Code. Answer an agent's question, approve a tool call or read a diff from your iPhone, Apple Watch, the MacBook notch, or a web cockpit that also installs on Android. Your Mac talks to your phone directly, with no vendor relay in the middle.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0E0F12">
 <link rel="icon" href="assets/app-icon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/app-icon.png">
 <link rel="stylesheet" href="styles.css">
-<meta property="og:title" content="Antigravity Remote">
+<meta property="og:title" content="Showcaller">
 <meta property="og:description" content="Answer your coding agents from your iPhone, your Apple Watch, the MacBook notch, or a browser tab.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="assets/app-icon.png">
@@ -22,7 +22,7 @@
 <header class="topbar">
   <a class="topbar-brand" href="#top">
     <img src="assets/app-icon.png" alt="" width="1024" height="1024" aria-hidden="true">
-    <span>Antigravity Remote</span>
+    <span>Showcaller</span>
   </a>
   <a class="topbar-link" href="https://github.com/loginov-kirill/antigravity-remote">GitHub</a>
 </header>
@@ -31,10 +31,10 @@
 
 <section class="hero" id="top">
   <img class="hero-icon" src="assets/app-icon.png" width="1024" height="1024"
-       alt="Antigravity Remote app icon">
+       alt="Showcaller app icon">
   <h1>Answer your coding agents without walking back to your desk.</h1>
   <p class="hero-sub">
-    Antigravity Remote is a native Swift companion suite for Google Antigravity and Claude Code.
+    Showcaller is a native Swift companion suite for Google Antigravity and Claude Code.
     It puts the agent that is waiting on you on your iPhone, your Apple Watch, the MacBook notch,
     and a local web cockpit, so a one-tap answer does not cost you a trip to the keyboard.
   </p>
@@ -140,7 +140,7 @@
   </article>
 
   <article class="surface">
-    <h3>MacBook notch HUD</h3>
+    <h3>MacBook notch</h3>
     <p class="surface-kicker">AntigravityHUD, macOS 14+ on Apple Silicon</p>
     <ul class="checks">
       <li>Three counters pinned into the 38pt menu bar band around the notch: running in blue,
@@ -184,69 +184,69 @@
   </p>
   <div class="table-wrap">
     <table>
-      <caption class="visually-hidden">Web QR dashboard compared with Antigravity Remote</caption>
+      <caption class="visually-hidden">Web QR dashboard compared with Showcaller</caption>
       <thead>
         <tr>
           <th scope="col">Capability</th>
           <th scope="col">Web QR dashboard</th>
-          <th scope="col">Antigravity Remote</th>
+          <th scope="col">Showcaller</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <th scope="row">UI runtime</th>
           <td data-label="Web QR dashboard">Mobile browser tab, evicted when backgrounded</td>
-          <td data-label="Antigravity Remote">Native SwiftUI at 120Hz</td>
+          <td data-label="Showcaller">Native SwiftUI at 120Hz</td>
         </tr>
         <tr>
           <th scope="row">Reconnect after the Mac wakes</th>
           <td data-label="Web QR dashboard">Rescan the QR when the tunnel URL rotates</td>
-          <td data-label="Antigravity Remote">Automatic, through an AES-256-GCM rendezvous beacon</td>
+          <td data-label="Showcaller">Automatic, through an AES-256-GCM rendezvous beacon</td>
         </tr>
         <tr>
           <th scope="row">Apple Watch</th>
           <td data-label="Web QR dashboard">None</td>
-          <td data-label="Antigravity Remote">Native watchOS app, haptics, voice reply</td>
+          <td data-label="Showcaller">Native watchOS app, haptics, voice reply</td>
         </tr>
         <tr>
           <th scope="row">Lock Screen and Dynamic Island</th>
           <td data-label="Web QR dashboard">None</td>
-          <td data-label="Antigravity Remote">Live Activities and interactive widgets</td>
+          <td data-label="Showcaller">Live Activities and interactive widgets</td>
         </tr>
         <tr>
           <th scope="row">Sharing into a chat</th>
           <td data-label="Web QR dashboard">Copy and paste by hand</td>
-          <td data-label="Antigravity Remote">iOS Share Extension and Siri intents</td>
+          <td data-label="Showcaller">iOS Share Extension and Siri intents</td>
         </tr>
         <tr>
           <th scope="row">Desktop footprint</th>
           <td data-label="Web QR dashboard">A browser tab</td>
-          <td data-label="Antigravity Remote">Notch or screen-edge status strip, driven by file system events</td>
+          <td data-label="Showcaller">Notch or screen-edge status strip, driven by file system events</td>
         </tr>
         <tr>
           <th scope="row">Localhost previews on cellular</th>
           <td data-label="Web QR dashboard">Manual port forwarding</td>
-          <td data-label="Antigravity Remote">One tap HTTPS tunnel to any listening port</td>
+          <td data-label="Showcaller">One tap HTTPS tunnel to any listening port</td>
         </tr>
         <tr>
           <th scope="row">Slash commands</th>
           <td data-label="Web QR dashboard">Raw text input</td>
-          <td data-label="Antigravity Remote">Native chips for your own installed commands, plus Send Now</td>
+          <td data-label="Showcaller">Native chips for your own installed commands, plus Send Now</td>
         </tr>
         <tr>
           <th scope="row">Crash recovery</th>
           <td data-label="Web QR dashboard">Retry on the desktop only</td>
-          <td data-label="Antigravity Remote">Three-tier Retry from the phone, resuming without a duplicate prompt</td>
+          <td data-label="Showcaller">Three-tier Retry from the phone, resuming without a duplicate prompt</td>
         </tr>
         <tr>
           <th scope="row">Second agent runtime</th>
           <td data-label="Web QR dashboard">None</td>
-          <td data-label="Antigravity Remote">Claude Code CLI as a first-class engine, one tap handoff</td>
+          <td data-label="Showcaller">Claude Code CLI as a first-class engine, one tap handoff</td>
         </tr>
         <tr>
           <th scope="row">Mac asleep or lid closed</th>
           <td data-label="Web QR dashboard">Dashboard goes dark</td>
-          <td data-label="Antigravity Remote">Falls over to your own cloud bridge if you run one</td>
+          <td data-label="Showcaller">Falls over to your own cloud bridge if you run one</td>
         </tr>
       </tbody>
     </table>
@@ -294,9 +294,9 @@
   <h2 id="install-h">Install</h2>
 
   <article class="step">
-    <h3><span class="step-num" aria-hidden="true">1</span> The Mac HUD and bridge</h3>
+    <h3><span class="step-num" aria-hidden="true">1</span> The notch app and bridge</h3>
     <p class="req">
-      Needs macOS 14.0+ on Apple Silicon (the HUD builds arm64 only), a Swift toolchain from Xcode
+      Needs macOS 14.0+ on Apple Silicon (the notch app builds arm64 only), a Swift toolchain from Xcode
       or the Command Line Tools (<code>xcode-select --install</code>), and Google Antigravity
       installed. For the Claude Code engine you also need the <code>claude</code> CLI installed and
       logged in. Either engine is enough on its own.
@@ -306,8 +306,8 @@
       <button type="button" class="copy-btn" data-copy-target="install-cmd-2">Copy</button>
     </div>
     <p>
-      The script checks the Mac, says plainly what is missing, builds the HUD, installs
-      <code>/Applications/AntigravityHUD.app</code> and launches it. It refuses to replace a HUD that
+      The script checks the Mac, says plainly what is missing, builds the notch app, installs
+      <code>/Applications/AntigravityHUD.app</code> and launches it. It refuses to replace a notch app that
       is already running, because that process is the parent of the Claude Code sessions it started.
       Then click the sparkles icon in the menu bar and pick Connect iPhone.
     </p>
@@ -327,7 +327,7 @@
         <code>AntigravityShare</code>, <code>AntigravityWatch</code> and
         <code>AntigravityWatchWidgets</code>. Skip the two watch targets if you do not own a watch.</li>
       <li>Build and run a Release configuration onto your iPhone and paired watch.</li>
-      <li>On the phone, pick your Mac under Discovered Macs on Wi-Fi, or scan the HUD's QR once.
+      <li>On the phone, pick your Mac under Discovered Macs on Wi-Fi, or scan the notch app's QR once.
         After that, network changes and tunnel URL rotations reconnect on their own.</li>
     </ol>
   </article>
@@ -372,12 +372,12 @@
     <p>
       Yes, as long as the Mac is reachable from outside your LAN. Tailscale is the clean way: the
       phone keeps the mesh address and nothing else changes. Otherwise turn on the Cloudflare quick
-      tunnel in the HUD. Plain Wi-Fi discovery over Bonjour only works on the same network.
+      tunnel in the notch app. Plain Wi-Fi discovery over Bonjour only works on the same network.
     </p>
 
     <h3>What happens when my Mac goes to sleep?</h3>
     <p>
-      On AC power the HUD keeps the Mac reachable with the display asleep. On battery it releases
+      On AC power the notch app keeps the Mac reachable with the display asleep. On battery it releases
       that wake assertion after an idle grace window, 10 minutes if you have a cloud fallback
       configured and 20 if you do not, so a MacBook in a bag sleeps instead of draining. If you run
       your own 24/7 cloud bridge the phone moves over to it and names the Mac-only features that are
@@ -386,7 +386,7 @@
 
     <h3>Do I need Google Antigravity, or is Claude Code enough?</h3>
     <p>
-      Either one is enough. The HUD drives your installed <code>claude</code> CLI as a first-class
+      Either one is enough. The notch app drives your installed <code>claude</code> CLI as a first-class
       engine over its official protocol, so your settings, skills, slash commands, hooks and MCP
       servers come along untouched. If <code>~/.gemini/antigravity</code> is missing the installer
       warns you and the Antigravity side simply stays empty. Run both and you can hand a conversation
@@ -413,7 +413,8 @@
     <a href="https://solotounicorn.com">solotounicorn.com</a>
   </p>
   <p class="disclaimer">
-    Antigravity Remote is an independent, community-built open source companion project. It is not
+    Showcaller used to be called Antigravity Remote, and the repository keeps that name. It is an
+    independent, community-built open source companion project. It is not
     affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.
   </p>
 </footer>

@@ -1,6 +1,7 @@
 # Changelog
 
-All notable changes to Antigravity Remote are recorded here.
+All notable changes to Showcaller are recorded here. Older entries use its former
+names: Antigravity Remote, the HUD (now Showcaller Notch) and Pod (now the cockpit).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -16,6 +17,18 @@ The headline change is that the suite drives two agent runtimes instead of one.
 Google Antigravity is still there, and the user's own installed Claude Code CLI
 is now a first-class second engine on the phone, the watch, the HUD and the
 cloud. The phone also stops depending on the Mac being awake.
+
+### All apps
+
+- **One name: Showcaller.** The notch app, the cockpit, the iPhone and Watch apps,
+  their widgets, the installer, the docs and the landing page now show the same
+  name. On the Mac the cockpit app is listed as Showcaller and the notch app as
+  Showcaller Notch, so the two can be told apart. Bundle identifiers, app files,
+  folders, URL schemes, settings and pairing are unchanged. The name lives in one
+  constant per platform, and tests fail when a plist, a page or a script holds a
+  different one.
+- App Intents titles no longer carry a product name: "Open Chat", "Agent Status",
+  "New Agent Task" and "Stop Agent".
 
 ### iPhone
 

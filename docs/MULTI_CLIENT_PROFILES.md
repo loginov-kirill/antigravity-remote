@@ -34,7 +34,7 @@ agy-profiles app 2            # /Applications/Antigravity Account 2.app
 agy-profiles launch 2
 ```
 
-`agy-profiles launch all` starts every registered client, and the HUD menu bar gains an
+`agy-profiles launch all` starts every registered client, and the notch app menu bar gains an
 **Antigravity Clients** submenu (green dot = frontmost, blue = running, white = stopped) with an
 **Open All Clients** entry.
 
@@ -51,7 +51,7 @@ something needs attention.
 
 ## How mobile actions get routed
 
-`AntigravityProfiles` (HUD) enumerates every client's renderer windows over CDP and ranks them per
+`AntigravityProfiles` (notch app) enumerates every client's renderer windows over CDP and ranks them per
 conversation before sending anything:
 
 1. the window that already renders that chat (`/c/<id>`),
@@ -73,7 +73,7 @@ The phone sees the clients as status only:
 ## Two profiles in one window
 
 One Electron window cannot hold two Google sessions, so a single window with both accounts is not
-possible without patching Antigravity itself. What the HUD does instead is make the two windows
+possible without patching Antigravity itself. What the notch app does instead is make the two windows
 behave like one surface: identical project and chat lists, the same color labels in every client's
 windows, and routing that keeps
 each chat in the window it already lives in.

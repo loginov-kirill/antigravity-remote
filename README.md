@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="docs/assets/app-icon.png" alt="Antigravity Remote Icon" width="128" height="128" />
+  <img src="docs/assets/app-icon.png" alt="Showcaller Icon" width="128" height="128" />
 
-  <h1>Antigravity Remote</h1>
+  <h1>Showcaller</h1>
   <p><strong>Native iOS, Apple Watch, Dynamic Island &amp; macOS Notch Mission Control for Google Antigravity and Claude Code</strong></p>
 
   <p>
@@ -12,13 +12,19 @@
   </p>
 
   <p>
-    <a href="#why-antigravity-remote">Why We Built This</a> ·
+    <a href="#why-showcaller">Why We Built This</a> ·
     <a href="#native-screenshots">Screenshots</a> ·
     <a href="#architecture--security">Architecture &amp; Zero-QR Crypto</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="docs/ARCHITECTURE_AND_ENGINEERING.md">Systems Deep Dive</a>
   </p>
 </div>
+
+> Showcaller used to be called Antigravity Remote. Folders, Xcode targets, bundle identifiers, app
+> files and this repository keep their old names, because installed apps, their permissions and their
+> saved settings are tied to them. `antigravity-hud` is Showcaller Notch, the app in the notch of the
+> Mac. `antigravity-watch` holds the iPhone and Watch apps. `agent-pod` is the cockpit, a window on
+> the Mac and a web page on the phone.
 
 ---
 
@@ -33,15 +39,15 @@
 
 ---
 
-## Why Antigravity Remote?
+## Why Showcaller?
 
 When you orchestrate **10+ parallel autonomous coding agents** in **Google Antigravity** (`Gemini 4 Carbon`, `Neon`, `Helium`, `/goal`, and subagent swarms) and in **Claude Code**, your bottleneck shifts from writing code to **human-in-the-loop steering away from your desk**: answering `ask_question` prompts, approving tool permissions and plans, reviewing diffs, unblocking terminal errors, and checking localhost dev previews on the go.
 
 Browser-based QR remote dashboards break down in real daily mobile usage: mobile Safari tabs get evicted in the background, Cloudflare Quick Tunnel URLs rotate whenever your Mac wakes from sleep, and web wrappers lack Lock Screen Live Activities, Apple Watch haptics, iOS Share Sheet routing, and 120Hz native scrolling.
 
-**Antigravity Remote** is a **100% native Swift / SwiftUI / AppKit / WidgetKit / ActivityKit / WatchKit** companion ecosystem (~86,000 LOC of Swift, zero Electron, no third-party relay carrying your prompts):
+**Showcaller** is a **100% native Swift / SwiftUI / AppKit / WidgetKit / ActivityKit / WatchKit** companion ecosystem (~86,000 LOC of Swift, zero Electron, no third-party relay carrying your prompts):
 
-| Capability | Web QR Remote Dashboard | **Antigravity Remote (Native Suite)** |
+| Capability | Web QR Remote Dashboard | **Showcaller (Native Suite)** |
 | :--- | :---: | :---: |
 | **UI Runtime** | Mobile browser tab | **100% Native SwiftUI (`120Hz` ProMotion)** |
 | **Cellular Reconnect After Mac Wake** | Re-scan QR when tunnel URL rotates | **Automatic (`AES-256-GCM` Zero-QR Rendezvous)** |
@@ -83,9 +89,9 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 ### 4. `AntigravityHUD` (macOS 14+ Notch / Menu-Bar App & Encrypted Bridge)
 - **Pixel-Locked MacBook Notch / 4-Edge 3-Status Strip**: Shows live `Running` (blue), `Waiting` (orange), and `Completed` (green) counts in the 38pt menu-bar band (`statusBar + 1`), unfolding an interactive non-activating `NSPanel` drawer on hover without stealing focus.
 - **Zero-Locking, Zero-Polling SQLite WAL Watcher**: Watches `~/.gemini/antigravity/conversation_summaries.db-wal` through kernel file-system events (`O_EVTONLY` + a GCD vnode source over `kqueue`) and only ever opens the store in `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` mode, so it never takes a lock and never wakes up on a timer.
-- **Color Labels Inside Antigravity**: Seven conversation colors in Antigravity's own sidebar and title bar, kept in sync both ways with the phone, the Watch and Pod (newest edit wins). Nothing else in Antigravity's window is changed, and its app files are never touched.
+- **Color Labels Inside Antigravity**: Seven conversation colors in Antigravity's own sidebar and title bar, kept in sync both ways with the phone, the Watch and the cockpit (newest edit wins). Nothing else in Antigravity's window is changed, and its app files are never touched.
 - **Claude Code Engine**: Drives your own installed `claude` CLI over its official `stream-json` + stdio control protocol, so your `CLAUDE.md` files, subscription login, skills, slash commands, hooks, and MCP servers are kept as-is rather than reimplemented. The strip, counters, drawer, and voice hotkeys all follow the selected engine.
-- **Hands Chats To The Cockpit**: Pod (below) owns chats and automations. Clicking a Claude Code chat opens it in the Pod window, and **Open Cockpit** in the menu leads to new chats, accounts, and quotas. The HUD itself stays the status strip, voice, and the bridge for iPhone and Watch.
+- **Hands Chats To The Cockpit**: The cockpit (below) owns chats and automations. Clicking a Claude Code chat opens it in the cockpit window, and **Open Cockpit** in the menu leads to new chats, accounts, and quotas. The notch app itself stays the status strip, voice, and the bridge for iPhone and Watch.
 - **Hands-Free Voice Summon ("Orbit")**: `⌥ Space` global hotkey and zero-CPU Apple Vocal Shortcuts integration with CoreAudio built-in mic routing (keeping AirPods in stereo A2DP) and phonetic project routing (`"in project <name> ..."`). Transcription runs on-device with Parakeet `CoreML` on the Apple Neural Engine by default, falling back to Apple Speech when the model is not installed.
 - **Battery-Aware Sleep Handoff**: On AC power the Mac stays reachable for your phone with the display asleep. On battery it releases the wake assertion after an idle grace window (10 minutes with a cloud fallback configured, 20 without) so a MacBook in a bag sleeps instead of draining, and the phone follows the agents to the cloud.
 - **Multi-Account Client Routing (`agy-profiles`)**: Run several Antigravity Desktop clients side by side, each signed into its own Google account, with one shared `~/.gemini/antigravity` store so projects and chat logs are identical everywhere. Every phone, watch and voice action is ranked across all clients' CDP windows (already-open chat -> same project -> sticky per-chat binding -> primary), so nothing has to be selected or switched by hand. See **[docs/MULTI_CLIENT_PROFILES.md](docs/MULTI_CLIENT_PROFILES.md)**.
@@ -98,12 +104,12 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 - **Same Screens On The Phone**: The daemon binds loopback, and optionally this Mac's Tailscale address, so the phone opens the identical interface with no cloud relay in between. `make pod` serves it, `make pod-pair` prints the link.
 
 ### 6. `cloud-hetzner` (Optional 24/7 Headless Linux Bridge)
-- Runs the official Antigravity CLI on your own headless Ubuntu server and serves the **same** REST + SSE protocol as the Mac HUD, so the unmodified iPhone, Watch, widget, and Share Extension talk to it without knowing the difference.
+- Runs the official Antigravity CLI on your own headless Ubuntu server and serves the **same** REST + SSE protocol as the Mac notch app, so the unmodified iPhone, Watch, widget, and Share Extension talk to it without knowing the difference.
 - Ships a `Dockerfile`, a compose file, a `Caddy` TLS config, `systemd` units, a one-shot Ubuntu bootstrap script, and a test suite. Zero third-party Python dependencies. See **[cloud-hetzner/README.md](cloud-hetzner/README.md)**.
 - Entirely optional. Without it the suite works exactly as before, and the phone simply waits for the Mac.
 
 ### 7. `harness_doctor.py` (Fast Harness Self-Diagnostics)
-- **Zero-Dependency Audit (`make doctor`)**: Checks `language_server_real` and SQLite WAL health, `GEMINI.md`/`AGENTS.md` byte caps (20 KB soft, 24 KB hard), `hooks.json` GUI `PATH` safety, the HUD bridge on `:17389`, a local Ollama if you use one, all configured stdio and remote JSON-RPC MCP servers, and `LaunchAgents`, in a few seconds (`--json`, `--offline`, `--fix-safe`).
+- **Zero-Dependency Audit (`make doctor`)**: Checks `language_server_real` and SQLite WAL health, `GEMINI.md`/`AGENTS.md` byte caps (20 KB soft, 24 KB hard), `hooks.json` GUI `PATH` safety, the notch app bridge on `:17389`, a local Ollama if you use one, all configured stdio and remote JSON-RPC MCP servers, and `LaunchAgents`, in a few seconds (`--json`, `--offline`, `--fix-safe`).
 - **Your Own Checks**: Drop a `harness_doctor_local.py` into `~/.config/agy/` and its checks join the same report. The format is described at the top of `harness_doctor.py`.
 
 ### 8. Build & Release Tooling
@@ -126,9 +132,9 @@ Read the full deep dive in **[docs/ARCHITECTURE_AND_ENGINEERING.md](docs/ARCHITE
 
 ## Quick Start
 
-### 1. Install the macOS HUD + Bridge
+### 1. Install the Notch App + Bridge
 
-Requirements: macOS 14.0+ on Apple Silicon (the HUD is built `arm64`-only), a Swift toolchain from
+Requirements: macOS 14.0+ on Apple Silicon (the notch app is built `arm64`-only), a Swift toolchain from
 Xcode or the Command Line Tools (`xcode-select --install`), and Google Antigravity installed.
 The Claude Code engine additionally needs the `claude` CLI installed and logged in.
 
@@ -136,9 +142,9 @@ The Claude Code engine additionally needs the `claude` CLI installed and logged 
 curl -fsSL https://raw.githubusercontent.com/loginov-kirill/antigravity-remote/main/scripts/install.sh | bash
 ```
 
-The script checks the Mac, tells you plainly what is missing, builds the HUD, installs
-`/Applications/AntigravityHUD.app`, and launches it. It refuses to replace a HUD that is already
-running, because a running HUD is the parent of the Claude Code sessions it started. Use
+The script checks the Mac, tells you plainly what is missing, builds the notch app, installs
+`/Applications/AntigravityHUD.app`, and launches it. It refuses to replace a notch app that is already
+running, because a running notch app is the parent of the Claude Code sessions it started. Use
 `make -C antigravity-hud restart` for that instead.
 
 From a checkout it builds the checkout; from anywhere else it clones into `~/antigravity-remote`
@@ -161,12 +167,12 @@ There is no App Store build yet, so the phone and Watch apps are built from sour
 1. Open `antigravity-watch/AntigravityWatch.xcodeproj` in Xcode.
 2. In **Signing & Capabilities**, select your Apple Developer / Personal Team for all five targets: `AntigravityRemote`, `AntigravityWidgets`, `AntigravityShare`, `AntigravityWatch`, and `AntigravityWatchWidgets`.
 3. Build and run `-configuration Release` onto your iPhone (and paired Apple Watch).
-4. On iPhone, either pick your Mac automatically under **Discovered Macs on Wi-Fi** (Bonjour) or scan the QR code from `AntigravityHUD` once: future cellular/Wi-Fi transitions and tunnel URL rotations reconnect automatically.
+4. On iPhone, either pick your Mac automatically under **Discovered Macs on Wi-Fi** (Bonjour) or scan the QR code from the notch app once: future cellular/Wi-Fi transitions and tunnel URL rotations reconnect automatically.
 
 On a free personal team an installed build stops launching after 7 days and has to be rebuilt. A
 paid Apple Developer Program membership raises that to a year.
 
-### 3. Optional: the Pod Web Cockpit
+### 3. Optional: the Cockpit
 
 Both runtimes in one window, on this Mac and on the phone. Needs Node 22+.
 
@@ -181,4 +187,4 @@ make pod-pair   # prints the pairing link (it carries a secret token, treat it l
 
 Released under the [MIT License](LICENSE). Built by [Kirill Loginov](https://solotounicorn.com) ([@solotounicorn](https://x.com/solotounicorn)).
 
-*Disclaimer: Antigravity Remote is an independent, community-built open-source companion project and is not affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.*
+*Disclaimer: Showcaller is an independent, community-built open-source companion project and is not affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.*

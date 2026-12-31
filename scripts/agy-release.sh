@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cut a release of Antigravity Remote in one command, instead of hand-editing
+# Cut a release of Showcaller in one command, instead of hand-editing
 # six Info.plist files and a pbxproj and hoping they agree.
 #
 #   ./scripts/agy-release.sh 1.1.0            dry run, prints the full diff
@@ -37,6 +37,8 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
+# The name people read. tests/test_product_name.py keeps it equal to the apps.
+PRODUCT_NAME="Showcaller"
 PBXPROJ="antigravity-watch/AntigravityWatch.xcodeproj/project.pbxproj"
 HUD_PLIST="antigravity-hud/Info.plist"
 CHANGELOG="CHANGELOG.md"
@@ -354,12 +356,12 @@ cat >&2 <<EOF
        git commit -m "chore(release): $VERSION (build $BUILD)"
 
   3. Tag and push.
-       git tag -a v$VERSION -m "Antigravity Remote $VERSION"
+       git tag -a v$VERSION -m "$PRODUCT_NAME $VERSION"
        git push origin main
        git push origin v$VERSION
 
   4. Publish the GitHub release from the changelog section.
        awk '/^## \[$VERSION\]/{f=1;next} /^## /{f=0} f' CHANGELOG.md > /tmp/agy-release-notes.md
-       gh release create v$VERSION --title "Antigravity Remote $VERSION" --notes-file /tmp/agy-release-notes.md
+       gh release create v$VERSION --title "$PRODUCT_NAME $VERSION" --notes-file /tmp/agy-release-notes.md
 EOF
 rule >&2
