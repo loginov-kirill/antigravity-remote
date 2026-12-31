@@ -14,10 +14,31 @@ enum ApprovalTests {
         TestRunner.group("approve: when one tap may answer")
 
         TestRunner.equal("tool permission", approve(["Allow once", "Always allow Bash (make:*) in this project", "Deny"]), yes)
+        TestRunner.equal("file access", approve(["Allow once", "Allow directory access for this session", "Deny"]), yes)
+        TestRunner.equal("every kind of suggestion at once", approve([
+            "Allow once", "Switch to acceptEdits mode for this session", "Allow directory access in this project",
+            "Always allow across all projects", "Deny"
+        ]), yes)
+        TestRunner.equal("permission from the cloud bridge", approve(["Allow once", "Always allow (addRules)", "Always allow (addDirectories)", "Deny"]), yes)
+        TestRunner.equal("ask_permission from the cloud bridge", approve(["Approve", "Deny"]), yes)
+        TestRunner.equal("permission without a way to refuse", approve(["Allow once", "Allow directory access"]), .openChat)
+        TestRunner.equal("wide grant first", approve(["Allow directory access", "Allow once", "Deny"]), .openChat)
         TestRunner.equal("finished plan", approve(["Approve plan (Auto mode)", "Approve plan (Accept file edits)", "Request changes"]), yes)
         TestRunner.equal("plain yes", approve(["Yes", "No"]), yes)
         TestRunner.equal("yes with details", approve(["Yes, deploy (Recommended)", "No, wait"]), yes)
         TestRunner.equal("label with a description", approve(["Proceed (Recommended) · Runs the migration", "Cancel"]), yes)
+
+        for word in ["Да", "Разрешить", "Подтвердить", "Одобрить"] {
+            TestRunner.equal("Russian yes: \(word)", approve([word, "Нет"]), yes)
+        }
+        TestRunner.equal("Russian yes with details", approve(["Да, выкатить", "Отклонить"]), yes)
+        for word in ["Нет", "Отклонить", "Запретить", "Не разрешать"] {
+            TestRunner.equal("Russian no first: \(word)", approve([word, "Да"]), .openChat)
+            TestRunner.check("is a refusal: \(word)", QuestionApproval.isRefusal(word))
+            TestRunner.equal("closes a permission: \(word)", approve(["Allow once", "Allow for this session", word]), yes)
+        }
+        TestRunner.equal("two Russian ways to say yes", approve(["Да, на тесте", "Да, на проде", "Нет"]), .openChat)
+        TestRunner.equal("a Russian word that only starts like yes", approve(["Данные за май", "Данные за июнь"]), .openChat)
 
         TestRunner.equal("region picker", approve(["Falkenstein (fsn1)", "Nuremberg (nbg1)"]), .openChat)
         TestRunner.equal("denial comes first", approve(["Deny", "Allow once"]), .openChat)
@@ -73,6 +94,8 @@ enum ApprovalTests {
         TestRunner.equal("already answered", text(.alreadyAnswered), "This question was already answered")
         TestRunner.equal("offline", text(.unreachable), "Could not reach your Mac, nothing was approved")
         TestRunner.equal("offline skip", text(.unreachable, .skip), "Could not reach your Mac, nothing was skipped")
+        TestRunner.equal("cloud offline", QuestionApproval.message(for: .unreachable, action: .approve, onCloud: true), "Could not reach the cloud, nothing was approved")
+        TestRunner.check("the other computer is not called offline", text(.otherRuntime)?.contains("offline") == false)
         TestRunner.check("only acceptance counts as approved", [
             .alreadyAnswered, .questionChanged, .otherRuntime, .unreachable, .noReply, .failed("x")
         ].allSatisfy { (o: QuestionApproval.Outcome) in !o.isAccepted && text(o) != nil })

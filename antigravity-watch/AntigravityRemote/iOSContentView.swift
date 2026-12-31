@@ -5096,8 +5096,9 @@ struct iOSChatDetailView: View {
         client.outboxMessages(for: chat.id)
     }
 
+    /// Unsent messages that the computer connected now may take. One pinned elsewhere is no news here.
     private var failedOutbox: [OutboxMessage] {
-        chatOutbox.filter { $0.status == .failed }
+        chatOutbox.filter { $0.status == .failed && $0.pin.canRetry(on: client.connectedRuntime) }
     }
 
     private var activeSlashCommands: [WatchSlashCommand] {
@@ -7267,7 +7268,7 @@ struct iOSChatDetailView: View {
             await loadMessages(forceFresh: true)
         } else {
             bannerIsError = true
-            statusBanner = QuestionApproval.message(for: res, action: .answer)
+            statusBanner = QuestionApproval.message(for: res, action: .answer, onCloud: client.isUsingCloudFallback)
             await loadMessages(forceFresh: true)
         }
     }
@@ -7294,7 +7295,7 @@ struct iOSChatDetailView: View {
             await loadMessages(forceFresh: true)
         } else {
             bannerIsError = true
-            statusBanner = QuestionApproval.message(for: res, action: .skip)
+            statusBanner = QuestionApproval.message(for: res, action: .skip, onCloud: client.isUsingCloudFallback)
             await loadMessages(forceFresh: true)
         }
     }
@@ -8049,12 +8050,18 @@ struct iOSChatDetailView: View {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.red)
-                            Text(client.isConnected
-                                 ? "Not sent · back online"
-                                 : "Not sent · \(msg.lastError ?? "Cannot reach Mac")")
+                            Text(OutboxNotice.text(
+                                pinnedTo: msg.unconfirmedRuntime,
+                                reason: msg.lastError,
+                                isConnected: client.isConnected
+                            ))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.red)
-                                .lineLimit(1)
+                                .multilineTextAlignment(.trailing)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if client.canOfferCloud(for: msg) {
+                            SendToCloudButton { sendOutboxToCloud(msg) }
                         }
 
                         HStack(spacing: 6) {
@@ -8131,6 +8138,20 @@ struct iOSChatDetailView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func sendOutboxToCloud(_ msg: OutboxMessage) {
+        Task {
+            beginOptimisticThinking()
+            guard await client.sendOutboxMessageToCloud(id: msg.id) else {
+                clearOptimisticThinking()
+                return
+            }
+            bannerIsError = false
+            statusBanner = "Sent to the cloud"
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            await loadMessages()
         }
     }
 
@@ -15125,6 +15146,34 @@ private struct AGYChatScrollbarOverlay: View {
             }
             .frame(width: 28)
             .accessibilityLabel("Chat scrollbar")
+        }
+    }
+}
+
+/// Sends a message the Mac may already have to the cloud as well, after saying what that can cause.
+private struct SendToCloudButton: View {
+    let send: () -> Void
+    @State private var isAsking = false
+
+    var body: some View {
+        Button {
+            isAsking = true
+        } label: {
+            Label("Send to cloud", systemImage: "cloud")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(AGYTheme.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(AGYTheme.surfaceElevated)
+                .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .alert("Send to the cloud?", isPresented: $isAsking) {
+            Button("Send to cloud", action: send)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(OutboxNotice.cloudWarning)
         }
     }
 }

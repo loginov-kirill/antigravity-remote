@@ -10,6 +10,7 @@ print("fixtures: \(Fixtures.directory)")
 
 PairingTests.run()
 SendDeliveryTests.run()
+OutboxDeliveryTests.run()
 RequestSignatureTests.run()
 SnapshotOrderTests.run()
 StatusDecodingTests.run()

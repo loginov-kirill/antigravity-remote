@@ -99,9 +99,19 @@ struct OutboxMessage: Codable, Identifiable, Equatable {
     let forceSend: Bool
     /// Set when the last attempt may have arrived there without an answer. A retry stays with it.
     var unconfirmedRuntime: BridgeRuntime?
+    /// Replaces `id` as the key once the person chose to send the message to the cloud as well.
+    var sendKey: String?
+
+    var pin: OutboxPin {
+        get { OutboxPin(key: sendKey ?? id.uuidString, runtime: unconfirmedRuntime) }
+        set {
+            sendKey = newValue.key == id.uuidString ? nil : newValue.key
+            unconfirmedRuntime = newValue.runtime
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, chatId, projectId, text, attachments, createdAt, status, lastError, forceSend, unconfirmedRuntime
+        case id, chatId, projectId, text, attachments, createdAt, status, lastError, forceSend, unconfirmedRuntime, sendKey
     }
 
     init(
@@ -138,6 +148,7 @@ struct OutboxMessage: Codable, Identifiable, Equatable {
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         self.forceSend = try c.decodeIfPresent(Bool.self, forKey: .forceSend) ?? false
         self.unconfirmedRuntime = try c.decodeIfPresent(BridgeRuntime.self, forKey: .unconfirmedRuntime)
+        self.sendKey = try c.decodeIfPresent(String.self, forKey: .sendKey)
     }
 }
 
@@ -5758,7 +5769,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                var loaded = try? JSONDecoder().decode([OutboxMessage].self, from: data) {
                 for idx in loaded.indices where loaded[idx].status == .sending {
                     loaded[idx].status = .failed
-                    loaded[idx].lastError = "Send interrupted"
+                    loaded[idx].lastError = loaded[idx].unconfirmedRuntime == nil ? "Send interrupted" : OutboxNotice.interrupted
                     outboxChanged = true
                 }
                 loadedOutbox = loaded
@@ -6213,10 +6224,40 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         return await attemptSendOutboxMessage(id: id)
     }
 
+    var connectedRuntime: BridgeRuntime { isUsingCloudFallback ? .cloud : .mac }
+
+    func canOfferCloud(for message: OutboxMessage) -> Bool {
+        message.pin.offersCloud(
+            isCloudAllowed: isCloudFallbackAllowed,
+            isConnectedToMac: isConnected && !isUsingCloudFallback
+        )
+    }
+
+    /// The person decided not to wait for the Mac, knowing that it may have the message already.
+    @discardableResult
+    func sendOutboxMessageToCloud(id: UUID) async -> Bool {
+        guard let idx = outboxMessages.firstIndex(where: { $0.id == id }),
+              outboxMessages[idx].status == .failed else { return false }
+        let before = outboxMessages[idx].pin
+        let cloudPin = OutboxPin.forCloud()
+        outboxMessages[idx].pin = cloudPin
+        outboxMessages[idx].status = .sending
+        outboxMessages[idx].lastError = nil
+        persistOutboxToDisk()
+        if await deliverOutboxMessage(id: id, pinnedTo: .cloud, isFirstTryOfPin: true) { return true }
+        guard let after = outboxMessages.firstIndex(where: { $0.id == id }) else { return false }
+        outboxMessages[after].pin = before.afterFailedCloudSend(
+            cloudPin: cloudPin,
+            cloudMayHaveIt: outboxMessages[after].unconfirmedRuntime == .cloud
+        )
+        persistOutboxToDisk()
+        return false
+    }
+
     @discardableResult
     func retryAllFailedOutboxMessages(for chatId: String) async -> Int {
         let ids = outboxMessages
-            .filter { $0.chatId == chatId && $0.status == .failed }
+            .filter { $0.chatId == chatId && $0.status == .failed && $0.pin.canRetry(on: connectedRuntime) }
             .map(\.id)
         var sentCount = 0
         for id in ids {
@@ -6251,13 +6292,22 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         // If the app dies during the attempt, this is where the message may have arrived.
-        setOutboxRuntime(id: id, msg.unconfirmedRuntime ?? (isUsingCloudFallback ? .cloud : .mac))
+        setOutboxRuntime(id: id, msg.unconfirmedRuntime ?? connectedRuntime)
+        return await deliverOutboxMessage(id: id, pinnedTo: msg.unconfirmedRuntime)
+    }
+
+    /// `pinnedTo` is the only runtime to try. `isFirstTryOfPin` means nothing was sent there yet, so a
+    /// failure to connect leaves no doubt behind.
+    private func deliverOutboxMessage(id: UUID, pinnedTo: BridgeRuntime?, isFirstTryOfPin: Bool = false) async -> Bool {
+        guard let msg = outboxMessages.first(where: { $0.id == id }) else { return false }
+        let key = msg.pin.key
 
         if !msg.attachments.isEmpty {
             var allOK = true
             var lastErr: String?
-            var runtime = msg.unconfirmedRuntime
-            var isUnconfirmed = runtime != nil
+            var runtime = pinnedTo
+            let wasInDoubt = pinnedTo != nil && !isFirstTryOfPin
+            var isUnconfirmed = wasInDoubt
             for (index, ref) in msg.attachments.enumerated() {
                 guard let data = loadAttachmentData(for: ref), !data.isEmpty else {
                     allOK = false
@@ -6265,7 +6315,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     break
                 }
                 let isLast = (index == msg.attachments.count - 1)
-                let action = SendAction(key: "\(msg.id.uuidString).\(index)", onlyRuntime: runtime, isUnconfirmed: isUnconfirmed)
+                let action = SendAction(key: "\(key).\(index)", onlyRuntime: runtime, isUnconfirmed: wasInDoubt)
                 let res = await uploadFile(
                     chatId: msg.chatId,
                     projectId: msg.projectId,
@@ -6295,9 +6345,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         } else {
             let action = SendAction(
-                key: msg.id.uuidString,
-                onlyRuntime: msg.unconfirmedRuntime,
-                isUnconfirmed: msg.unconfirmedRuntime != nil
+                key: key,
+                onlyRuntime: pinnedTo,
+                isUnconfirmed: pinnedTo != nil && !isFirstTryOfPin
             )
             let res = await sendMessage(
                 chatId: msg.chatId,
@@ -6873,20 +6923,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         questionId: String?,
         shownOnCloud: Bool?
     ) async -> QuestionApproval.Outcome {
-        // A read that is safe to repeat finds the address that works right now. The answer itself must
-        // not be retried on a second address, the first one may already have delivered it.
-        guard let ping = await performActionWithCloudFailover(
-            pathAndQuery: "/api/ping",
-            method: "GET",
-            contentType: nil,
-            timeout: 6.0,
-            allowCloudFallback: false
-        ), ping.http.statusCode == 200,
-              let liveURL = ping.http.url?.absoluteString, liveURL.hasSuffix("/api/ping"),
-              let url = URL(string: "\(liveURL.dropLast("/api/ping".count))/api/chat/\(chatId)/answer") else {
+        guard let live = await reachableBaseForAnswer(shownOnCloud: shownOnCloud),
+              let url = URL(string: "\(live.base)/api/chat/\(chatId)/answer") else {
             return .unreachable
         }
-        if let shownOnCloud, shownOnCloud != ping.usedCloud { return .otherRuntime }
+        if let shownOnCloud, shownOnCloud != live.isCloud { return .otherRuntime }
 
         let answersArray: [[String: Any]] = answers.map { item in
             [
@@ -6919,6 +6960,29 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         } catch {
             return QuestionApproval.outcome(forTransportError: error)
         }
+    }
+
+    /// A read that is safe to repeat finds the address that works right now. The answer itself must
+    /// not be retried on a second address, the first one may already have delivered it.
+    private func reachableBaseForAnswer(shownOnCloud: Bool?) async -> (base: String, isCloud: Bool)? {
+        let path = "/api/ping"
+        if shownOnCloud == true {
+            // After a cold launch the app does not know yet that it was on the cloud, so ask it directly.
+            let cloud = cloudBaseURLString
+            guard !cloud.isEmpty, let url = URL(string: cloud + path),
+                  let (_, response) = try? await session.data(for: makeRequest(url: url, timeout: 6.0)),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return (cloud, true)
+        }
+        guard let ping = await performActionWithCloudFailover(
+            pathAndQuery: path,
+            method: "GET",
+            contentType: nil,
+            timeout: 6.0,
+            allowCloudFallback: false
+        ), ping.http.statusCode == 200,
+              let liveURL = ping.http.url?.absoluteString, liveURL.hasSuffix(path) else { return nil }
+        return (String(liveURL.dropLast(path.count)), ping.usedCloud)
     }
 
     func openOnMac(chatId: String, projectId: String) async {
@@ -8862,7 +8926,7 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
             questionId: questionId,
             shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
         )
-        if let message = QuestionApproval.message(for: outcome, action: .approve) {
+        if let message = QuestionApproval.message(for: outcome, action: .approve, onCloud: content.userInfo["shownOnCloud"] as? Bool == true) {
             reportUnansweredQuestion(chatId: chatId, content: content, message: message)
         }
     }
@@ -8881,7 +8945,7 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
             questionId: questionId,
             shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
         )
-        if let message = QuestionApproval.message(for: outcome, action: .skip) {
+        if let message = QuestionApproval.message(for: outcome, action: .skip, onCloud: content.userInfo["shownOnCloud"] as? Bool == true) {
             reportUnansweredQuestion(chatId: chatId, content: content, message: message)
         }
     }
@@ -8891,8 +8955,10 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
         let info = content.userInfo
         let questionId = QuestionApproval.ShownQuestion(userInfo: info).questionId
         let hasError = (info["errorText"] as? String)?.isEmpty == false
+        let onCloud = info["shownOnCloud"] as? Bool == true
+        let action = onCloud ? SendAction(onlyRuntime: .cloud) : nil
         guard (info["type"] as? String) == "waiting", questionId != nil || !hasError else {
-            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText, action: action)
             return
         }
         let outcome = await self.answerQuestion(
@@ -8904,10 +8970,10 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
         )
         if questionId == nil, case .failed = outcome {
             // An older bridge without ids, where the chat waits with no dialog to fill in.
-            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText, action: action)
             return
         }
-        if let message = QuestionApproval.message(for: outcome, action: .answer) {
+        if let message = QuestionApproval.message(for: outcome, action: .answer, onCloud: content.userInfo["shownOnCloud"] as? Bool == true) {
             // The typed text comes back in the notice, so nothing the person wrote is lost.
             reportUnansweredQuestion(chatId: chatId, content: content, message: "\(message)\nYour reply: \(replyText)")
         }

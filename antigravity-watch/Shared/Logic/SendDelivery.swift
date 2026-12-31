@@ -21,6 +21,21 @@ public enum SendOutcome: Sendable {
     case unconfirmed
 }
 
+/// What to say when a message may have arrived somewhere.
+public enum SendDoubt {
+    private static let core = "may already have this message"
+
+    /// `reachedNow` is false when the doubt is left over from an earlier try and this one got nowhere.
+    public static func text(_ runtime: BridgeRuntime, reachedNow: Bool) -> String {
+        let place = runtime == .mac ? "Your Mac" : "The cloud"
+        if reachedNow { return "\(place) \(core). Check the chat before sending it again." }
+        let target = runtime == .mac ? "your Mac" : "the cloud"
+        return "Cannot reach \(target) now. It \(core) from an earlier try, check the chat first."
+    }
+
+    static func isExplained(in text: String) -> Bool { text.contains(core) }
+}
+
 /// One tap on Send, however many requests it takes. Used by one task at a time.
 public final class SendAction: @unchecked Sendable {
     public static let headerField = "Idempotency-Key"
@@ -31,6 +46,8 @@ public final class SendAction: @unchecked Sendable {
     /// The runtime that gave the final answer.
     public private(set) var answeredBy: BridgeRuntime?
     public private(set) var isUnconfirmed: Bool
+    /// False while the doubt comes only from an earlier try.
+    private var reachedNow = false
     fileprivate var fingerprint: String?
 
     /// `key` is `<action>` or `<action>.<part>`. The servers forget all parts of an action when one
@@ -53,6 +70,7 @@ public final class SendAction: @unchecked Sendable {
         case .unconfirmed:
             onlyRuntime = runtime
             isUnconfirmed = true
+            reachedNow = true
         case .notDelivered:
             break
         }
@@ -61,8 +79,7 @@ public final class SendAction: @unchecked Sendable {
     /// Shaped like a server error, so every caller shows it without a special case.
     public var unconfirmedAnswer: (data: Data, http: HTTPURLResponse)? {
         guard isUnconfirmed, let onlyRuntime else { return nil }
-        let place = onlyRuntime == .mac ? "Your Mac" : "The cloud"
-        let body = ["ok": false, "error": "\(place) may already have this message. Check the chat before sending it again."] as [String: Any]
+        let body = ["ok": false, "error": SendDoubt.text(onlyRuntime, reachedNow: reachedNow)] as [String: Any]
         guard let data = try? JSONSerialization.data(withJSONObject: body),
               let url = URL(string: "http://localhost/"),
               let http = HTTPURLResponse(url: url, statusCode: 504, httpVersion: nil, headerFields: nil) else { return nil }

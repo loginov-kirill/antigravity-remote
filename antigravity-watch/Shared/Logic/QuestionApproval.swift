@@ -22,7 +22,7 @@ public enum QuestionApproval {
               let first = options.first, isAffirmative(first) else { return .openChat }
         // "Yes, on staging" next to "Yes, on production" is a choice, not an approval.
         let rivals = options.dropFirst().filter(isAffirmative)
-        guard rivals.isEmpty || isPlanApproval(options) else { return .openChat }
+        guard rivals.isEmpty || isPlanApproval(options) || isToolPermission(options) else { return .openChat }
         return .submit(questionId: id, optionIndex: approveOptionIndex)
     }
 
@@ -34,20 +34,42 @@ public enum QuestionApproval {
     }
 
     /// Verbs that mean yes whatever follows them ("Approve", "Allow once", "Yes, deploy").
-    private static let approvingWords: Set<String> = ["approve", "approved", "allow", "yes", "confirm", "ok", "okay"]
+    private static let approvingWords: Set<String> = [
+        "approve", "approved", "allow", "yes", "confirm", "ok", "okay",
+        "да", "разрешить", "подтвердить", "одобрить"
+    ]
+    private static let refusingWords: Set<String> = [
+        "deny", "no", "reject", "decline", "refuse", "don't", "don\u{2019}t",
+        "нет", "отклонить", "запретить", "не"
+    ]
     /// Verbs that mean yes only on their own: "Continue with Postgres" picks a database.
     private static let approvingPhrases: Set<String> = [
         "accept", "continue", "proceed", "go ahead", "do it", "looks good", "lgtm", "run it", "ship it"
     ]
 
     static func isAffirmative(_ option: String) -> Bool {
+        let words = labelWords(option)
+        guard let first = words.first else { return false }
+        return approvingWords.contains(first) || approvingPhrases.contains(words.joined(separator: " "))
+    }
+
+    static func isRefusal(_ option: String) -> Bool {
+        labelWords(option).first.map(refusingWords.contains) ?? false
+    }
+
+    private static func labelWords(_ option: String) -> [String] {
         // Claude Code options read "Label · description", and agents like to mark one as recommended.
         let label = (option.components(separatedBy: " · ").first ?? option)
             .lowercased()
             .replacingOccurrences(of: "(recommended)", with: "")
-        let words = label.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "\u{2019}" }.map(String.init)
-        guard let first = words.first else { return false }
-        return approvingWords.contains(first) || approvingPhrases.contains(words.joined(separator: " "))
+        return label.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "\u{2019}" }.map(String.init)
+    }
+
+    /// Both bridges word a tool permission as "Allow once", up to three wider grants such as
+    /// "Allow directory access for this session", then "Deny". The first one grants this call only.
+    private static func isToolPermission(_ options: [String]) -> Bool {
+        guard let first = options.first, let last = options.last, options.count >= 2 else { return false }
+        return labelWords(first) == ["allow", "once"] && isRefusal(last)
     }
 
     /// The bridge words a finished plan as two ways to approve it plus "Request changes".
@@ -110,8 +132,9 @@ public enum QuestionApproval {
         case approve, skip, answer
     }
 
-    /// `nil` for an accepted answer, a short plain line for everything else.
-    public static func message(for outcome: Outcome, action: Action) -> String? {
+    /// `nil` for an accepted answer, a short plain line for everything else. `onCloud` is where the
+    /// answer was meant to go.
+    public static func message(for outcome: Outcome, action: Action, onCloud: Bool = false) -> String? {
         let nothingDone: String
         switch action {
         case .approve: nothingDone = "nothing was approved"
@@ -122,9 +145,9 @@ public enum QuestionApproval {
         case .accepted: return nil
         case .alreadyAnswered: return "This question was already answered"
         case .questionChanged: return "The agent is asking something else now, \(nothingDone)"
-        case .otherRuntime: return "This question came from another computer that is offline now, \(nothingDone)"
-        case .unreachable: return "Could not reach your Mac, \(nothingDone)"
-        case .noReply: return "Your Mac did not reply. Check the chat before you try again"
+        case .otherRuntime: return "This question came from a different computer than the one connected now, \(nothingDone)"
+        case .unreachable: return "Could not reach \(onCloud ? "the cloud" : "your Mac"), \(nothingDone)"
+        case .noReply: return "\(onCloud ? "The cloud" : "Your Mac") did not reply. Check the chat before you try again"
         case .failed(let reason): return reason
         }
     }
