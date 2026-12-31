@@ -2259,7 +2259,7 @@ struct iOSContentView: View {
             .modifier(WalkAndTalkCockpitSheetPresenter())
             .sheet(isPresented: $showQRScanner) {
                 QRScannerSheet { scanned in
-                    _ = client.applyPairingString(scanned)
+                    _ = client.applyPairingString(scanned, origin: .scannedInApp)
                 }
             }
             .sheet(isPresented: $showPairingSheet) {
@@ -11361,7 +11361,7 @@ struct iOSSettingsView: View {
             }
             .sheet(isPresented: $showScanner) {
                 QRScannerSheet { scanned in
-                    let res = client.applyPairingString(scanned)
+                    let res = client.applyPairingString(scanned, origin: .scannedInApp)
                     draftHost = client.hostAddress
                     draftRemoteURL = client.remoteURL
                     draftToken = client.authToken
@@ -12212,7 +12212,7 @@ struct iOSPairingView: View {
         }
         .sheet(isPresented: $showScanner) {
             QRScannerSheet { scanned in
-                applyPairingText(scanned)
+                applyPairingText(scanned, origin: .scannedInApp)
             }
         }
         .onAppear {
@@ -12395,7 +12395,7 @@ struct iOSPairingView: View {
                 .background(AGYTheme.surfaceElevated)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             Button("Connect") {
-                applyPairingText(pastedLink)
+                applyPairingText(pastedLink, origin: .typedInApp)
             }
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(AGYTheme.accent)
@@ -12468,10 +12468,10 @@ struct iOSPairingView: View {
     }
 
     /// Applies a scanned QR payload or a pasted pairing link, then reports whether the Mac answered.
-    private func applyPairingText(_ raw: String) {
+    private func applyPairingText(_ raw: String, origin: PairingOrigin) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isConnecting else { return }
-        let result = client.applyPairingString(trimmed)
+        let result = client.applyPairingString(trimmed, origin: origin)
         feedbackIsError = !result.ok
         feedback = result.message
         guard result.ok else { return }

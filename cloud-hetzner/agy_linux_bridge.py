@@ -41,7 +41,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -5983,6 +5983,78 @@ CLOUD_VOICE_TRANSCRIBER = CloudVoiceTranscriber()
 # Unified Bridge Application & Asyncio HTTP/SSE Server
 # ---------------------------------------------------------------------------
 
+HttpResult = Tuple[int, str, bytes, str, Optional[str], Optional[str]]
+
+
+class IdempotencyLedger:
+    """Remembers recent `Idempotency-Key` values, so a send that the phone repeats runs once.
+
+    Mirrors `antigravity-hud/src/BridgeRequestGuard.swift`: a repeat gets the first result, also while
+    the first is still running, and only successful results are kept, so Retry after a failure runs
+    again. The Mac keeps its own ledger. A message that reached both runtimes cannot be recognized
+    here, which is why the client never sends an unconfirmed message to the other one.
+    """
+
+    def __init__(self, lifetime: float = 600.0, capacity: int = 256, clock: Callable[[], float] = time.monotonic) -> None:
+        self.lifetime = lifetime
+        self.capacity = capacity
+        self._clock = clock
+        # id -> [action, future, finished_at or None], oldest first.
+        self._entries: Dict[str, List[Any]] = {}
+
+    @staticmethod
+    def scope(method: str, path: str, key: str) -> Optional[Tuple[str, str]]:
+        """`(id, action)`, or `None` without a usable key, which is every older app build."""
+        if method != "POST" or not 8 <= len(key) <= 128 or not all(0x20 < ord(c) < 0x7F for c in key):
+            return None
+        return f"{path}\n{key}", key.split(".", 1)[0]
+
+    @staticmethod
+    def is_success(result: HttpResult) -> bool:
+        if not 200 <= result[0] < 300:
+            return False
+        try:
+            obj = json.loads(result[2])
+        except ValueError:
+            return True
+        return not (isinstance(obj, dict) and obj.get("ok") is False)
+
+    async def run(self, scope: Tuple[str, str], operation: Callable[[], Awaitable[HttpResult]]) -> HttpResult:
+        entry_id, action = scope
+        now = self._clock()
+        self._entries = {k: e for k, e in self._entries.items() if e[2] is None or now - e[2] < self.lifetime}
+        known = self._entries.get(entry_id)
+        if known is not None:
+            return await asyncio.shield(known[1])
+
+        future: "asyncio.Future[HttpResult]" = asyncio.get_running_loop().create_future()
+        entry: List[Any] = [action, future, None]
+        self._entries[entry_id] = entry
+        try:
+            result = await operation()
+        except BaseException as exc:
+            self._forget(entry_id, action)
+            failure = exc if isinstance(exc, Exception) else RuntimeError("The first request was interrupted")
+            future.set_exception(failure)
+            future.exception()  # Nobody may be waiting, and that is fine.
+            raise
+        if self.is_success(result):
+            entry[2] = self._clock()
+            finished = sorted((e[2], k) for k, e in self._entries.items() if e[2] is not None)
+            for _, oldest in finished[: max(0, len(self._entries) - self.capacity)]:
+                del self._entries[oldest]
+        else:
+            self._forget(entry_id, action)
+        future.set_result(result)
+        return result
+
+    def _forget(self, entry_id: str, action: str) -> None:
+        """A failed last file also spends the files staged before it, so a retry stages them again."""
+        self._entries = {
+            k: e for k, e in self._entries.items() if k != entry_id and (e[0] != action or e[2] is None)
+        }
+
+
 class AntigravityLinuxBridge:
     """Implements the full `WatchBridgeServer.swift` REST + SSE API on Linux."""
 
@@ -6006,6 +6078,7 @@ class AntigravityLinuxBridge:
             inspector=self.inspector,
             on_state_change=self.schedule_sse_broadcast,
         )
+        self._send_ledger = IdempotencyLedger()
         self._staged_claude_new_uploads: List[str] = []
         self._staged_claude_chat_uploads: Dict[str, List[str]] = {}
         self.status_seq: int = 0
@@ -6927,6 +7000,27 @@ class AntigravityLinuxBridge:
     # -----------------------------------------------------------------------
     # HTTP Request Router
     # -----------------------------------------------------------------------
+
+    async def route_http_once(
+        self,
+        method: str,
+        path: str,
+        query: Dict[str, str],
+        headers: Dict[str, str],
+        body: bytes,
+        peer_ip: str,
+    ) -> HttpResult:
+        """`route_http`, but a repeated send gets the first result, see `IdempotencyLedger`."""
+
+        async def operation() -> HttpResult:
+            return await self.route_http(
+                method=method, path=path, query=query, headers=headers, body=body, peer_ip=peer_ip
+            )
+
+        scope = IdempotencyLedger.scope(method, path, headers.get("idempotency-key", ""))
+        if scope is None or not self._is_authorized(headers, query, peer_ip):
+            return await operation()
+        return await self._send_ledger.run(scope, operation)
 
     async def route_http(
         self,
@@ -8020,7 +8114,7 @@ class AntigravityLinuxBridge:
                 keep_alive = not wants_close
 
                 try:
-                    code, st_text, resp_body, ctype, etag, cache_ctrl = await self.route_http(
+                    code, st_text, resp_body, ctype, etag, cache_ctrl = await self.route_http_once(
                         method=method,
                         path=path,
                         query=query,

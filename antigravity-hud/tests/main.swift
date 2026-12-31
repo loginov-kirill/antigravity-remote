@@ -14,5 +14,6 @@ ClaudeCodeStatusTests.run()
 FeedAndSyncTests.run()
 AssistantTurnTests.run()
 InjectedScriptTests.run()
+BridgeRequestTests.run()
 
 TestRunner.summarize()

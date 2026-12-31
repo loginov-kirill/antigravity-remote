@@ -52,6 +52,7 @@ from agy_bridge_crypto import (  # noqa: E402
 from agy_linux_bridge import (  # noqa: E402
     AntigravityLinuxBridge,
     BridgeConfig,
+    IdempotencyLedger,
     LiveClaudeSession,
     is_internal_cli_diagnostic,
     utc_now_iso,
@@ -834,6 +835,40 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         msgs2 = json.loads(m_body2)["messages"]
         self.assertEqual(len(msgs2), 4)
         self.assertIn("turn 2: Second turn on warm stdin", msgs2[-1]["text"])
+
+    async def test_repeated_send_with_one_key_creates_one_chat(self) -> None:
+        body = json.dumps({"projectId": "proj-demo-uuid", "text": "Only once please"}).encode("utf-8")
+        original = self.bridge.sessions.create_chat
+        calls: List[str] = []
+
+        async def slow_create(**kwargs: Any) -> Dict[str, Any]:
+            calls.append(kwargs["text"])
+            await asyncio.sleep(0.3)
+            return await original(**kwargs)
+
+        self.bridge.sessions.create_chat = slow_create  # type: ignore[method-assign]
+
+        async def post(key: Optional[str], auth: bool = True) -> Tuple[int, Dict[str, Any]]:
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Idempotency-Key"] = key
+            code, _, raw = await self._http("/api/chat/new", method="POST", body=body, headers=headers, auth=auth)
+            return code, json.loads(raw)
+
+        # The second copy arrives while the first is still running, the third after it.
+        first, second = await asyncio.gather(post("key-0001"), post("key-0001"))
+        third = await post("key-0001")
+        self.assertEqual(first[0], 200)
+        self.assertEqual(first[1]["chatId"], second[1]["chatId"])
+        self.assertEqual(first[1]["chatId"], third[1]["chatId"])
+        self.assertEqual(len(calls), 1)
+
+        # A stored result is never handed to someone without the token.
+        self.assertEqual((await post("key-0001", auth=False))[0], 401)
+
+        # Another key, and an older app without one, start their own chats.
+        self.assertNotEqual((await post("key-0002"))[1]["chatId"], first[1]["chatId"])
+        self.assertNotEqual((await post(None))[1]["chatId"], (await post(None))[1]["chatId"])
 
     async def test_queue_force_send_and_stop(self) -> None:
         _, _, body = await self._http(
@@ -2055,6 +2090,64 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["transcribedOnly"])
         self.assertEqual(payload["text"], "Проверь все ветки и выкатывай прод.")
+
+
+class IdempotencyLedgerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.now = 0.0
+        self.ledger = IdempotencyLedger(lifetime=600.0, capacity=3, clock=lambda: self.now)
+        self.runs: List[str] = []
+
+    async def _send(self, key: str, ok: bool = True) -> Any:
+        async def operation() -> Any:
+            self.runs.append(key)
+            return (200 if ok else 500, "", json.dumps({"ok": ok, "run": len(self.runs)}).encode(), "", None, None)
+
+        scope = IdempotencyLedger.scope("POST", "/api/chat/new", key)
+        assert scope is not None
+        return await self.ledger.run(scope, operation)
+
+    async def test_result_is_kept_for_ten_minutes(self) -> None:
+        first = await self._send("key-0001")
+        self.now = 599.0
+        self.assertEqual(await self._send("key-0001"), first)
+        self.now = 601.0
+        self.assertNotEqual(await self._send("key-0001"), first)
+
+    async def test_failure_runs_again_and_stages_files_again(self) -> None:
+        await self._send("message1.0")
+        await self._send("message1.1", ok=False)
+        await self._send("message1.0")
+        await self._send("message1.1")
+        self.assertEqual(self.runs, ["message1.0", "message1.1", "message1.0", "message1.1"])
+
+    async def test_memory_is_bounded(self) -> None:
+        for i in range(6):
+            self.now += 1
+            await self._send(f"key-000{i}")
+        self.assertEqual(len(self.ledger._entries), 3)
+        await self._send("key-0005")
+        self.assertEqual(len(self.runs), 6)
+
+    async def test_waiting_copy_hears_about_an_exception(self) -> None:
+        release = asyncio.Event()
+
+        async def broken() -> Any:
+            await release.wait()
+            raise ValueError("boom")
+
+        scope = ("id", "action")
+        tasks = [asyncio.create_task(self.ledger.run(scope, broken)) for _ in range(2)]
+        await asyncio.sleep(0)
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertTrue(all(isinstance(r, ValueError) for r in results))
+        self.assertEqual(self.ledger._entries, {})
+
+    def test_requests_without_a_usable_key_are_left_alone(self) -> None:
+        self.assertIsNone(IdempotencyLedger.scope("POST", "/api/chat/new", ""))
+        self.assertIsNone(IdempotencyLedger.scope("GET", "/api/status", "key-0001"))
+        self.assertIsNone(IdempotencyLedger.scope("POST", "/api/chat/new", "x" * 129))
 
 
 if __name__ == "__main__":

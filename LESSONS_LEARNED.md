@@ -630,3 +630,10 @@
   - Until that reload, keep the old store functions (`__agyHudSubColors`, `__agyHudGetAutoCfg` and the rest) defined. The rewritten bundle calls them from React hooks.
   - Done state never went through Antigravity's window. It lives in the HUD's `UserDefaults` and travels over `/api/status` and `POST /api/chat/{id}/done`.
   - The page at `GET /` is public and may sit behind a tunnel. Keep tokens and LAN, tailnet and Pod addresses out of it. `/api/pairing-link` answers only non-loopback requests, because loopback needs no token and CORS is open, so any local web page could read it.
+
+## 61. Pairing Links That Redirect the Token & Messages Sent Twice (`PairingLink.swift`, `SendDelivery.swift`, `BridgeRequestGuard.swift`, `agy_linux_bridge.py`)
+- **Symptoms:** Any `antigravity-remote://pair` link could silently point the app at another host, which then received the stored token. A slow Mac could run a message that the phone had already repeated over the tunnel or the Cloud after a timeout.
+- **Rules for Future Changes:**
+  - Change hosts or tokens only through `PairingPolicy.decide(link, origin:, current:)`. Never assign them straight from a URL.
+  - Give each user action one `SendAction` and reuse it for every route and retry. A timeout after the request was fully sent means "unknown", so never move that message to the other runtime.
+  - Put such rules in `antigravity-watch/Shared/Logic` (Foundation and CryptoKit only) and cover them with `make test-apps`.

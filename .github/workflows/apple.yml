@@ -55,6 +55,8 @@ jobs:
       - name: Pure-logic test suite (Swift)
         working-directory: antigravity-hud
         run: make test
+      - name: iPhone and Watch logic tests (Swift)
+        run: make test-apps
       - name: Cockpit Mac shell tests (Swift)
         run: make -C agent-pod/apps/desktop test
       - name: Compile AntigravityHUD.app

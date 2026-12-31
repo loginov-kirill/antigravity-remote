@@ -193,43 +193,11 @@ public struct SharedBridgeCredentials: Codable, Equatable, Sendable {
     }
 
     public static func isTailscaleMeshEndpoint(_ raw: String) -> Bool {
-        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !lower.isEmpty else { return false }
-        let hostPart: String
-        if let comps = URLComponents(string: lower.contains("://") ? lower : "http://\(lower)"),
-           let h = comps.host {
-            hostPart = h
-        } else {
-            hostPart = String(lower.split(separator: ":").first ?? "")
-        }
-        if hostPart.hasSuffix(".ts.net") { return true }
-        let octets = hostPart.split(separator: ".").compactMap { Int($0) }
-        if octets.count == 4, octets[0] == 100, octets[1] >= 64, octets[1] <= 127 {
-            return true
-        }
-        return false
+        BridgeEndpoint.isTailscaleMeshEndpoint(raw)
     }
 
     public static func normalizedBaseURL(from raw: String, defaultHTTPS: Bool = false) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        if trimmed.isEmpty { return "" }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return trimmed
-        }
-        if defaultHTTPS {
-            let lower = trimmed.lowercased()
-            let looksLocal = lower.hasPrefix("127.")
-                || lower.hasPrefix("localhost")
-                || lower.hasPrefix("192.168.")
-                || lower.hasPrefix("10.")
-                || lower.contains(".local")
-                || isTailscaleMeshEndpoint(lower)
-            return looksLocal ? "http://\(trimmed)" : "https://\(trimmed)"
-        }
-        return "http://\(trimmed)"
+        BridgeEndpoint.normalizedBaseURL(from: raw, defaultHTTPS: defaultHTTPS)
     }
 
     public var lanBaseURL: String { Self.normalizedBaseURL(from: hostAddress) }
@@ -1118,14 +1086,6 @@ public enum SharedBridgeAPI {
         return URLSession(configuration: cfg)
     }()
 
-    private static func isEncryptedOrLoopbackOrMeshURL(_ url: URL) -> Bool {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "https" { return true }
-        let host = url.host?.lowercased() ?? ""
-        if host == "127.0.0.1" || host == "localhost" || host == "::1" { return true }
-        return SharedBridgeCredentials.isTailscaleMeshEndpoint(url.absoluteString)
-    }
-
     private static func makeRequest(
         url: URL,
         method: String = "GET",
@@ -1138,28 +1098,11 @@ public enum SharedBridgeAPI {
         if let timeout {
             req.timeoutInterval = timeout
         }
-        let tok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tok.isEmpty {
-            if isEncryptedOrLoopbackOrMeshURL(url) {
-                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            } else {
-                let tsStr = String(Int64(Date().timeIntervalSince1970))
-                let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
-                let rawPath = url.path.isEmpty ? "/" : url.path
-                let canonicalPath = rawPath.removingPercentEncoding ?? rawPath
-                let msg = "agy-v1:\(method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
-                let mac = HMAC<SHA256>.authenticationCode(
-                    for: Data(msg.utf8),
-                    using: SymmetricKey(data: Data(tok.utf8))
-                )
-                let sigHex = mac.map { String(format: "%02x", $0) }.joined()
-                req.setValue(tsStr, forHTTPHeaderField: "X-Bridge-Ts")
-                req.setValue(String(nonce), forHTTPHeaderField: "X-Bridge-Nonce")
-                req.setValue(sigHex, forHTTPHeaderField: "X-Bridge-Sig")
-            }
-        }
+        BridgeRequestSignature.authorize(&req, token: authToken)
         return req
     }
+
+    private static let sendMemory = SendActionMemory()
 
     private static func performWithFailover(
         pathAndQuery: String,
@@ -1169,6 +1112,38 @@ public enum SharedBridgeAPI {
         timeout: TimeInterval? = nil,
         fastWidgetBudget: Bool = false
     ) async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
+        // `nil` for everything that does not start a turn.
+        let action = method == "POST" ? sendMemory.action(pathAndQuery: pathAndQuery, body: body) : nil
+        defer { if let action { sendMemory.settle(action) } }
+        let result = await tryRoutes(
+            pathAndQuery: pathAndQuery,
+            method: method,
+            contentType: contentType,
+            body: body,
+            timeout: timeout,
+            fastWidgetBudget: fastWidgetBudget,
+            action: action
+        )
+        if let result { return result }
+        return action?.unconfirmedAnswer.map { ($0.data, $0.http.statusCode, "", action?.onlyRuntime == .cloud) }
+    }
+
+    private static func tryRoutes(
+        pathAndQuery: String,
+        method: String,
+        contentType: String?,
+        body: Data?,
+        timeout: TimeInterval?,
+        fastWidgetBudget: Bool,
+        action: SendAction?
+    ) async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
+        // A send that the server answered with an error is over. Repeating it elsewhere could deliver it twice.
+        let finalStatuses = action == nil ? 200..<500 : 200..<600
+
+        func fetch(_ req: URLRequest, _ session: URLSession, _ runtime: BridgeRuntime) async -> (Data, HTTPURLResponse)? {
+            await SendDelivery.run([SendHop(request: req, runtime: runtime, session: session)], action: action).answer
+        }
+
         var creds = SharedBridgeStore.loadCredentials()
         let activeLANSession = fastWidgetBudget ? widgetFastLANSession : fastLANSession
         let activeRemoteSession = fastWidgetBudget ? widgetRemoteSession : remoteSession
@@ -1184,19 +1159,18 @@ public enum SharedBridgeAPI {
                 req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
             req.httpBody = body
-            if let (data, resp) = try? await activeRemoteSession.data(for: req),
-               let http = resp as? HTTPURLResponse {
+            if let (data, http) = await fetch(req, activeRemoteSession, .cloud) {
                 if http.statusCode == 401 {
                     return (data, 401, cloudBase, true)
                 }
-                if (200..<500).contains(http.statusCode) {
+                if finalStatuses.contains(http.statusCode) {
                     return (data, http.statusCode, cloudBase, true)
                 }
             }
             return nil
         }
 
-        if creds.cloudFallbackMode == .preferCloud, !creds.cloudBaseURL.isEmpty {
+        if creds.cloudFallbackMode == .preferCloud, !creds.cloudBaseURL.isEmpty, action?.mayTry(.cloud) != false {
             return await tryCloudCandidate()
         }
 
@@ -1258,17 +1232,12 @@ public enum SharedBridgeAPI {
             let sess = (candidate.isLAN && (candidates.count > 1 || fastWidgetBudget) && method == "GET")
                 ? activeLANSession
                 : activeRemoteSession
-            do {
-                let (data, resp) = try await sess.data(for: req)
-                guard let http = resp as? HTTPURLResponse else { continue }
-                if http.statusCode == 401 {
-                    return (data, 401, candidate.base, false)
-                }
-                if (200..<500).contains(http.statusCode) {
-                    return (data, http.statusCode, candidate.base, false)
-                }
-            } catch {
-                continue
+            guard let (data, http) = await fetch(req, sess, .mac) else { continue }
+            if http.statusCode == 401 {
+                return (data, 401, candidate.base, false)
+            }
+            if finalStatuses.contains(http.statusCode) {
+                return (data, http.statusCode, candidate.base, false)
             }
         }
 
@@ -1306,9 +1275,8 @@ public enum SharedBridgeAPI {
                         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
                     }
                     req.httpBody = body
-                    if let (data, resp) = try? await activeRemoteSession.data(for: req),
-                       let http = resp as? HTTPURLResponse,
-                       (200..<500).contains(http.statusCode) {
+                    if let (data, http) = await fetch(req, activeRemoteSession, .mac),
+                       finalStatuses.contains(http.statusCode) {
                         return (data, http.statusCode, freshRemote, false)
                     }
                 }
