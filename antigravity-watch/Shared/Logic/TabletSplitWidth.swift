@@ -29,6 +29,38 @@ enum TabletSplitWidth {
         max(minDetailLayout, visible)
     }
 
+    // MARK: Files column
+    //
+    // The column on the right of the chat. Its border moves like the one of the list, but it grows
+    // when the border moves left, so callers pass the drag with the sign flipped.
+
+    static let minFilesLayout: CGFloat = 320
+
+    static func defaultFiles(container: CGFloat) -> CGFloat {
+        min(520, max(minFilesLayout, container * 0.45))
+    }
+
+    static func filesLayout(visible: CGFloat) -> CGFloat {
+        max(minFilesLayout, visible)
+    }
+
+    /// Whether a chat and the files column fit next to each other in this width.
+    static func fitsFiles(container: CGFloat) -> Bool {
+        container >= minDetailLayout + minFilesLayout
+    }
+
+    // MARK: Swipe from the left edge
+
+    /// How much of the hidden list is in view while a finger pulls it out.
+    static func revealed(drag: CGFloat, sidebar: CGFloat) -> CGFloat {
+        min(sidebar, max(0, drag))
+    }
+
+    /// A short flick counts by where it was heading, a slow pull by how far it got.
+    static func shouldReveal(drag: CGFloat, predicted: CGFloat, sidebar: CGFloat) -> Bool {
+        drag > 24 && max(drag, predicted) > sidebar * 0.4
+    }
+
     private static func clamp(_ width: CGFloat, _ container: CGFloat) -> CGFloat {
         min(max(edgeMargin, container - edgeMargin), max(edgeMargin, width))
     }

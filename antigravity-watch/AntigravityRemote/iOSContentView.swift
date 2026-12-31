@@ -1272,6 +1272,8 @@ struct iOSContentView: View {
     @State private var navPath: [iOSNavRoute] = []
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("isTabletSidebarHiddenV1") private var isTabletSidebarHidden = false
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @State private var isProjectLauncherOpen = false
     @State private var deepLinkVerifyTask: Task<Void, Never>?
     @State private var showLivePreviewsHub = false
@@ -1351,6 +1353,13 @@ struct iOSContentView: View {
         dismissKeyboard()
         client.markCompletedAsSeenLocally(chatId: chat.id)
         setNavPath([.chat(chat.id)])
+    }
+
+    /// The chat moves out of this window, so two editors never write the same draft.
+    private func openChatInNewWindow(_ chat: WatchChatItem) {
+        if activePushedChatId == chat.id { setNavPath([]) }
+        client.markCompletedAsSeenLocally(chatId: chat.id)
+        openWindow(id: TabletChatWindow.sceneId, value: chat.id)
     }
 
     private func markChatDoneWithUndo(_ chat: WatchChatItem, done: Bool) {
@@ -1506,6 +1515,37 @@ struct iOSContentView: View {
         for chat in filteredActiveChats { ids.insert(chat.id) }
         for chat in filteredRecentChats { ids.insert(chat.id) }
         return ids
+    }
+
+    /// The chats of the current tab from top to bottom, each one once.
+    private var chatsInListOrder: [WatchChatItem] {
+        let listed: [WatchChatItem]
+        if selectedTab == .projects {
+            // Folded sections are not on screen, a search unfolds everything.
+            let isSearching = !searchText.isEmpty
+            let pinned = isPinnedSectionExpanded || isSearching ? filteredPinnedChats : []
+            let automations = isAutomationsSectionExpanded || isSearching ? filteredAutomationProjects : []
+            listed = pinned + (filteredRegularProjects + automations)
+                .filter { isSearching || expandedProjects.contains($0.id) }
+                .flatMap(\.chats)
+        } else if activeLabelFilter != .all {
+            listed = filteredLabeledChats
+        } else {
+            listed = filteredLiveChats + filteredCompletedChats + filteredRecentChats
+        }
+        var seen = Set<String>()
+        return listed.filter { seen.insert($0.id).inserted }
+    }
+
+    private func stepChat(by offset: Int) {
+        let chats = chatsInListOrder
+        guard !chats.isEmpty else { return }
+        guard let current = chats.firstIndex(where: { $0.id == activePushedChatId }) else {
+            openChat(offset > 0 ? chats[0] : chats[chats.count - 1])
+            return
+        }
+        let next = current + offset
+        if chats.indices.contains(next) { openChat(chats[next]) }
     }
 
     private var allHistoryResults: [ChatSearchHit] {
@@ -2441,6 +2481,7 @@ struct iOSContentView: View {
     var body: some View {
         if usesSplitLayout {
             withLifecycle(tabletRootWithLauncher)
+                .focusedSceneValue(\.chatStepAction, ChatStepAction { stepChat(by: $0) })
         } else {
             NavigationStack(path: $navPath) {
                 withLifecycle(homeRootStack)
@@ -2490,9 +2531,7 @@ struct iOSContentView: View {
     private var tabletSplitRoot: some View {
         TabletSplitView(
             isSidebarHidden: $isTabletSidebarHidden,
-            background: AGYTheme.bg,
-            border: AGYTheme.border,
-            accent: AGYTheme.accent
+            allowsEdgeSwipe: navPath.count <= 1
         ) {
             homeRootStack
         } detail: {
@@ -3863,6 +3902,13 @@ struct iOSContentView: View {
         }
         .contentShape(Rectangle())
         .contextMenu {
+            if supportsMultipleWindows {
+                Button {
+                    openChatInNewWindow(chat)
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                }
+            }
             Button {
                 markChatDoneWithUndo(chat, done: !isDone)
             } label: {
@@ -5279,6 +5325,11 @@ struct iOSChatDetailView: View {
     @State private var showArtifactsDiffSheet = false
     @State private var artifactsSheetTargetChatId: String? = nil
     @State private var artifactsSheetInitialName: String? = nil
+    @AppStorage("isTabletFilesOpenV1") private var isTabletFilesOpen = false
+    @AppStorage("isTabletSidebarHiddenV1") private var isTabletSidebarHidden = false
+    @AppStorage(ChatTextScale.storageKey) private var storedTextScale = 1.0
+    @State private var tabletChatWidth: CGFloat = 0
+    @Environment(\.tabletWindowWidth) private var tabletWindowWidth
     @State private var showLivePreviewsHub = false
     @StateObject private var voiceRecorder = iOSVoiceRecorder()
     @StateObject private var scrollController = AGYChatScrollController()
@@ -5408,6 +5459,49 @@ struct iOSChatDetailView: View {
         }
     }
 
+    private var isFilesColumnVisible: Bool {
+        isTabletFilesOpen && tabletWindowWidth > 0 && TabletSplitWidth.fitsFiles(container: tabletChatWidth)
+    }
+
+    /// Files and diff open next to the chat on iPad and as a sheet everywhere else.
+    private func showFiles(chatId: String?, fileName: String?) {
+        artifactsSheetTargetChatId = chatId
+        artifactsSheetInitialName = fileName
+        guard TabletSplitWidth.fitsFiles(container: tabletWindowWidth) else {
+            showArtifactsDiffSheet = true
+            return
+        }
+        withAnimation(tabletPaneAnimation) {
+            // Upright, the list, the chat and the files do not fit together, so the list steps aside.
+            if !TabletSplitWidth.fitsFiles(container: tabletChatWidth) { isTabletSidebarHidden = true }
+            isTabletFilesOpen = true
+        }
+    }
+
+    private func toggleFiles() {
+        if isFilesColumnVisible {
+            withAnimation(tabletPaneAnimation) { isTabletFilesOpen = false }
+        } else {
+            isComposerFocused = false
+            dismissKeyboard()
+            showFiles(chatId: nil, fileName: nil)
+        }
+    }
+
+    private func addArtifactItemsToChat(_ addedItems: [AGYSelectableListItem]) {
+        for item in addedItems where !selectedListItems.contains(where: { $0.key == item.key }) {
+            selectedListItems.append(item)
+        }
+        persistCurrentChatDraftState(immediate: true)
+        bannerIsError = false
+        let n = addedItems.count
+        let msg = "Added \(n) item\(n == 1 ? "" : "s") to chat"
+        statusBanner = msg
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            if statusBanner == msg { statusBanner = nil }
+        }
+    }
+
     private func handleFileLinkTap(_ url: URL) {
         let fileName = url.lastPathComponent
         guard !fileName.isEmpty else { return }
@@ -5438,9 +5532,7 @@ struct iOSChatDetailView: View {
         if let targetConvId = brainConvId {
             isComposerFocused = false
             dismissKeyboard()
-            artifactsSheetTargetChatId = targetConvId
-            artifactsSheetInitialName = fileName
-            showArtifactsDiffSheet = true
+            showFiles(chatId: targetConvId, fileName: fileName)
             return
         }
 
@@ -5450,9 +5542,7 @@ struct iOSChatDetailView: View {
                 ?? arts.first(where: { $0.name.lowercased() == fileName.lowercased() }) {
                 isComposerFocused = false
                 dismissKeyboard()
-                artifactsSheetTargetChatId = nil
-                artifactsSheetInitialName = matched.name
-                showArtifactsDiffSheet = true
+                showFiles(chatId: nil, fileName: matched.name)
                 return
             }
 
@@ -5627,15 +5717,13 @@ struct iOSChatDetailView: View {
             }
             .accessibilityLabel("Live Previews")
             Button {
-                isComposerFocused = false
-                dismissKeyboard()
-                artifactsSheetTargetChatId = nil
-                artifactsSheetInitialName = nil
-                showArtifactsDiffSheet = true
+                toggleFiles()
             } label: {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.system(size: 14))
+                    .foregroundStyle(isFilesColumnVisible ? AGYTheme.accent : AGYTheme.textPrimary)
             }
+            .accessibilityLabel(isFilesColumnVisible ? "Hide files and changes" : "Files and changes")
             Button {
                 Task {
                     await client.openOnMac(chatId: liveChat.id, projectId: liveChat.projectId)
@@ -5649,8 +5737,37 @@ struct iOSChatDetailView: View {
 
     // Staged so no single expression carries the whole chat detail modifier list:
     // Xcode 16 cannot type-check the full 28-modifier chain as one expression.
+    @ViewBuilder
+    private var chatBodyWithFilesColumn: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            TabletFilesSplitView(
+                isFilesOpen: isTabletFilesOpen && tabletWindowWidth > 0,
+                availableWidth: $tabletChatWidth
+            ) {
+                chatBodyCore
+            } files: {
+                let targetChatId = artifactsSheetTargetChatId ?? liveChat.id
+                AGYArtifactsAndDiffSheet(
+                    chatId: targetChatId,
+                    projectId: liveChat.projectId,
+                    projectName: liveChat.projectName,
+                    initialArtifactName: artifactsSheetInitialName,
+                    onAddSelectedItemsToChat: addArtifactItemsToChat,
+                    onCloseColumn: { withAnimation(tabletPaneAnimation) { isTabletFilesOpen = false } },
+                    refreshKey: liveChat.phase
+                )
+                .id("\(targetChatId)|\(artifactsSheetInitialName ?? "")")
+            }
+            .background(AGYTheme.bg.ignoresSafeArea())
+        } else {
+            chatBodyCore
+        }
+    }
+
     private var chatBodyWithPickers: some View {
-        chatBodyCore
+        chatBodyWithFilesColumn
+            .environment(\.chatTextScale, ChatTextScale.clamp(storedTextScale))
+            .focusedSceneValue(\.chatFilesAction, ChatFilesAction(isShown: isFilesColumnVisible, toggle: toggleFiles))
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
             .onChange(of: selectedPhotoItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
@@ -5710,19 +5827,7 @@ struct iOSChatDetailView: View {
                     projectId: liveChat.projectId,
                     projectName: liveChat.projectName,
                     initialArtifactName: artifactsSheetInitialName,
-                    onAddSelectedItemsToChat: { addedItems in
-                        for item in addedItems where !selectedListItems.contains(where: { $0.key == item.key }) {
-                            selectedListItems.append(item)
-                        }
-                        persistCurrentChatDraftState(immediate: true)
-                        bannerIsError = false
-                        let n = addedItems.count
-                        let msg = "Added \(n) item\(n == 1 ? "" : "s") to chat"
-                        statusBanner = msg
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                            if statusBanner == msg { statusBanner = nil }
-                        }
-                    }
+                    onAddSelectedItemsToChat: addArtifactItemsToChat
                 )
             }
             .sheet(isPresented: $showLivePreviewsHub) {
@@ -6269,6 +6374,7 @@ struct iOSChatDetailView: View {
         messagesScrollCore(proxy: proxy)
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
+            .pinchesChatText(onStep: { scrollController.lockViewport() })
             .simultaneousGesture(
                 TapGesture().onEnded {
                     isComposerFocused = false
@@ -6333,7 +6439,7 @@ struct iOSChatDetailView: View {
                 let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     Text(msg.text)
-                        .font(.system(size: 14.5))
+                        .modifier(ScaledChatFont(size: 14.5))
                         .foregroundStyle(AGYTheme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -6480,7 +6586,8 @@ struct iOSChatDetailView: View {
                         previewGallery = gallery
                         previewMedia = media
                     },
-                    onOpenFileLink: handleFileLinkTap
+                    onOpenFileLink: handleFileLinkTap,
+                    textScale: ChatTextScale.clamp(storedTextScale)
                 )
                 .equatable()
             }
@@ -8339,7 +8446,7 @@ struct iOSChatDetailView: View {
 
                 if !msg.text.isEmpty {
                     Text(msg.text)
-                        .font(.system(size: 14.5))
+                        .modifier(ScaledChatFont(size: 14.5))
                         .foregroundStyle(AGYTheme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -8935,6 +9042,7 @@ private struct SwipeableChatRow<Content: View>: View {
             content
                 .background(isSelected ? AGYTheme.surfaceElevated : AGYTheme.bg)
                 .contentShape(Rectangle())
+                .hoverEffect(.highlight)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .onTapGesture {
                     if isOpen {
@@ -9612,6 +9720,26 @@ private struct AGYInteractiveListGroupView: View {
     }
 }
 
+private extension NSAttributedString {
+    func scalingFonts(by scale: CGFloat) -> NSAttributedString {
+        let copy = NSMutableAttributedString(attributedString: self)
+        copy.enumerateAttribute(.font, in: NSRange(location: 0, length: length)) { value, range, _ in
+            guard let font = value as? UIFont else { return }
+            copy.addAttribute(.font, value: font.withSize(font.pointSize * scale), range: range)
+        }
+        return copy
+    }
+}
+
+private struct ScaledChatFont: ViewModifier {
+    let size: CGFloat
+    @Environment(\.chatTextScale) private var scale
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size * scale))
+    }
+}
+
 private struct SelectableAttributedTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     var onDoubleTapListBlock: ((Int?) -> Void)? = nil
@@ -9637,7 +9765,7 @@ private struct SelectableAttributedTextView: UIViewRepresentable {
         tv.delegate = context.coordinator
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.setContentHuggingPriority(.required, for: .vertical)
-        tv.attributedText = attributedText
+        context.coordinator.show(attributedText, scale: context.environment.chatTextScale, in: tv)
         return tv
     }
 
@@ -9645,9 +9773,7 @@ private struct SelectableAttributedTextView: UIViewRepresentable {
         context.coordinator.onDoubleTapListBlock = onDoubleTapListBlock
         context.coordinator.onOpenFileLink = onOpenFileLink
         context.coordinator.attachDoubleTapIfNeeded(to: uiView)
-        if !uiView.attributedText.isEqual(to: attributedText) {
-            uiView.attributedText = attributedText
-        }
+        context.coordinator.show(attributedText, scale: context.environment.chatTextScale, in: uiView)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
@@ -9661,6 +9787,15 @@ private struct SelectableAttributedTextView: UIViewRepresentable {
         var onDoubleTapListBlock: ((Int?) -> Void)?
         var onOpenFileLink: ((URL) -> Void)?
         private weak var attachedDoubleTapRecognizer: UITapGestureRecognizer?
+        private var shown: (source: NSAttributedString, scale: CGFloat)?
+
+        /// The text arrives in the normal size, only the copy on screen is scaled. Assigning it drops
+        /// the reader's selection, so an unchanged text is left alone.
+        func show(_ source: NSAttributedString, scale: CGFloat, in textView: UITextView) {
+            if let shown, shown.scale == scale, shown.source.isEqual(to: source) { return }
+            shown = (source, scale)
+            textView.attributedText = scale == 1 ? source : source.scalingFonts(by: scale)
+        }
 
         init(onDoubleTapListBlock: ((Int?) -> Void)?, onOpenFileLink: ((URL) -> Void)?) {
             self.onDoubleTapListBlock = onDoubleTapListBlock
@@ -9752,12 +9887,13 @@ private struct SelectableAttributedTextView: UIViewRepresentable {
 private struct AGYCodeBlockView: View {
     let code: String
     @State private var copied = false
+    @Environment(\.chatTextScale) private var textScale
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(.system(size: 12.5 * textScale, design: .monospaced))
                     .foregroundStyle(Color(red: 0.88, green: 0.90, blue: 0.94))
                     .textSelection(.enabled)
                     .padding(.top, 10)
@@ -9987,6 +10123,8 @@ private struct AGYMarkdownView: View, Equatable {
     var onActivateSelectionWithBlock: ((Int?) -> Void)? = nil
     var onTapImage: ((WatchMessageMedia, [WatchMessageMedia]) -> Void)? = nil
     var onOpenFileLink: ((URL) -> Void)? = nil
+    /// A parameter and not read from the environment, because `equatable()` hides such a change.
+    var textScale: CGFloat = 1
 
     static func == (lhs: AGYMarkdownView, rhs: AGYMarkdownView) -> Bool {
         lhs.markdown == rhs.markdown
@@ -9995,6 +10133,7 @@ private struct AGYMarkdownView: View, Equatable {
             && lhs.isSelecting == rhs.isSelecting
             && lhs.selectionOrderByKey == rhs.selectionOrderByKey
             && lhs.hasSelectableList == rhs.hasSelectableList
+            && lhs.textScale == rhs.textScale
     }
 
     fileprivate static func extractSelectableListItems(from markdown: String, messageId: String) -> [AGYSelectableListItem] {
@@ -10735,7 +10874,7 @@ private struct AGYMarkdownView: View, Equatable {
     }
 
     private func inlineMarkdownText(_ raw: String, baseSize: CGFloat, weight: Font.Weight, color: Color) -> Text {
-        Text(parseInlineAttributed(raw, baseSize: baseSize, weight: weight, color: color))
+        Text(parseInlineAttributed(raw, baseSize: baseSize * textScale, weight: weight, color: color))
     }
 
     private func parseInlineAttributed(_ raw: String, baseSize: CGFloat, weight: Font.Weight, color: Color) -> AttributedString {
@@ -13338,6 +13477,15 @@ private struct AGYFullScreenImageSheet: View {
     @State private var failed = false
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    private func resetZoom() {
+        scale = 1.0
+        lastScale = 1.0
+        offset = .zero
+        lastOffset = .zero
+    }
 
     init(media: WatchMessageMedia, gallery: [WatchMessageMedia] = []) {
         self.media = media
@@ -13353,8 +13501,7 @@ private struct AGYFullScreenImageSheet: View {
     private func switchPhoto(to newIndex: Int) {
         guard gallery.indices.contains(newIndex), newIndex != currentIndex else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        scale = 1.0
-        lastScale = 1.0
+        resetZoom()
         fullImage = nil
         failed = false
         currentIndex = newIndex
@@ -13370,6 +13517,7 @@ private struct AGYFullScreenImageSheet: View {
                     .resizable()
                     .scaledToFit()
                     .scaleEffect(scale)
+                    .offset(offset)
                     .gesture(
                         MagnificationGesture()
                             .onChanged { value in
@@ -13377,7 +13525,21 @@ private struct AGYFullScreenImageSheet: View {
                             }
                             .onEnded { _ in
                                 lastScale = scale
+                                if scale <= 1.05 {
+                                    withAnimation(.easeOut(duration: 0.18)) { resetZoom() }
+                                }
                             }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 4)
+                            .onChanged { value in
+                                guard scale > 1.05 else { return }
+                                offset = CGSize(
+                                    width: lastOffset.width + value.translation.width,
+                                    height: lastOffset.height + value.translation.height
+                                )
+                            }
+                            .onEnded { _ in lastOffset = offset }
                     )
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 36)
@@ -13395,8 +13557,7 @@ private struct AGYFullScreenImageSheet: View {
                     .onTapGesture(count: 2) {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             if scale > 1.05 {
-                                scale = 1.0
-                                lastScale = 1.0
+                                resetZoom()
                             } else {
                                 scale = 2.5
                                 lastScale = 2.5
@@ -13832,6 +13993,10 @@ private struct AGYArtifactsAndDiffSheet: View {
     let projectName: String
     var initialArtifactName: String? = nil
     var onAddSelectedItemsToChat: (([AGYSelectableListItem]) -> Void)? = nil
+    /// Set when this is the iPad column next to the chat and not a sheet.
+    var onCloseColumn: (() -> Void)? = nil
+    /// The column stays open while the agent works, so it reloads whenever this changes.
+    var refreshKey: String = ""
 
     @ObservedObject var client = iOSBridgeClient.shared
     @Environment(\.dismiss) private var dismiss
@@ -13845,6 +14010,7 @@ private struct AGYArtifactsAndDiffSheet: View {
     @State private var selectedTab: SheetTab = .artifacts
     @State private var userSelectedTab = false
 
+    @Environment(\.chatTextScale) private var textScale
     @State private var artifacts: [ChatArtifactItem] = []
     @State private var selectedArtifactName: String?
     @State private var artifactContent: String = ""
@@ -13884,52 +14050,97 @@ private struct AGYArtifactsAndDiffSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                AGYTheme.bg.ignoresSafeArea()
-
+        Group {
+            if let onCloseColumn {
                 VStack(spacing: 0) {
-                    segmentedTabBar
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-
-                    Rectangle().fill(AGYTheme.divider).frame(height: 1)
-
-                    if selectedTab == .artifacts {
-                        artifactsView
-                    } else {
-                        diffView
+                    columnHeader(onClose: onCloseColumn)
+                    filesContent
+                }
+                .background(AGYTheme.bg.ignoresSafeArea())
+                .onChange(of: refreshKey) { _, _ in
+                    Task { await loadAll(isRefresh: true) }
+                }
+            } else {
+                NavigationStack {
+                    ZStack {
+                        AGYTheme.bg.ignoresSafeArea()
+                        filesContent
                     }
-                }
-            }
-            .navigationTitle(projectName.isEmpty ? "Files & Diff" : projectName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await loadAll(isRefresh: true) }
-                    } label: {
-                        if isRefreshing {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
+                    .navigationTitle(projectName.isEmpty ? "Files & Diff" : projectName)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Close") { dismiss() }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            refreshButton
                         }
                     }
-                    .disabled(isRefreshing)
                 }
             }
-            .task {
-                await loadAll(isRefresh: false)
-            }
+        }
+        .task {
+            await loadAll(isRefresh: false)
         }
         .fullScreenCover(item: $previewArtifactMedia) { media in
             AGYFullScreenImageSheet(media: media, gallery: previewArtifactGallery)
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var filesContent: some View {
+        VStack(spacing: 0) {
+            segmentedTabBar
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+            Rectangle().fill(AGYTheme.divider).frame(height: 1)
+
+            if selectedTab == .artifacts {
+                artifactsView
+            } else {
+                diffView
+            }
+        }
+    }
+
+    private var refreshButton: some View {
+        Button {
+            Task { await loadAll(isRefresh: true) }
+        } label: {
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .disabled(isRefreshing)
+        .accessibilityLabel("Refresh files")
+    }
+
+    private func columnHeader(onClose: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Text("Files and changes")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(AGYTheme.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            refreshButton
+                .frame(width: 34, height: 34)
+                .hoverEffect(.highlight)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 34, height: 34)
+            }
+            .hoverEffect(.highlight)
+            .accessibilityLabel("Close files")
+        }
+        .foregroundStyle(AGYTheme.textSecondary)
+        .padding(.leading, 18)
+        .padding(.trailing, 14)
+        .padding(.top, 6)
     }
 
     // MARK: - Segmented Tab Bar
@@ -14153,7 +14364,8 @@ private struct AGYArtifactsAndDiffSheet: View {
                                         showRawArtifact = false
                                         Task { await loadArtifact(name: matched.name) }
                                     }
-                                }
+                                },
+                                textScale: textScale
                             )
                             .textSelection(.enabled)
                             .padding(14)
@@ -14243,7 +14455,12 @@ private struct AGYArtifactsAndDiffSheet: View {
                     Button {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         onAdd(selectedArtifactItems)
-                        dismiss()
+                        if onCloseColumn == nil {
+                            dismiss()
+                        } else {
+                            selectedArtifactItems = []
+                            isSelectingArtifactList = false
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "plus.bubble.fill")
@@ -14273,55 +14490,81 @@ private struct AGYArtifactsAndDiffSheet: View {
         let selectableCount = (isMarkdown && !showRawArtifact && !artifactContent.isEmpty)
             ? AGYMarkdownListCache.shared.items(for: artifactContent, messageId: artifactMsgId).count
             : 0
+        let age = relTime.isEmpty ? "" : (relTime == "now" ? "Updated now" : "\(relTime) ago")
         return HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Text(formatByteSize(item.size))
-                if !relTime.isEmpty {
-                    Text("•")
-                    Text(relTime == "now" ? "Updated now" : "\(relTime) ago")
-                }
+            // Next to a chat there may be no room for both, and the buttons must not break into lines.
+            ViewThatFits(in: .horizontal) {
+                Text(age.isEmpty ? formatByteSize(item.size) : "\(formatByteSize(item.size)) • \(age)")
+                Text(age)
+                Color.clear.frame(width: 0, height: 1)
             }
+            .lineLimit(1)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(AGYTheme.textSecondary)
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            if isMarkdown && !showRawArtifact && selectableCount > 0 {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        isSelectingArtifactList.toggle()
+            HStack(spacing: 8) {
+                if isMarkdown && !showRawArtifact && selectableCount > 0 {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            isSelectingArtifactList.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isSelectingArtifactList ? "checkmark.circle.fill" : "checklist")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(isSelectingArtifactList ? "Done" : "Select (\(selectableCount))")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(isSelectingArtifactList ? AGYTheme.accent : AGYTheme.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(isSelectingArtifactList ? AGYTheme.accent.opacity(0.16) : AGYTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(isSelectingArtifactList ? AGYTheme.accent.opacity(0.45) : AGYTheme.border, lineWidth: 1)
+                        )
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isSelectingArtifactList ? "checkmark.circle.fill" : "checklist")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(isSelectingArtifactList ? "Done" : "Select (\(selectableCount))")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(isSelectingArtifactList ? AGYTheme.accent : AGYTheme.textPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(isSelectingArtifactList ? AGYTheme.accent.opacity(0.16) : AGYTheme.surfaceElevated)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule().stroke(isSelectingArtifactList ? AGYTheme.accent.opacity(0.45) : AGYTheme.border, lineWidth: 1)
-                    )
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-            }
 
-            if isMarkdown {
+                if isMarkdown {
+                    Button {
+                        showRawArtifact.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showRawArtifact ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(showRawArtifact ? "Preview" : "Raw")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(AGYTheme.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(AGYTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button {
-                    showRawArtifact.toggle()
+                    UIPasteboard.general.string = artifactContent
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    copiedArtifact = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copiedArtifact = false
+                    }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: showRawArtifact ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+                        Image(systemName: copiedArtifact ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10, weight: .semibold))
-                        Text(showRawArtifact ? "Preview" : "Raw")
+                        Text(copiedArtifact ? "Copied" : "Copy")
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(AGYTheme.textPrimary)
+                    .foregroundStyle(copiedArtifact ? Color.green : AGYTheme.textPrimary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(AGYTheme.surfaceElevated)
@@ -14329,44 +14572,22 @@ private struct AGYArtifactsAndDiffSheet: View {
                     .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-            }
+                .disabled(artifactContent.isEmpty)
 
-            Button {
-                UIPasteboard.general.string = artifactContent
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                copiedArtifact = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    copiedArtifact = false
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: copiedArtifact ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(copiedArtifact ? "Copied" : "Copy")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(copiedArtifact ? Color.green : AGYTheme.textPrimary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(AGYTheme.surfaceElevated)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .disabled(artifactContent.isEmpty)
-
-            if !artifactContent.isEmpty {
-                ShareLink(item: artifactContent, subject: Text(item.name)) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AGYTheme.textPrimary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(AGYTheme.surfaceElevated)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+                if !artifactContent.isEmpty {
+                    ShareLink(item: artifactContent, subject: Text(item.name)) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AGYTheme.textPrimary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(AGYTheme.surfaceElevated)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(AGYTheme.border, lineWidth: 1))
+                    }
                 }
             }
+            .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 8)

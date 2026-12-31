@@ -17,5 +17,21 @@ enum TabletSplitWidthTests {
         TestRunner.equal("a narrow list is covered, not squeezed", TabletSplitWidth.sidebarLayout(visible: 120), 300)
         TestRunner.equal("a wide chat is laid out as shown", TabletSplitWidth.detailLayout(visible: 700), 700)
         TestRunner.equal("a narrow chat is covered, not squeezed", TabletSplitWidth.detailLayout(visible: 100), 360)
+
+        TestRunner.group("iPad files column")
+        TestRunner.check("fits a portrait iPad once the list is hidden", TabletSplitWidth.fitsFiles(container: 820))
+        TestRunner.check("does not fit next to the list in portrait", !TabletSplitWidth.fitsFiles(container: 820 - 320))
+        TestRunner.check("fits next to the list in landscape", TabletSplitWidth.fitsFiles(container: 1180 - 380))
+        TestRunner.equal("default leaves the chat more than half", TabletSplitWidth.defaultFiles(container: 800), 360)
+        TestRunner.equal("a squeezed column keeps its layout", TabletSplitWidth.filesLayout(visible: 60), 320)
+
+        TestRunner.group("iPad swipe from the left edge")
+        TestRunner.equal("the list follows the finger", TabletSplitWidth.revealed(drag: 90, sidebar: 320), 90)
+        TestRunner.equal("the list stops at its own width", TabletSplitWidth.revealed(drag: 500, sidebar: 320), 320)
+        TestRunner.equal("a pull to the left shows nothing", TabletSplitWidth.revealed(drag: -40, sidebar: 320), 0)
+        TestRunner.check("a flick opens the list", TabletSplitWidth.shouldReveal(drag: 40, predicted: 260, sidebar: 320))
+        TestRunner.check("a slow long pull opens the list", TabletSplitWidth.shouldReveal(drag: 180, predicted: 180, sidebar: 320))
+        TestRunner.check("a touch at the edge does not", !TabletSplitWidth.shouldReveal(drag: 10, predicted: 300, sidebar: 320))
+        TestRunner.check("a half-hearted pull does not", !TabletSplitWidth.shouldReveal(drag: 60, predicted: 80, sidebar: 320))
     }
 }

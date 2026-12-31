@@ -683,3 +683,13 @@
   - Menu commands reach screens that a sheet covers. Every keyboard action checks `TabletKeyboard.modalDepth` first.
   - The drop highlight has to take hits and sit inside the `onDrop` area. Outside of it the drag leaves the area and the highlight flickers.
   - `XCUIElement.typeKey` did not deliver Return or Delete to the iPad simulator. Test those keys with real HID events or on a device.
+
+## 66. Second Windows And Text Scaling On iPad (`TabletChatWindow.swift`, `TabletSplitView.swift`)
+- **Symptoms:** After a chat was opened in its own window, the next launch showed only that chat and no way to the list. During a pinch the paragraphs grew but the tables stayed small.
+- **Root causes:**
+  1. iPadOS restores the last used window, which can be a secondary one, and the main window is then not connected at all.
+  2. A view wrapped in `.equatable()` is not updated when only its environment changes.
+- **Rules for Future Changes:**
+  - A secondary window needs its own way to the main window (`showMainWindow`) and has to start the polling itself.
+  - Two windows side by side are both `foregroundActive`. Find the one in use by `activeAppearance`, and check that a text field is the expected one before writing to it.
+  - Pass the text scale to `AGYMarkdownView` as a parameter that takes part in `==`.

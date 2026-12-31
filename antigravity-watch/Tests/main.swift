@@ -17,6 +17,7 @@ StatusDecodingTests.run()
 ApprovalTests.run()
 ProductNameTests.run()
 TabletSplitWidthTests.run()
+ChatTextScaleTests.run()
 ProjectLaunchPresetTests.run()
 DroppedFileNameTests.run()
 

@@ -90,7 +90,7 @@ struct AntigravityRemoteApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: MainWindow.sceneId) {
             RootContainerView()
                 .preferredColorScheme(.dark)
                 .onAppear {
@@ -131,8 +131,27 @@ struct AntigravityRemoteApp: App {
         .commands {
             if TabletKeyboard.isTablet {
                 TabletKeyboardCommands()
+                TabletLayoutCommands()
             }
         }
+
+        WindowGroup(id: TabletChatWindow.sceneId, for: String.self) { $chatId in
+            if let chatId {
+                TabletChatWindow(chatId: chatId)
+                    .preferredColorScheme(.dark)
+                    // iPadOS can bring back this window alone, without the main one.
+                    .onAppear { iOSBridgeClient.shared.handleBecomeActive() }
+                    .onChange(of: scenePhase) { _, newPhase in
+                        switch newPhase {
+                        case .active: iOSBridgeClient.shared.handleBecomeActive()
+                        case .background: iOSBridgeClient.shared.handleEnterBackground()
+                        default: break
+                        }
+                    }
+            }
+        }
+        // Links belong to the main window, a chat window only ever shows its own chat.
+        .handlesExternalEvents(matching: [])
     }
 
     /// Hands the previous run's crash breadcrumb to the Mac bridge once and then deletes it.

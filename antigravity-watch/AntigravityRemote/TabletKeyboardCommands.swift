@@ -20,6 +20,7 @@ struct KeyboardAction: Equatable {
 private struct NewChatActionKey: FocusedValueKey { typealias Value = KeyboardAction }
 private struct SearchActionKey: FocusedValueKey { typealias Value = KeyboardAction }
 private struct ChatSendActionKey: FocusedValueKey { typealias Value = KeyboardAction }
+private struct IsChatWindowKey: FocusedValueKey { typealias Value = Bool }
 
 extension FocusedValues {
     var newChatAction: KeyboardAction? {
@@ -36,6 +37,12 @@ extension FocusedValues {
     var chatSendAction: KeyboardAction? {
         get { self[ChatSendActionKey.self] }
         set { self[ChatSendActionKey.self] = newValue }
+    }
+
+    /// True in a window that holds a single chat and never shows the new chat screen.
+    var isChatWindow: Bool? {
+        get { self[IsChatWindowKey.self] }
+        set { self[IsChatWindowKey.self] = newValue }
     }
 }
 
@@ -76,7 +83,12 @@ struct TabletKeyboardCommands: Commands {
     @FocusedValue(\.chatSendAction) private var chatSend
     @ObservedObject private var newChatSend = NewChatSendAction.shared
 
-    private var send: KeyboardAction? { newChatSend.action ?? chatSend }
+    @FocusedValue(\.isChatWindow) private var isChatWindow
+
+    /// The new chat screen may be open in the other window, a chat window sends its own message.
+    private var send: KeyboardAction? {
+        isChatWindow == true ? chatSend : (newChatSend.action ?? chatSend)
+    }
 
     var body: some Commands {
         // Replaces the system "New Window", which owns Command-N by default.
@@ -141,7 +153,9 @@ enum TabletKeyboard {
     /// Puts a line break at the cursor of the focused text field. It goes through the binding,
     /// because SwiftUI takes any "\n" that enters the text view itself for Return and submits.
     static func insertLineBreak(into text: Binding<String>) -> Bool {
-        guard let textView = keyWindow?.firstResponderDescendant as? UITextView else { return false }
+        // With two windows open each one may have a focused field, so the text has to match as well.
+        let focused = foregroundWindows.compactMap { $0.firstResponderDescendant as? UITextView }
+        guard let textView = focused.first(where: { $0.text == text.wrappedValue }) else { return false }
         let selection = textView.selectedRange
         text.wrappedValue = (textView.text as NSString).replacingCharacters(in: selection, with: "\n")
         // SwiftUI moves the cursor to the end when it applies the new text.
@@ -153,9 +167,17 @@ enum TabletKeyboard {
         return true
     }
 
+    /// The window that has the keyboard. Two windows side by side are both in the foreground, only
+    /// the one in use has the active appearance.
     private static var keyWindow: UIWindow? {
+        let windows = foregroundWindows
+        return windows.first { $0.traitCollection.activeAppearance == .active } ?? windows.first
+    }
+
+    private static var foregroundWindows: [UIWindow] {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.keyWindow
+        let active = scenes.filter { $0.activationState == .foregroundActive }
+        return (active.isEmpty ? scenes : active).compactMap(\.keyWindow)
     }
 }
 
