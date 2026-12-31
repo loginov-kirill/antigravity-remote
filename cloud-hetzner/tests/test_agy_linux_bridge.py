@@ -945,6 +945,93 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
 
         await self._wait_until(_e_completed)
 
+    async def _answer(self, chat_id: str, **fields: Any) -> Tuple[int, Dict[str, Any]]:
+        code, _, raw = await self._http(
+            f"/api/chat/{chat_id}/answer",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", **fields}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        return code, json.loads(raw)
+
+    async def _start_waiting_chat(self, text: str, engine: str = "antigravity") -> Tuple[str, Dict[str, Any]]:
+        _, _, body = await self._http(
+            "/api/chat/new",
+            method="POST",
+            body=json.dumps({"projectId": "proj-demo-uuid", "text": text, "engine": engine}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        chat_id = json.loads(body)["chatId"]
+        row: Dict[str, Any] = {}
+
+        async def _waiting() -> bool:
+            nonlocal row
+            _, _, raw = await self._http("/api/status")
+            row = next((c for c in json.loads(raw)["chats"] if c["id"] == chat_id), {})
+            return row.get("phase") == "waitingForUser" and bool(row.get("questionId"))
+
+        await self._wait_until(_waiting)
+        return chat_id, row
+
+    async def test_antigravity_answer_must_match_the_question_shown(self) -> None:
+        chat_id, row = await self._start_waiting_chat("SIMULATE_QUESTION deploy")
+        qid = row["questionId"]
+        self.assertTrue(row["pendingQuestionSingleChoice"])
+        _, _, raw = await self._http(f"/api/chat/{chat_id}/messages?prefetch=1")
+        self.assertEqual([q["questionId"] for q in json.loads(raw)["pendingQuestions"]], [qid])
+
+        sent: List[str] = []
+        real_send = self.bridge.sessions.send_message
+
+        async def _spy(**kw: Any) -> Dict[str, Any]:
+            sent.append(kw["text"])
+            return await real_send(**kw)
+
+        self.bridge.sessions.send_message = _spy  # type: ignore[method-assign]
+        pick = [{"optionIndices": [0], "writeIn": "", "skip": False}]
+
+        # A stale id never reaches the agent, for a submit and for a skip alike
+        code, res = await self._answer(chat_id, action="submit", answers=pick, questionId="agy:stale")
+        self.assertEqual((code, res["code"]), (409, "question_changed"))
+        code, res = await self._answer(chat_id, action="skip", answers=[], questionId="agy:stale")
+        self.assertEqual((code, res["code"]), (409, "question_changed"))
+        code, _ = await self._answer(chat_id, action="submit", answers=[], questionId=qid)
+        self.assertEqual(code, 400)
+        self.assertEqual(sent, [])
+
+        code, _ = await self._answer(chat_id, action="submit", answers=pick, questionId=qid)
+        self.assertEqual(code, 200)
+        code, res = await self._answer(chat_id, action="submit", answers=pick, questionId=qid)
+        self.assertEqual((code, res["code"]), (409, "question_not_pending"))
+        self.assertEqual(sent, ["Falkenstein (fsn1)"])
+
+    async def test_failed_delivery_keeps_the_question_answerable(self) -> None:
+        chat_id, row = await self._start_waiting_chat("SIMULATE_QUESTION deploy")
+
+        async def _broken(**_: Any) -> Dict[str, Any]:
+            return {"ok": False, "error": "agent is down"}
+
+        self.bridge.sessions.send_message = _broken  # type: ignore[method-assign]
+        pick = [{"optionIndices": [0], "writeIn": "", "skip": False}]
+        for _ in range(2):
+            code, res = await self._answer(chat_id, action="submit", answers=pick, questionId=row["questionId"])
+            self.assertEqual((code, res["error"]), (500, "agent is down"))
+
+    async def test_claude_answer_must_match_the_question_shown(self) -> None:
+        chat_id, row = await self._start_waiting_chat("SIMULATE_CC_PERMISSION run suite", engine="claude_code")
+        self.assertEqual(row["questionId"], "cc:perm_req_1:tu_1")
+        self.assertEqual(row["pendingQuestionOptions"], ["Allow once", "Deny"])
+        pending = self.bridge.claude.sessions[chat_id].pending_control
+
+        code, res = await self._answer(chat_id, optionIndex=0, questionId="cc:perm_req_0:tu_0")
+        self.assertEqual((code, res["code"]), (409, "question_changed"))
+        self.assertIs(self.bridge.claude.sessions[chat_id].pending_control, pending)
+
+        code, _ = await self._answer(chat_id, optionIndex=0, questionId=row["questionId"])
+        self.assertEqual(code, 200)
+        code, res = await self._answer(chat_id, optionIndex=0, questionId=row["questionId"])
+        self.assertEqual((code, res["code"]), (409, "question_not_pending"))
+
     async def test_triage_sync_artifacts_diff_models_account_analytics_sse(self) -> None:
         # Open SSE stream on `/api/events` (and verify `/api/stream` as well)
         host_port = self.base_url.replace("http://", "")
