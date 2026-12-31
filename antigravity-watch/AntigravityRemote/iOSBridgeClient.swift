@@ -1662,7 +1662,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     func applyPairingString(_ raw: String, origin: PairingOrigin) -> (ok: Bool, message: String) {
         guard let link = PairingLink(raw) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            return (false, "Not an Antigravity QR code. Open Antigravity HUD on the Mac and use Connect iPhone.")
+            return (false, "Not a pairing QR code. Open \(ProductName.notchApp) on the Mac and use Connect iPhone.")
         }
         switch PairingPolicy.decide(link, origin: origin, current: pairingState) {
         case .reject(let message):
@@ -3703,12 +3703,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 guard let self else { return }
                 switch state {
                 case .failed:
-                    self.discoveryIssue = "Wi-Fi search stopped. If Antigravity has no Local Network access, turn it on in iPhone Settings."
+                    self.discoveryIssue = "Wi-Fi search stopped. If \(ProductName.display) has no Local Network access, turn it on in iPhone Settings."
                     // A failed browser never recovers. Dropping it lets the next foreground start a
                     // fresh one, which is what a user who just granted the permission expects.
                     self.browser = nil
                 case .waiting:
-                    self.discoveryIssue = "Waiting on the network. Check Wi-Fi, and Local Network access for Antigravity in iPhone Settings."
+                    self.discoveryIssue = "Waiting on the network. Check Wi-Fi, and Local Network access for \(ProductName.display) in iPhone Settings."
                 case .ready:
                     self.discoveryIssue = nil
                 case .cancelled:
@@ -7668,7 +7668,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 "type": "test"
             ]
         } else {
-            content.title = "🟠 Waiting for reply · Antigravity"
+            content.title = "🟠 Waiting for reply · \(ProductName.display)"
             content.subtitle = "Test Notification"
             content.body = "Notifications on iPhone and Apple Watch are working!"
         }
@@ -8983,7 +8983,7 @@ extension iOSBridgeClient: UNUserNotificationCenterDelegate {
     @MainActor
     private func reportUnansweredQuestion(chatId: String, content source: UNNotificationContent, message: String) {
         let content = UNMutableNotificationContent()
-        content.title = (source.userInfo["projectName"] as? String) ?? "Antigravity"
+        content.title = (source.userInfo["projectName"] as? String) ?? ProductName.display
         content.subtitle = source.subtitle
         content.body = message
         content.sound = .default

@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Agents</string>
+    <string>Showcaller</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -21,9 +21,9 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Antigravity uses the microphone to record voice instructions for your Mac chats.</string>
+    <string>Showcaller uses the microphone to record voice instructions for your Mac chats.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Antigravity uses the camera to scan pairing QR codes and take photos to attach to chats.</string>
+    <string>Showcaller uses the camera to scan pairing QR codes and take photos to attach to chats.</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>NSSupportsLiveActivities</key>
@@ -46,7 +46,7 @@
         <string>com.solotounicorn.AntigravityRemote.refresh</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Antigravity connects to your Mac over the local network to show active agents and send messages to chat.</string>
+    <string>Showcaller connects to your Mac over the local network to show active agents and send messages to chat.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_antigravity-hud._tcp</string>

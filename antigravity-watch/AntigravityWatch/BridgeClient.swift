@@ -1760,7 +1760,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
     @MainActor
     private func reportUnansweredQuestion(chatId: String, content source: UNNotificationContent, message: String) {
         let content = UNMutableNotificationContent()
-        content.title = (source.userInfo["projectName"] as? String) ?? "Antigravity"
+        content.title = (source.userInfo["projectName"] as? String) ?? ProductName.display
         content.subtitle = source.subtitle
         content.body = message
         content.sound = .default

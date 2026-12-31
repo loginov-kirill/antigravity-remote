@@ -67,7 +67,7 @@ public enum MacOnlyToolsCatalog {
         MacOnlyToolCapability(
             id: "mac_coreaudio_mlx",
             title: "Mac CoreAudio & Apple Silicon ML",
-            detail: "Mac room mic tap, local Metal mlx-audio Whisper/Kokoro & Desktop HUD / Electron CDP",
+            detail: "Mac room mic tap, local Metal mlx-audio Whisper/Kokoro & notch app / Electron CDP",
             icon: "waveform.and.mic"
         ),
         MacOnlyToolCapability(

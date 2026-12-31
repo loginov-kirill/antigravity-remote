@@ -1355,7 +1355,7 @@ struct iOSAnalyticsView: View {
             Text(client.analyticsError ?? "Analytics unavailable")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(textPrimary)
-            Text("Connect to your Mac running Antigravity HUD to view activity insights.")
+            Text("Connect to your Mac running \(ProductName.notchApp) to view activity insights.")
                 .font(.system(size: 12))
                 .foregroundStyle(textSecondary)
                 .multilineTextAlignment(.center)

@@ -7,6 +7,8 @@ import plistlib
 import subprocess
 from pathlib import Path
 
+# Mirrors `ProductName.display` in Shared/Logic/ProductName.swift, see tests/test_product_name.py.
+PRODUCT_NAME = "Showcaller"
 OUT_DIR = Path(__file__).resolve().parent
 
 UUID_LIST = "11111111-1111-4111-8111-111111111101"
@@ -177,7 +179,7 @@ def build_watch_voice_shortcut(base_url: str, token: str) -> dict:
                 "WFWorkflowActionParameters": {
                     "UUID": UUID_PICK,
                     "WFInput": action_output_var(UUID_DICT, "Dictionary"),
-                    "WFChooseFromListActionPrompt": "Choose an Antigravity chat",
+                    "WFChooseFromListActionPrompt": "Choose a chat",
                 },
             },
             {
@@ -203,7 +205,7 @@ def build_watch_voice_shortcut(base_url: str, token: str) -> dict:
             {
                 "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
                 "WFWorkflowActionParameters": {
-                    "WFNotificationActionTitle": "Antigravity",
+                    "WFNotificationActionTitle": PRODUCT_NAME,
                     "WFNotificationActionBody": token_string_with_var(UUID_MSG, "Dictionary Value"),
                 },
             },
@@ -237,7 +239,7 @@ def build_action_button_router_shortcut() -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build signed Antigravity Shortcuts for iPhone & Apple Watch.")
+    parser = argparse.ArgumentParser(description=f"Build signed {PRODUCT_NAME} Shortcuts for iPhone & Apple Watch.")
     parser.add_argument("host", nargs="?", default=os.environ.get("BRIDGE_URL", "mac.local:17389"))
     parser.add_argument("--token", default=os.environ.get("BRIDGE_AUTH_TOKEN", ""), help="Optional Bearer token")
     args = parser.parse_args()

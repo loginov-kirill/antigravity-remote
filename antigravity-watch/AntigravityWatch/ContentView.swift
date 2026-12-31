@@ -57,7 +57,7 @@ struct ContentView: View {
                             }
                             // Never-paired is its own problem and needs its own instruction.
                             if client.isUnpaired {
-                                Text("Open Antigravity on iPhone and connect a Mac")
+                                Text("Open \(ProductName.display) on iPhone and connect a Mac")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }

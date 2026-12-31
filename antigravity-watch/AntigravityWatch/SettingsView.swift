@@ -10,7 +10,7 @@ struct SettingsView: View {
             List {
                 Section("Mac Address (IP:port)") {
                     // A bare text field tells a newcomer nothing about what belongs in it.
-                    Text("Pair the iPhone app first and this fills itself in. To type it by hand, use the address Antigravity HUD shows on the Mac next to Connect iPhone.")
+                    Text("Pair the iPhone app first and this fills itself in. To type it by hand, use the address \(ProductName.notchApp) shows on the Mac next to Connect iPhone.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
@@ -33,7 +33,7 @@ struct SettingsView: View {
                 // Always rendered: an empty list is itself information, as long as it says so.
                 Section("Discovered Macs (Wi-Fi)") {
                     if client.discoveredMacs.isEmpty {
-                        Text("Searching for Macs running Antigravity HUD on this Wi-Fi")
+                        Text("Searching for Macs running \(ProductName.notchApp) on this Wi-Fi")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {

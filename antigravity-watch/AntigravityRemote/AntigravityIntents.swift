@@ -115,7 +115,7 @@ struct AntigravityProjectQuery: EntityStringQuery {
 @available(iOS 17.0, *)
 struct OpenNewChatIntent: AppIntent {
     static var title: LocalizedStringResource = "New Chat"
-    static var description = IntentDescription("Opens Antigravity directly to the New Chat screen.")
+    static var description = IntentDescription("Opens the app directly to the New Chat screen.")
     static var openAppWhenRun: Bool = true
 
     @MainActor
@@ -129,8 +129,8 @@ struct OpenNewChatIntent: AppIntent {
 
 @available(iOS 17.0, *)
 struct OpenSpecificChatIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Antigravity Chat"
-    static var description = IntentDescription("Opens a specific chat in Antigravity.")
+    static var title: LocalizedStringResource = "Open Chat"
+    static var description = IntentDescription("Opens a specific chat in the app.")
     static var openAppWhenRun: Bool = true
     static var isDiscoverable: Bool = false
 
@@ -158,7 +158,7 @@ struct OpenSpecificChatIntent: AppIntent {
 
 @available(iOS 17.0, *)
 struct CheckAgentsStatusIntent: AppIntent {
-    static var title: LocalizedStringResource = "Antigravity Agents Status"
+    static var title: LocalizedStringResource = "Agent Status"
     static var description = IntentDescription("Checks your active agents and reports their status.")
     static var openAppWhenRun: Bool = false
 
@@ -181,7 +181,7 @@ struct CheckAgentsStatusIntent: AppIntent {
                 let first = running[0]
                 return "Active agents: \(running.count). \(first.projectName): \(first.currentAction.isEmpty ? first.title : first.currentAction)."
             }
-            return "All Antigravity agents are idle."
+            return "All agents are idle."
         }
         return .result(dialog: IntentDialog(stringLiteral: summary))
     }
@@ -191,7 +191,7 @@ struct CheckAgentsStatusIntent: AppIntent {
 
 @available(iOS 17.0, *)
 struct NewAntigravityTaskIntent: AppIntent {
-    static var title: LocalizedStringResource = "New Antigravity Task"
+    static var title: LocalizedStringResource = "New Agent Task"
     static var description = IntentDescription("Opens a compact dark project picker overlay without leaving your current app.")
     static var openAppWhenRun: Bool = false
 
@@ -243,7 +243,7 @@ struct NewAntigravityTaskIntent: AppIntent {
 @available(iOS 17.0, *)
 struct SendTaskToProjectIntent: AppIntent {
     static var title: LocalizedStringResource = "Send Task to Project"
-    static var description = IntentDescription("Prompts for a task and sends it to the selected Antigravity project.")
+    static var description = IntentDescription("Prompts for a task and sends it to the selected project.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 
@@ -258,7 +258,7 @@ struct SendTaskToProjectIntent: AppIntent {
 
     @Parameter(
         title: "Task",
-        requestValueDialog: IntentDialog("What should Antigravity do?")
+        requestValueDialog: IntentDialog("What should the agent do?")
     )
     var prompt: String?
 
@@ -455,7 +455,7 @@ private struct QuickProjectPickerSnippetView: View {
 
 @available(iOS 17.0, *)
 struct StopActiveAgentIntent: AppIntent {
-    static var title: LocalizedStringResource = "Stop Antigravity Agent"
+    static var title: LocalizedStringResource = "Stop Agent"
     static var description = IntentDescription("Stops the current generation of an active agent.")
     static var openAppWhenRun: Bool = false
 
