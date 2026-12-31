@@ -79,7 +79,9 @@
 		C80000B02000000000000001 /* TabletSplitWidth.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000B00000000000000001 /* TabletSplitWidth.swift */; };
 		C80000F12000000000000001 /* ChatTextScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000F10000000000000001 /* ChatTextScale.swift */; };
 		C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000D00000000000000001 /* ProjectLaunchPreset.swift */; };
+		C80001102000000000000001 /* ChromeShot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001100000000000000001 /* ChromeShot.swift */; };
 		C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000E00000000000000001 /* TabletProjectLauncher.swift */; };
+		C80001202000000000000001 /* ChromeShotCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001200000000000000001 /* ChromeShotCard.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -208,7 +210,9 @@
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
 		C70000D00000000000000001 /* ProjectLaunchPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLaunchPreset.swift; sourceTree = "<group>"; };
+		C70001100000000000000001 /* ChromeShot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeShot.swift; sourceTree = "<group>"; };
 		C70000E00000000000000001 /* TabletProjectLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletProjectLauncher.swift; sourceTree = "<group>"; };
+		C70001200000000000000001 /* ChromeShotCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeShotCard.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -281,6 +285,7 @@
 				C7A0B0100000000000000001 /* OutboxDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
 				C70000D00000000000000001 /* ProjectLaunchPreset.swift */,
+				C70001100000000000000001 /* ChromeShot.swift */,
 				C70000A00000000000000001 /* DroppedFileName.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
 				C70000B00000000000000001 /* TabletSplitWidth.swift */,
@@ -354,6 +359,7 @@
 				C70000F2F0000000000000A1 /* TabletListSizing.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
 				C70000E00000000000000001 /* TabletProjectLauncher.swift */,
+				C70001200000000000000001 /* ChromeShotCard.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
 				BB0000310000000000000001 /* WalkAndTalkView.swift */,
 				BB0000170000000000000001 /* AntigravityLiveActivity.swift */,
@@ -578,7 +584,9 @@
 				AA0000140000000000000001 /* iOSContentView.swift in Sources */,
 				AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */,
 				C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */,
+				C80001102000000000000001 /* ChromeShot.swift in Sources */,
 				C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */,
+				C80001202000000000000001 /* ChromeShotCard.swift in Sources */,
 				AA0000300000000000000001 /* AnalyticsView.swift in Sources */,
 				AA0000310000000000000001 /* WalkAndTalkView.swift in Sources */,
 				AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */,

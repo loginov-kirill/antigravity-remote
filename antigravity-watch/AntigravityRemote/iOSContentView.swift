@@ -1256,6 +1256,7 @@ struct iOSContentView: View {
         let projectId: String
         let prompt: String
         var launchPreset: ProjectLaunchPreset? = nil
+        var attachments: [PendingAttachment] = []
     }
 
     /// Equatable, section-namespaced row wrapper so `LazyVStack` never aliases cells across
@@ -2405,6 +2406,7 @@ struct iOSContentView: View {
                 iOSNewChatSheet(
                     initialProjectId: request.projectId,
                     initialPrompt: request.prompt,
+                    initialAttachments: request.attachments,
                     launchPreset: request.launchPreset,
                     onCreated: request.launchPreset == nil ? nil : { client.routeToChat(chatId: $0) }
                 )
@@ -2523,8 +2525,16 @@ struct iOSContentView: View {
                 projects: LaunchableProject.list(from: client.projects),
                 defaultEngine: client.selectedLaunchEngine,
                 defaultModel: { client.currentModel(for: $0) },
-                onLaunch: { project, preset in
-                    newChatRequest = NewChatSheetRequest(projectId: project.id, prompt: "", launchPreset: preset)
+                client: client,
+                openChatId: activePushedChatId,
+                onLaunch: { project, preset, attachments in
+                    newChatRequest = NewChatSheetRequest(projectId: project.id, prompt: "", launchPreset: preset, attachments: attachments)
+                },
+                onAttach: { chat, attachment in
+                    client.handOff(attachment, toChat: chat.id)
+                    if activePushedChatId != chat.id {
+                        client.routeToChat(chatId: chat.id, hint: client.chat(byId: chat.id) == nil ? chat : nil)
+                    }
                 }
             )
         }
@@ -4246,6 +4256,7 @@ private func composePromptWithSlashCommand(_ cmd: WatchSlashCommand?, text: Stri
 struct iOSNewChatSheet: View {
     let initialProjectId: String
     var initialPrompt: String = ""
+    var initialAttachments: [PendingAttachment] = []
     var isInstantLaunch: Bool = false
     /// Set by the project launcher. Its engine and model apply to this chat only.
     var launchPreset: ProjectLaunchPreset? = nil
@@ -4264,6 +4275,7 @@ struct iOSNewChatSheet: View {
     @State private var isCreating = false
     @State private var errorText: String?
     @State private var pendingAttachments: [PendingAttachment] = []
+    @State private var didAddInitialAttachments = false
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
@@ -4277,6 +4289,7 @@ struct iOSNewChatSheet: View {
     init(
         initialProjectId: String,
         initialPrompt: String = "",
+        initialAttachments: [PendingAttachment] = [],
         isInstantLaunch: Bool = false,
         launchPreset: ProjectLaunchPreset? = nil,
         onCreated: ((String) -> Void)? = nil,
@@ -4284,6 +4297,7 @@ struct iOSNewChatSheet: View {
     ) {
         self.initialProjectId = initialProjectId
         self.initialPrompt = initialPrompt
+        self.initialAttachments = initialAttachments
         self.isInstantLaunch = isInstantLaunch
         self.launchPreset = launchPreset
         self.onCreated = onCreated
@@ -4385,6 +4399,11 @@ struct iOSNewChatSheet: View {
                     if let cmdName = saved.slashCommandName {
                         selectedSlashCommand = activeCommands.first(where: { $0.name == cmdName })
                     }
+                }
+                // Next to the saved draft, not instead of it.
+                if !didAddInitialAttachments {
+                    didAddInitialAttachments = true
+                    pendingAttachments.append(contentsOf: initialAttachments)
                 }
                 if isInstantLaunch {
                     // Instant zero-delay keyboard focus on Action Button launch
@@ -5869,6 +5888,12 @@ struct iOSChatDetailView: View {
                     statusBanner = message
                 }
             )
+            .onChange(of: client.attachmentHandoffs[chat.id], initial: true) { _, waiting in
+                guard waiting != nil else { return }
+                restoreSavedChatStateIfNeeded()
+                pendingAttachments.append(contentsOf: client.takeHandoff(forChat: chat.id))
+                statusBanner = nil
+            }
             .focusedSceneValue(\.chatSendAction, KeyboardAction(id: chat.id, isEnabled: canSend && !isSending) {
                 guard TabletKeyboard.modalDepth == 0 else { return }
                 triggerSendFromUI()

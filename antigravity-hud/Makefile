@@ -9,7 +9,7 @@ SDK_FLAG :=
 endif
 
 SWIFT_FLAGS = -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 $(SDK_FLAG)
-FRAMEWORKS = -framework Cocoa -framework Carbon -framework SwiftUI -framework Network -framework AVFoundation -framework CoreAudio -framework AudioToolbox -framework CoreML -framework ApplicationServices -framework Speech -framework CoreImage -framework CryptoKit -framework Security -framework IOKit -lsqlite3 -lz
+FRAMEWORKS = -framework Cocoa -framework Carbon -framework SwiftUI -framework Network -framework AVFoundation -framework CoreAudio -framework AudioToolbox -framework CoreML -framework ApplicationServices -framework Speech -framework CoreImage -framework CryptoKit -framework Security -framework IOKit -framework ScreenCaptureKit -lsqlite3 -lz
 
 BIN_DIR = bin
 APP_BUNDLE = $(BIN_DIR)/AntigravityHUD.app
@@ -21,7 +21,7 @@ SRCS = $(wildcard src/*.swift)
 # Pure-logic test runner. It compiles only the sources under test plus the test files, so it
 # builds in seconds, needs no Xcode project and no network, and never links the UI or SQLite.
 TEST_SRCS = $(wildcard tests/*.swift)
-TEST_UNDER_TEST = src/DerivationCore.swift src/AssistantTurn.swift src/DesktopLabelScript.swift src/PairingPage.swift src/ProductName.swift src/BridgeRequestGuard.swift src/PodLinkCore.swift src/PodSessionCore.swift src/ClaudeSessionSupervisor.swift
+TEST_UNDER_TEST = src/DerivationCore.swift src/AssistantTurn.swift src/DesktopLabelScript.swift src/PairingPage.swift src/ProductName.swift src/BridgeRequestGuard.swift src/PodLinkCore.swift src/PodSessionCore.swift src/ClaudeSessionSupervisor.swift src/ChromeWindowList.swift
 TEST_BIN = $(BIN_DIR)/agy-logic-tests
 # No -O: the suite is about behaviour, and -Onone keeps the compile under a few seconds.
 TEST_FLAGS = -swift-version 5 -target arm64-apple-macosx14.0 $(SDK_FLAG)

@@ -1302,6 +1302,41 @@ final class WatchBridgeServer {
         return response
     }
 
+    private static func chromeWindowsResponse(path: String) async -> HTTPResponse {
+        let rest = path.dropFirst("/api/chrome/windows".count).split(separator: "/")
+        do {
+            if rest.isEmpty {
+                let windows = try await ChromeCapture.windows()
+                return .json([
+                    "ok": true,
+                    "windows": windows.map { window -> [String: Any] in
+                        [
+                            "id": Int(window.id),
+                            "title": window.title,
+                            "isAgent": window.isAgent,
+                            "thumbnail": window.thumbnail?.base64EncodedString() ?? ""
+                        ]
+                    }
+                ])
+            }
+            guard rest.count == 2, rest[1] == "image", let id = UInt32(rest[0]) else {
+                return .json(["ok": false, "error": "Unknown Chrome window"], statusCode: 400, statusText: "Bad Request")
+            }
+            return HTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                body: try await ChromeCapture.image(windowId: id),
+                contentType: "image/jpeg",
+                cacheControl: "no-store"
+            )
+        } catch let failure as ChromeCapture.Failure {
+            // 409 and not 5xx: the phone reads a 5xx as a sleeping Mac and tries another route.
+            return .json(["ok": false, "error": failure.message], statusCode: 409, statusText: "Conflict")
+        } catch {
+            return .json(["ok": false, "error": error.localizedDescription], statusCode: 409, statusText: "Conflict")
+        }
+    }
+
     // MARK: - API Router
 
     @MainActor
@@ -1360,6 +1395,12 @@ final class WatchBridgeServer {
         // token and CORS is open, so answering them would hand the token to any local web page.
         if req.method == "GET" && req.path == "/api/pairing-link" && Self.isExternalRequest(req) {
             return .json(["ok": true, "link": RemoteTunnelManager.shared.pairingURI])
+        }
+
+        // GET /api/chrome/windows and /api/chrome/windows/{id}/image: pictures of Chrome for the iPad.
+        // Closed to this Mac for the same reason as the pairing link: a local web page could read them.
+        if req.method == "GET" && req.path.hasPrefix("/api/chrome/windows") && Self.isExternalRequest(req) {
+            return await Self.chromeWindowsResponse(path: req.path)
         }
 
         // POST /api/live-activity/token (Register iOS ActivityKit APNs push-to-update token)

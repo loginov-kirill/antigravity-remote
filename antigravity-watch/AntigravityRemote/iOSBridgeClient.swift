@@ -1869,6 +1869,47 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Chrome screenshots
+
+    /// Attachments picked outside a chat, waiting for that chat to take them into its composer.
+    @Published private(set) var attachmentHandoffs: [String: [PendingAttachment]] = [:]
+
+    func handOff(_ attachment: PendingAttachment, toChat chatId: String) {
+        attachmentHandoffs[chatId, default: []].append(attachment)
+    }
+
+    func takeHandoff(forChat chatId: String) -> [PendingAttachment] {
+        attachmentHandoffs.removeValue(forKey: chatId) ?? []
+    }
+
+    func fetchChromeWindows() async -> Result<[ChromeWindow], ChromeShotProblem> {
+        guard let answer = await readFromMac(path: "/api/chrome/windows", timeout: 12) else {
+            return .failure(ChromeShotProblem(message: "Cannot reach your Mac"))
+        }
+        return ChromeShotAnswer.windows(status: answer.status, body: answer.data)
+    }
+
+    func fetchChromeImage(windowId: Int) async -> Result<Data, ChromeShotProblem> {
+        guard let answer = await readFromMac(path: "/api/chrome/windows/\(windowId)/image", timeout: 20) else {
+            return .failure(ChromeShotProblem(message: "Cannot reach your Mac"))
+        }
+        if let problem = ChromeShotAnswer.problem(status: answer.status, body: answer.data) { return .failure(problem) }
+        return .success(answer.data)
+    }
+
+    /// For things only the Mac has, so the cloud server is never asked, even while it runs the chats.
+    private func readFromMac(path: String, timeout: TimeInterval) async -> (status: Int, data: Data)? {
+        for base in orderedMacCandidateBases() {
+            guard !Task.isCancelled else { return nil }
+            guard let url = URL(string: base + path),
+                  let (data, response) = try? await session.data(for: makeRequest(url: url, timeout: timeout)),
+                  let status = (response as? HTTPURLResponse)?.statusCode,
+                  !Self.isGatewayOrMacSleepingStatus(status) else { continue }
+            return (status, data)
+        }
+        return nil
+    }
+
     private var analyticsCacheByRange: [Int: AnalyticsResponse] = [:]
     private var analyticsFetchedAtByRange: [Int: Date] = [:]
     private var analyticsRequestGeneration: Int = 0

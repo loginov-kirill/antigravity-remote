@@ -20,5 +20,6 @@ PodSessionTests.run()
 SessionSupervisorTests.run()
 QuestionIdentityTests.run()
 ProductNameTests.run()
+ChromeWindowListTests.run()
 
 TestRunner.summarize()

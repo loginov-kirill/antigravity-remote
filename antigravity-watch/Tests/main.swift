@@ -20,5 +20,6 @@ TabletSplitWidthTests.run()
 ChatTextScaleTests.run()
 ProjectLaunchPresetTests.run()
 DroppedFileNameTests.run()
+ChromeShotTests.run()
 
 TestRunner.summarize()

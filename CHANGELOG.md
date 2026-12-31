@@ -66,6 +66,11 @@ cloud. The phone also stops depending on the Mac being awake.
   new chat there, and the chat appears on the right as soon as it is created. Each
   project keeps its own engine, model and effort, and such a chat stays on its model
   without changing the default on the Mac.
+- **iPad: a Chrome screenshot into any chat.** "Screenshot Chrome" at the top of the same
+  panel takes a picture of a Chrome window on the Mac. With several windows open you pick
+  one by its thumbnail, your own Chrome first and the ones driven by agents marked. The
+  picture then goes to a chat you already have, found by search if needed, or to a new
+  chat in a project. It waits in the message field, nothing is sent until you press send.
 - **Claude Code chats on the phone.** Start, resume and steer a real `claude`
   session: live turns, thinking and tool calls, permission prompts,
   `AskUserQuestion` choices and plan approvals, the Claude model and effort
@@ -132,6 +137,9 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### macOS HUD
 
+- **Chrome windows for the iPad.** The bridge lists the open Chrome windows and takes a
+  picture of one on request. It needs the Screen Recording permission and asks for it the
+  first time.
 - **Claude Code engine.** The HUD drives the user's own installed `claude` CLI
   over the official `stream-json` protocol, so their `CLAUDE.md` files,
   subscription login, installed skills, slash commands, hooks and MCP servers
@@ -256,6 +264,8 @@ cloud. The phone also stops depending on the Mac being awake.
   Any device on the LAN could previously skip the bearer token by sending a
   local-looking `Host`. Only connections that really originate on the Mac are
   tokenless now, and the token comparison is constant time.
+- **Chrome screenshots are only for paired devices.** Requests from the Mac itself need no
+  token, so a web page could have read them. The bridge refuses such requests here.
 
 ### Cloud bridge
 
