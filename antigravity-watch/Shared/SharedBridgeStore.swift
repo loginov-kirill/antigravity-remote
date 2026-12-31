@@ -1600,6 +1600,22 @@ public enum SharedBridgeAPI {
         return (false, nil, (obj["error"] as? String) ?? "Failed to create chat")
     }
 
+    /// Every project a chat can start in, in the order of the app. The light status the widgets use has
+    /// no projects in it, so this asks for the full one. Automation projects are left out.
+    public static func fetchProjects() async -> [(id: String, name: String)]? {
+        guard let res = await performWithFailover(pathAndQuery: "/api/status", method: "GET"),
+              res.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: res.data) as? [String: Any],
+              let rows = obj["projects"] as? [[String: Any]] else { return nil }
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard (row["isAutomation"] as? Bool) != true, let name = row["name"] as? String, !name.isEmpty else { return nil }
+            let projectId = (row["projectId"] as? String) ?? ""
+            let id = projectId.isEmpty ? name : projectId
+            return seen.insert(id).inserted ? (id: id, name: name) : nil
+        }
+    }
+
     /// Turns a recording into text without sending it to any chat.
     public static func transcribe(audio: Data, lang: String) async -> [String: Any] {
         var comps = URLComponents()

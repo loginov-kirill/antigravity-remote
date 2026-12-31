@@ -43,15 +43,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private static func projects() async -> [String: Any] {
-        let live = await SharedBridgeAPI.fetchStatusAndSaveSnapshot()
-        guard let snapshot = live ?? SharedBridgeStore.loadSnapshot() else { return failure("Cannot reach Mac") }
-        var seen = Set<String>()
-        let rows = snapshot.projects.compactMap { project -> [String: Any]? in
-            let id = project.projectId.isEmpty ? project.name : project.projectId
-            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
-            return ["id": id, "name": project.name]
-        }
-        return ["ok": true, "projects": rows]
+        guard let found = await SharedBridgeAPI.fetchProjects() else { return failure("Cannot reach Mac") }
+        return ["ok": true, "projects": found.map { ["id": $0.id, "name": $0.name] }]
     }
 
     private static func failure(_ text: String) -> [String: Any] {

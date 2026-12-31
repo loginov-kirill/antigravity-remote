@@ -1,24 +1,31 @@
 // The page editor: circle an element with the pencil, say what to change, see it on the page at once.
 // Runs in the page next to its own scripts but in a world of its own. All UI sits in a shadow root.
 (() => {
-  if (globalThis.AGWEditor) {
-    globalThis.AGWEditor.toggle();
-    return;
-  }
+  // Safari may load the file twice on one page. Opening is a separate call, see `background.js`.
+  if (globalThis.AGWEditor) return;
 
   const core = globalThis.AGWEditorCore;
   const storeKey = `agw:${location.origin}`;
   const Speech = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
 
+  // How the page reacts while the editor is open.
+  const MODES = {
+    pencil: ['pen', 'Pencil', 'The pencil draws, a finger scrolls'],
+    finger: ['finger', 'Finger', 'Draw with a finger'],
+    tap: ['target', 'Tap to pick', 'Tap elements to mark them'],
+    browse: ['hand', 'Browse', 'The page works as usual'],
+  };
+
   const state = {
     open: false,
+    menu: false,
+    mode: 'pencil',
     busy: false,
     before: false,
-    finger: false,
-    minimized: false,
+    listed: false,
     marks: [],
     edits: [],
-    projects: null,
+    projects: [],
     project: '',
     lang: '',
     nextMark: 1,
@@ -36,8 +43,12 @@
     mic: icon('M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3'),
     pen: icon('M4 20l1-4L16 5l3 3L8 19l-4 1ZM14 7l3 3'),
     eye: icon('M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'),
-    min: icon('M6 9l6 6 6-6'),
-    close: icon('M6 6l12 12M18 6L6 18'),
+    finger: icon('M9 12V5a1.5 1.5 0 0 1 3 0v6l5 1.4a2 2 0 0 1 1.4 2.4L17.5 20H10l-4-5a1.5 1.5 0 0 1 2.3-1.9L9 14'),
+    target: icon('M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M12 9v6M9 12h6'),
+    hand: icon('M5 4l14 7-6 2-2 6L5 4Z'),
+    bubble: icon('M4 20l1-4L16 5l3 3L8 19l-4 1ZM14 7l3 3'),
+    close: icon('M5 12l5 5L19 7'),
+    hide: icon('M4 4l16 16M10 6c8-1 12 6 12 6a18 18 0 0 1-3 3.5M6 8a17 17 0 0 0-4 4s4 7 10 7a10 10 0 0 0 4-.8'),
     undo: icon('M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6'),
   };
 
@@ -46,37 +57,45 @@
     [hidden] { display: none !important; }
     * { box-sizing: border-box; font: 500 15px/1.4 -apple-system, system-ui, sans-serif; letter-spacing: 0; }
     canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-    .panel { position: fixed; right: 16px; bottom: 16px; width: min(420px, calc(100vw - 32px)); pointer-events: auto;
-      background: #0e0f12; color: #e6e8f0; border: 1px solid rgba(255,255,255,.14); border-radius: 18px;
-      box-shadow: 0 18px 50px rgba(0,0,0,.45); overflow: hidden; -webkit-user-select: none; user-select: none; }
-    header { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 16px; touch-action: none; cursor: grab; }
-    header b { flex: 1; font-weight: 650; }
-    button { border: 0; background: none; color: inherit; cursor: pointer; border-radius: 12px; min-width: 44px; min-height: 44px;
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; touch-action: manipulation; }
+    .bubble, .menu, .panel { position: fixed; left: 0; top: 0; pointer-events: auto; background: #0e0f12; color: #e6e8f0;
+      border: 1px solid rgba(255,255,255,.16); box-shadow: 0 8px 28px rgba(0,0,0,.35); -webkit-user-select: none; user-select: none; }
+    button.bubble { width: 52px; height: 52px; padding: 0; border-radius: 26px; touch-action: none; }
+    .bubble svg { width: 24px; height: 24px; }
+    .bubble.active { background: #47adff; color: #04121f; }
+    .bubble b { position: absolute; top: -5px; right: -5px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px;
+      background: #ff4d4d; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; }
+    .menu { width: 224px; padding: 6px; border-radius: 16px; overflow: auto; }
+    .menu button { width: 100%; min-height: 40px; justify-content: flex-start; gap: 12px; padding: 0 10px; }
+    .menu select { width: 100%; }
+    .menu hr { border: 0; border-top: 1px solid rgba(255,255,255,.1); margin: 6px 4px; }
+    .panel { width: min(340px, calc(100vw - 16px)); display: flex; flex-direction: column; padding: 6px; gap: 6px; border-radius: 16px; overflow: hidden; }
+    button { flex: none; border: 0; background: none; color: inherit; cursor: pointer; border-radius: 10px; min-width: 38px; min-height: 38px;
+      display: inline-flex; align-items: center; justify-content: center; padding: 0 8px; touch-action: manipulation; }
     button:disabled { opacity: .4; cursor: default; }
     button:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid #47adff; outline-offset: -2px; }
-    svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .on { background: rgba(71,173,255,.2); color: #7cc4ff; }
     .live { background: #ff4d4d; color: #fff; }
-    .body { padding: 0 12px 12px; display: grid; gap: 10px; }
-    .minimized .body { display: none; }
-    .edits { display: grid; gap: 6px; max-height: 26vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
-    .edits:empty, .chips:empty, .status:empty { display: none; }
-    .edits li { display: flex; align-items: center; gap: 4px; background: #181a1f; border-radius: 12px; padding: 2px 2px 2px 12px; }
-    .edits span { flex: 1; padding: 8px 0; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
+    .edits { flex: 0 1 auto; min-height: 0; max-height: 30vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+    .status:empty { display: none; }
+    .edits li { display: flex; align-items: center; background: #181a1f; border-radius: 10px; padding-left: 10px; margin-bottom: 4px; }
+    .edits span { flex: 1; padding: 6px 0; font-size: 13px; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
     .edits small { display: block; font-size: 12px; color: #9aa0ad; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chips button { min-height: 36px; background: rgba(255,92,92,.16); color: #ffb3b3; padding: 0 12px; font-size: 13px; max-width: 100%; }
-    .chips i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-    textarea { width: 100%; min-height: 72px; max-height: 30vh; resize: none; border: 1px solid rgba(255,255,255,.12); border-radius: 12px;
-      background: #181a1f; color: #fff; padding: 10px 12px; font-size: 16px; -webkit-user-select: text; user-select: text; }
+    .marks { display: flex; flex: none; align-items: center; gap: 4px; }
+    .chips { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+    .chips button { min-height: 32px; min-width: 34px; background: rgba(71,173,255,.2); color: #a9d7ff; font-size: 13px; }
+    .marks > button { min-height: 32px; color: #9aa0ad; font-size: 13px; }
+    textarea { flex: 1; min-width: 0; height: 40px; max-height: 128px; resize: none; border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
+      background: #181a1f; color: #fff; padding: 8px 10px; font-size: 16px; -webkit-user-select: text; user-select: text; }
     textarea::placeholder { color: #8a909c; }
-    .row { display: flex; align-items: center; gap: 6px; }
+    .row { display: flex; flex: none; align-items: flex-end; gap: 2px; }
     .grow { flex: 1; min-width: 0; }
-    .primary { background: #47adff; color: #04121f; font-weight: 650; padding: 0 18px; }
-    .code { background: #3dd68c; color: #04170d; font-weight: 650; padding: 0 16px; white-space: nowrap; }
-    select { height: 44px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: #181a1f; color: #e6e8f0; padding: 0 10px; font-size: 16px; }
-    .status { color: #9aa0ad; font-size: 13px; }
+    .primary { background: #47adff; color: #04121f; font-weight: 650; padding: 0 12px; margin-left: 4px; }
+    .code { display: block; background: #3dd68c; color: #04170d; font-weight: 650; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .count { color: #9aa0ad; font-size: 13px; }
+    select { height: 38px; text-overflow: ellipsis; border-radius: 10px; border: 0; background: #181a1f; color: #e6e8f0; padding: 0 8px; font-size: 16px; }
+    textarea { scrollbar-width: none; }
+    .status { flex: none; color: #9aa0ad; font-size: 13px; padding: 0 6px; }
     .status.bad { color: #ff9a9a; }
     .status a { color: #7cc4ff; font-size: 13px; }
     @media (prefers-reduced-motion: no-preference) { .live { animation: pulse 1.4s ease-in-out infinite; } }
@@ -93,38 +112,50 @@
   root.adoptedStyleSheets = [makeSheet(CSS_TEXT)];
   root.innerHTML = `
     <canvas></canvas>
-    <section class="panel" role="region" aria-label="Page editor">
-      <header>
-        <b>Page editor</b>
-        <button data-do="before" aria-pressed="false" aria-label="Show the page before the changes">${ICONS.eye}</button>
-        <button data-do="minimize" aria-label="Collapse">${ICONS.min}</button>
-        <button data-do="close" aria-label="Close the editor">${ICONS.close}</button>
-      </header>
-      <div class="body">
-        <ul class="edits"></ul>
-        <div class="chips"></div>
-        <textarea aria-label="What to change" placeholder="Circle something with the pencil and say what to change"></textarea>
+    <button class="bubble" aria-haspopup="menu" aria-expanded="false"></button>
+    <div class="menu" role="menu" aria-label="Page editor" hidden>
+      ${Object.entries(MODES).map(([mode, [glyph, name]]) => `<button role="menuitemradio" data-mode="${mode}">${ICONS[glyph]}${name}</button>`).join('')}
+      <hr>
+      <select aria-label="Project"></select>
+      <button role="menuitemcheckbox" data-do="before">${ICONS.eye}Show original</button>
+      <hr>
+      <button role="menuitem" data-do="close">${ICONS.close}Finish editing</button>
+      <button role="menuitem" data-do="hide">${ICONS.hide}Hide this button</button>
+    </div>
+    <section class="panel" role="region" aria-label="Page editor" hidden>
+        <ul class="edits" hidden></ul>
+        <div class="marks" hidden>
+          <div class="chips"></div>
+          <button data-do="clear">Clear</button>
+        </div>
         <div class="row">
           <button data-do="mic" aria-pressed="false" aria-label="Dictate">${ICONS.mic}</button>
           <button data-do="lang" aria-label="Dictation language"></button>
-          <button data-do="finger" aria-pressed="false" aria-label="Draw with a finger">${ICONS.pen}</button>
-          <span class="grow"></span>
+          <textarea rows="1" aria-label="What to change" placeholder="What to change"></textarea>
           <button class="primary" data-do="apply">Apply</button>
         </div>
         <div class="row" data-part="ship" hidden>
-          <select class="grow" aria-label="Project"></select>
-          <button class="code" data-do="code">Send to code</button>
+          <button class="count" data-do="list" aria-expanded="false"></button>
+          <button data-do="undo" aria-label="Undo the last edit">${ICONS.undo}</button>
+          <button class="code grow" data-do="code"></button>
         </div>
         <div class="status" role="status"></div>
-      </div>
     </section>`;
 
   const $ = (sel) => root.querySelector(sel);
   const canvas = $('canvas');
   const panel = $('.panel');
+  const bubble = $('.bubble');
+  const menu = $('.menu');
   const input = $('textarea');
   const select = $('select');
   const status = $('.status');
+  // One line until there is more to read.
+  function fit() {
+    input.style.height = '40px';
+    input.style.height = `${Math.min(128, input.scrollHeight + 2)}px`;
+    input.scrollTop = input.scrollHeight;
+  }
   const button = (name) => $(`[data-do="${name}"]`);
 
   function say(text, bad = false) {
@@ -144,14 +175,18 @@
 
   function save() {
     const edits = state.edits.slice(-60);
-    browser.storage.local.set({ [storeKey]: { edits, project: state.project }, 'agw:lang': state.lang }).catch(() => {});
+    browser.storage.local.set({ [storeKey]: { edits, project: state.project }, 'agw:lang': state.lang, 'agw:bubble': { mode: state.mode, spot } }).catch(() => {});
   }
 
   async function load() {
-    const kept = await browser.storage.local.get([storeKey, 'agw:lang']).catch(() => ({}));
+    const kept = await browser.storage.local.get([storeKey, 'agw:lang', 'agw:projects', 'agw:bubble']).catch(() => ({}));
     const page = kept[storeKey] || {};
     state.edits = page.edits || [];
     state.project = page.project || '';
+    state.projects = kept['agw:projects'] || [];
+    const bubbleKept = kept['agw:bubble'] || {};
+    if (MODES[bubbleKept.mode]) state.mode = bubbleKept.mode;
+    if (bubbleKept.spot) Object.assign(spot, bubbleKept.spot);
     state.nextEdit = 1 + Math.max(0, ...state.edits.map((e) => e.id));
     const russian = (navigator.languages || []).some((l) => l.startsWith('ru'));
     state.lang = kept['agw:lang'] || (russian ? 'ru-RU' : 'en-US');
@@ -288,7 +323,8 @@
     return out;
   }
 
-  function describe(el) {
+  // `brief` leaves out the surroundings, so that twenty marks still make a short request.
+  function describe(el, brief) {
     const r = el.getBoundingClientRect();
     const info = {
       tag: el.localName,
@@ -301,6 +337,7 @@
     for (const name of ['role', 'aria-label', 'alt', 'type']) {
       if (el.getAttribute(name)) info[name] = core.clip(el.getAttribute(name), 80);
     }
+    if (brief) return info;
     const children = [...el.children].slice(0, 10).map((c) => ({ tag: c.localName, selector: selectorFor(c), text: words(c, 60) }));
     if (children.length) info.children = children;
     const parent = el.parentElement;
@@ -397,11 +434,11 @@
     return points.map((p) => ({ x: p.x - r.left, y: p.y - r.top }));
   };
 
-  function addMark(points) {
+  function addMark(points, alone = false) {
     const box = core.strokeBox(points);
     const now = Date.now();
     const last = state.marks[state.marks.length - 1];
-    if (core.continuesMark(last, box, now)) {
+    if (!alone && core.continuesMark(last, box, now)) {
       const whole = core.union(last.box, box);
       const target = targetAt(whole);
       if (!target) return;
@@ -422,10 +459,20 @@
     redraw();
   }
 
+  // A tap marks an element, a second tap on it takes the mark back.
+  function pick(point) {
+    const target = targetAt(core.strokeBox([point]));
+    if (!target) return;
+    const old = state.marks.find((m) => m.el === target);
+    if (old) removeMark(old.n);
+    else addMark([point], true);
+  }
+
   function removeMark(n) {
     state.marks = state.marks.filter((m) => m.n !== n);
     voice.forget(n);
     input.value = input.value.replace(new RegExp(`\\s*\\[${n}\\]`, 'g'), '');
+    fit();
     showMarks();
     redraw();
   }
@@ -434,14 +481,15 @@
     const chips = $('.chips');
     chips.replaceChildren(...state.marks.map((mark) => {
       const chip = document.createElement('button');
-      const label = document.createElement('i');
       const text = words(mark.el, 28);
-      label.textContent = `${mark.n}  ${mark.el.localName}${text ? ` "${text}"` : ''}  ×`;
-      chip.setAttribute('aria-label', `Remove mark ${mark.n}`);
-      chip.append(label);
+      chip.textContent = `${mark.n} ×`;
+      chip.setAttribute('aria-label', `Remove mark ${mark.n}, ${mark.el.localName} ${text}`);
       chip.addEventListener('click', () => removeMark(mark.n));
       return chip;
     }));
+    $('.marks').hidden = !state.marks.length;
+    chips.scrollLeft = chips.scrollWidth;
+    showBubble();
   }
 
   // ---------------------------------------------------------------- pencil
@@ -450,9 +498,9 @@
   let lastStrokeAt = 0;
   let frame = 0;
 
-  const inPanel = (event) => event.composedPath().includes(panel);
-  const draws = (event) => state.open && !state.minimized && !inPanel(event)
-    && (event.pointerType === 'pen' || state.finger) && event.isPrimary && event.button === 0;
+  const inPanel = (event) => event.composedPath().includes(host);
+  const draws = (event) => !inPanel(event) && event.isPrimary && event.button === 0
+    && (state.mode === 'finger' || (state.mode === 'pencil' && event.pointerType === 'pen'));
 
   function redraw() {
     cancelAnimationFrame(frame);
@@ -467,7 +515,7 @@
     const g = canvas.getContext('2d');
     g.setTransform(scale, 0, 0, scale, 0, 0);
     g.clearRect(0, 0, innerWidth, innerHeight);
-    if (!state.open || state.minimized) return;
+    if (!state.open) return;
     g.lineCap = 'round';
     g.lineJoin = 'round';
     const line = (points, dx = 0, dy = 0) => {
@@ -500,8 +548,21 @@
     }
   }
 
+  let press = null;
+  let dismissedAt = 0;
   const listeners = [
     ['pointerdown', (e) => {
+      if (state.menu && !inPanel(e)) {
+        openMenu(false);
+        // The first tap next to an open menu only closes it. A pencil stroke counts right away.
+        if (e.pointerType !== 'pen' || state.mode !== 'pencil') {
+          dismissedAt = Date.now();
+          e.preventDefault();
+          return;
+        }
+      }
+      // Safari on the iPad sends no click for plain text, so a tap is read from the pointer itself.
+      press = state.mode === 'tap' && !inPanel(e) && e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
       if (!draws(e)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -517,6 +578,8 @@
       redraw();
     }],
     ['pointerup', (e) => {
+      if (press && e.isPrimary && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10) pick(press);
+      press = null;
       if (!drawing || e.pointerId !== drawing.id) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -527,17 +590,20 @@
       redraw();
     }],
     ['pointercancel', (e) => {
+      press = null;
       if (drawing && e.pointerId === drawing.id) { drawing = null; redraw(); }
     }],
-    // Without this the pencil scrolls the page. Fingers keep scrolling unless finger drawing is on.
+    // Without this the pencil scrolls the page instead of drawing.
     ['touchstart', (e) => {
-      if (!state.open || state.minimized || inPanel(e)) return;
-      if (state.finger || [...e.changedTouches].some((t) => t.touchType === 'stylus')) e.preventDefault();
+      if (inPanel(e)) return;
+      const pencil = [...e.changedTouches].some((t) => t.touchType === 'stylus');
+      if (state.mode === 'finger' || (state.mode === 'pencil' && pencil)) e.preventDefault();
     }],
     // A mark on a link must not follow the link.
     ['click', (e) => {
-      if (inPanel(e) || !state.open || state.minimized) return;
-      if (state.finger || Date.now() - lastStrokeAt < 500) {
+      if (inPanel(e)) return;
+      const own = state.mode === 'tap' || state.mode === 'finger' || (state.mode === 'pencil' && Date.now() - lastStrokeAt < 500);
+      if (own || Date.now() - dismissedAt < 700) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -561,7 +627,7 @@
 
     show() {
       input.value = core.dictatedText(this.before, this.phrases, this.cuts);
-      input.scrollTop = input.scrollHeight;
+      fit();
     },
 
     cut(n) {
@@ -649,7 +715,7 @@
         return;
       }
       if (!this.wanted || !state.open) this.stop();
-      else say('Recording. Circle things while you talk, then tap the microphone again.');
+      else say('Recording. Tap the microphone again to finish.');
     },
 
     async finishRecording() {
@@ -708,6 +774,14 @@
 
   // ---------------------------------------------------------------- edits
 
+  function removeEdit(edit) {
+    state.edits = state.edits.filter((e) => e !== edit);
+    rerender();
+    showEdits();
+    save();
+    say('');
+  }
+
   function showEdits() {
     $('.edits').replaceChildren(...pageEdits().map((edit) => {
       const row = document.createElement('li');
@@ -719,21 +793,28 @@
       const undo = document.createElement('button');
       undo.innerHTML = ICONS.undo;
       undo.setAttribute('aria-label', `Undo: ${edit.reply || edit.request}`);
-      undo.addEventListener('click', () => {
-        state.edits = state.edits.filter((e) => e !== edit);
-        rerender();
-        showEdits();
-        save();
-      });
+      undo.addEventListener('click', () => removeEdit(edit));
       row.append(text, undo);
       return row;
     }));
     const list = $('.edits');
     list.scrollTop = list.scrollHeight;
+    const shown = pageEdits().length;
     const waiting = state.edits.filter((e) => !e.sent).length;
-    $('[data-part="ship"]').hidden = waiting === 0;
-    button('code').textContent = waiting > 1 ? `Send ${waiting} to code` : 'Send to code';
-    if (waiting && !state.projects) loadProjects();
+    $('[data-part="ship"]').hidden = !shown && !waiting;
+    list.hidden = !state.listed || !shown;
+    button('list').hidden = !shown;
+    button('undo').hidden = !shown;
+    button('list').textContent = `${shown} ${shown === 1 ? 'edit' : 'edits'} ${list.hidden ? '▾' : '▴'}`;
+    button('list').setAttribute('aria-expanded', String(!list.hidden));
+    button('code').hidden = waiting === 0;
+    showTarget();
+  }
+
+  // The button names the project, so nobody sends a change to the wrong one.
+  function showTarget() {
+    const project = state.projects.find((p) => p.id === state.project);
+    button('code').textContent = project ? `Send to ${project.name}` : 'Pick a project';
   }
 
   async function apply() {
@@ -750,7 +831,8 @@
     const clock = setInterval(() => say(`Changing the page, ${Math.round((Date.now() - started) / 1000)} s`), 1000);
     say('Changing the page');
 
-    const marks = state.marks.filter((m) => m.el.isConnected).slice(-8).map((m) => ({ n: m.n, ...describe(m.el) }));
+    const marked = state.marks.filter((m) => m.el.isConnected);
+    const marks = marked.map((m) => ({ n: m.n, ...describe(m.el, marked.length > 6) }));
     const path = location.pathname;
     const url = location.origin + location.pathname;
     const reply = await ask({
@@ -798,6 +880,7 @@
     state.nextMark = 1;
     state.before = false;
     input.value = '';
+    fit();
     voice.before = '';
     const hits = render();
     showBefore();
@@ -805,29 +888,36 @@
     showEdits();
     save();
     if (texts.length && !hits && !css) say('The new text found no place on the page. It will still go to the code.', true);
-    else say(`Done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+    else say(edit.reply || 'Done');
   }
 
-  async function loadProjects() {
-    state.projects = [];
-    const reply = await ask({ kind: 'projects' });
-    if (!reply.ok) {
-      state.projects = null;
-      say(reply.error || 'Could not load the projects', true);
-      return;
-    }
-    state.projects = reply.projects || [];
+  function showProjects(hint) {
     const known = state.projects.some((p) => p.id === state.project);
-    if (!known) state.project = core.guessProject(location.hostname, state.projects);
+    // Before the list has arrived nothing is known, and a choice made earlier must not get lost.
+    if (!known && state.projects.length) state.project = core.guessProject(location.hostname, state.projects);
     const options = state.projects.map((p) => new Option(p.name, p.id, false, p.id === state.project));
-    select.replaceChildren(new Option('Pick a project', '', false, !state.project), ...options);
+    select.replaceChildren(new Option(hint, '', false, !state.project), ...options);
+    showTarget();
+  }
+
+  // The list from last time shows at once, the fresh one replaces it.
+  async function loadProjects() {
+    showProjects(state.projects.length ? 'Pick a project' : 'Loading projects');
+    const reply = await ask({ kind: 'projects' });
+    if (reply.ok && reply.projects.length) {
+      state.projects = reply.projects;
+      browser.storage.local.set({ 'agw:projects': state.projects }).catch(() => {});
+    } else if (!state.projects.length) {
+      say(reply.error || 'The Mac sent no projects', true);
+    }
+    showProjects(state.projects.length ? 'Pick a project' : 'No projects');
   }
 
   async function sendToCode() {
     const waiting = state.edits.filter((e) => !e.sent);
     if (!waiting.length || state.busy) return;
     if (!state.project) {
-      say('Pick the project of this site first.', true);
+      openMenu(true);
       select.focus();
       return;
     }
@@ -856,35 +946,62 @@
   // ---------------------------------------------------------------- panel
 
   function showBefore() {
-    const b = button('before');
-    b.classList.toggle('on', state.before);
-    b.setAttribute('aria-pressed', String(state.before));
+    button('before').classList.toggle('on', state.before);
+    button('before').setAttribute('aria-checked', String(state.before));
+  }
+
+  function showBubble() {
+    const [glyph, name] = MODES[state.mode];
+    const count = state.marks.length;
+    bubble.innerHTML = `${state.open ? ICONS[glyph] : ICONS.bubble}${count ? `<b>${count}</b>` : ''}`;
+    bubble.classList.toggle('active', state.open && state.mode !== 'browse');
+    bubble.setAttribute('aria-label', state.open ? `Page editor, ${name}` : 'Edit this page');
+    bubble.setAttribute('aria-expanded', String(state.menu));
+  }
+
+  function openMenu(open) {
+    state.menu = open;
+    menu.hidden = !open;
+    // Browsing is for looking at the page, so the input steps aside as well. The menu needs its place.
+    panel.hidden = open || !state.open || state.mode === 'browse';
+    for (const item of root.querySelectorAll('[data-mode]')) {
+      item.classList.toggle('on', item.dataset.mode === state.mode);
+      item.setAttribute('aria-checked', String(item.dataset.mode === state.mode));
+    }
+    showBubble();
+    place();
+  }
+
+  function setMode(mode) {
+    state.mode = mode;
+    if (mode === 'browse') voice.stop();
+    openMenu(false);
+    say(MODES[mode][2]);
+    save();
   }
 
   const actions = {
     apply,
-    code: sendToCode,
-    close: () => api.toggle(),
-    mic: () => (voice.wanted ? voice.stop() : voice.start()),
-    before: () => { state.before = !state.before; rerender(); showBefore(); say(state.before ? 'This is the page before the changes' : ''); },
-    finger: () => {
-      state.finger = !state.finger;
-      button('finger').classList.toggle('on', state.finger);
-      button('finger').setAttribute('aria-pressed', String(state.finger));
-      say(state.finger ? 'Draw with a finger. Tap the pen again to scroll.' : '');
+    clear: () => {
+      for (const { n } of [...state.marks]) removeMark(n);
+      state.nextMark = 1;
     },
+    undo: () => removeEdit(pageEdits().pop()),
+    list: () => { state.listed = !state.listed; showEdits(); say(''); },
+    code: sendToCode,
+    close: () => api.close(),
+    mic: () => (voice.wanted ? voice.stop() : voice.start()),
+    before: () => { state.before = !state.before; rerender(); showBefore(); openMenu(false); say(state.before ? 'This is the original page' : ''); },
     lang: () => {
       state.lang = state.lang.startsWith('ru') ? 'en-US' : 'ru-RU';
       showLang();
       save();
       if (voice.wanted) voice.stop().then(() => voice.start());
     },
-    minimize: () => {
-      state.minimized = !state.minimized;
-      panel.classList.toggle('minimized', state.minimized);
-      button('minimize').setAttribute('aria-label', state.minimized ? 'Expand' : 'Collapse');
-      button('minimize').style.transform = state.minimized ? 'rotate(180deg)' : '';
-      redraw();
+    hide: () => {
+      api.close();
+      forget();
+      host.remove();
     },
   };
 
@@ -895,66 +1012,120 @@
   root.addEventListener('click', (event) => {
     const hit = event.target.closest('[data-do]');
     if (hit && !hit.disabled) actions[hit.dataset.do]();
+    const mode = event.target.closest('[data-mode]');
+    if (mode) setMode(mode.dataset.mode);
   });
   // Typing takes over from dictation, otherwise the next words would overwrite it.
-  input.addEventListener('input', () => { if (voice.session) { voice.session.abort(); voice.session = null; voice.wanted = false; mic(); } });
+  input.addEventListener('input', () => { fit(); if (voice.session) { voice.session.abort(); voice.session = null; voice.wanted = false; mic(); } });
   input.addEventListener('keydown', (event) => {
     event.stopPropagation();
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) apply();
   });
-  select.addEventListener('change', () => { state.project = select.value; save(); });
+  select.addEventListener('change', () => { state.project = select.value; showTarget(); save(); });
 
-  const offset = { x: 0, y: 0, keyboard: 0 };
+  // The bubble sits where the user left it. The menu and the input open next to it, towards the side
+  // with more room, and always stay whole on the screen however much they hold.
+  const spot = { x: 1, y: 0.8 };
+  const SIZE = 52;
+  const EDGE = 10;
   function place() {
-    const r = panel.getBoundingClientRect();
-    const free = { x: r.left - offset.x, y: r.top - offset.y + offset.keyboard };
-    offset.x = Math.min(innerWidth - r.width - 8 - free.x, Math.max(8 - free.x, offset.x));
-    offset.y = Math.min(innerHeight - 60 - free.y, Math.max(8 - free.y, offset.y));
-    panel.style.transform = `translate(${offset.x}px, ${offset.y - offset.keyboard}px)`;
+    const view = globalThis.visualViewport;
+    const covered = view ? innerHeight - view.height - view.offsetTop : 0;
+    // The keyboard covers fixed elements in Safari without resizing the page.
+    const bottom = innerHeight - (covered > 80 && root.activeElement === input ? covered : 0);
+    const clamp = (value, max) => Math.max(EDGE, Math.min(max, value));
+    const x = clamp(spot.x * innerWidth - SIZE / 2, innerWidth - SIZE - EDGE);
+    const y = clamp(spot.y * innerHeight - SIZE / 2, bottom - SIZE - EDGE);
+    bubble.style.transform = `translate(${x}px, ${y}px)`;
+    for (const box of [menu, panel]) {
+      if (box.hidden) continue;
+      box.style.maxHeight = `${bottom - 2 * EDGE}px`;
+      const w = box.offsetWidth;
+      const h = box.offsetHeight;
+      const right = x + SIZE / 2 < innerWidth / 2;
+      let left = right ? x + SIZE + 8 : x - w - 8;
+      let top = y + SIZE - h;
+      if (left < EDGE || left + w > innerWidth - EDGE) {
+        // A narrow screen has no room beside the bubble, so the box goes above or below it.
+        left = clamp(left, innerWidth - w - EDGE);
+        top = y - h - 8 >= EDGE ? y - h - 8 : y + SIZE + 8;
+      }
+      box.style.transform = `translate(${left}px, ${clamp(top, bottom - h - EDGE)}px)`;
+    }
   }
+  const sizes = new ResizeObserver(() => place());
 
   let grab = null;
-  const header = $('header');
-  header.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
-    grab = { x: e.clientX - offset.x, y: e.clientY - offset.y };
-    header.setPointerCapture(e.pointerId);
+  bubble.addEventListener('pointerdown', (e) => {
+    grab = { x: e.clientX, y: e.clientY, moved: false };
+    bubble.setPointerCapture(e.pointerId);
   });
-  header.addEventListener('pointermove', (e) => {
-    if (!grab) return;
-    offset.x = e.clientX - grab.x;
-    offset.y = e.clientY - grab.y;
+  bubble.addEventListener('pointermove', (e) => {
+    if (!grab || (!grab.moved && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 8)) return;
+    grab.moved = true;
+    spot.x = e.clientX / innerWidth;
+    spot.y = e.clientY / innerHeight;
     place();
   });
-  for (const type of ['pointerup', 'pointercancel']) header.addEventListener(type, () => { grab = null; });
-
-  // The on-screen keyboard covers fixed elements in Safari without resizing the page.
-  function aboveKeyboard() {
-    const view = globalThis.visualViewport;
-    const hidden = view ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0;
-    offset.keyboard = hidden > 80 && root.activeElement === input ? hidden : 0;
-    panel.style.transform = `translate(${offset.x}px, ${offset.y - offset.keyboard}px)`;
-  }
+  bubble.addEventListener('pointerup', () => {
+    if (grab && grab.moved) {
+      spot.x = spot.x < 0.5 ? 0 : 1;
+      spot.y = Math.min(1, Math.max(0, spot.y));
+      place();
+      save();
+    }
+  });
+  bubble.addEventListener('pointercancel', () => { grab = null; });
+  bubble.addEventListener('click', () => {
+    const dragged = grab && grab.moved;
+    grab = null;
+    if (dragged) return;
+    if (!state.open) api.open();
+    else openMenu(!state.menu);
+  });
 
   // ---------------------------------------------------------------- open and close
 
+  // Sites where the bubble waits by itself. `launcher.js` reads this list on every page.
+  async function sites(change) {
+    const kept = await browser.storage.local.get('agw:sites').catch(() => ({}));
+    const list = new Set(kept['agw:sites'] || []);
+    change(list);
+    await browser.storage.local.set({ 'agw:sites': [...list] }).catch(() => {});
+  }
+  const remember = () => sites((list) => list.add(location.origin));
+  const forget = () => sites((list) => list.delete(location.origin));
+
   const api = {
-    toggle() {
-      if (state.open) this.close();
+    // The button in Safari's address bar.
+    async toggle() {
+      await this.ready;
+      if (!host.isConnected) this.show();
+      if (state.open) openMenu(!state.menu);
       else this.open();
+    },
+    // Only the bubble. The page stays as it is.
+    show() {
+      document.documentElement.append(host);
+      sizes.observe(panel);
+      sizes.observe(menu);
+      globalThis.addEventListener('resize', place);
+      globalThis.visualViewport?.addEventListener('resize', place);
+      globalThis.visualViewport?.addEventListener('scroll', place);
+      showBubble();
+      place();
     },
     open() {
       state.open = true;
-      document.documentElement.append(host);
       for (const [type, fn] of listeners) globalThis.addEventListener(type, fn, { capture: true, passive: false });
-      globalThis.visualViewport?.addEventListener('resize', aboveKeyboard);
-      globalThis.visualViewport?.addEventListener('scroll', aboveKeyboard);
       observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
       showLang();
       showEdits();
       showMarks();
       rerender();
-      say(pageEdits().length ? '' : 'Circle things with the pencil. No pencil? Tap the pen button and use a finger.');
+      loadProjects();
+      openMenu(true);
+      remember();
     },
     close() {
       state.open = false;
@@ -962,13 +1133,16 @@
       observer.disconnect();
       clearTimeout(settle);
       for (const [type, fn] of listeners) globalThis.removeEventListener(type, fn, { capture: true });
-      globalThis.visualViewport?.removeEventListener('resize', aboveKeyboard);
-      globalThis.visualViewport?.removeEventListener('scroll', aboveKeyboard);
+      state.marks = [];
+      state.nextMark = 1;
+      state.before = false;
       rerender();
-      host.remove();
+      showBefore();
+      showMarks();
+      openMenu(false);
     },
   };
   globalThis.AGWEditor = api;
 
-  load().then(() => api.open());
+  api.ready = load().then(() => api.show());
 })();

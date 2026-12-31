@@ -98,6 +98,7 @@
 		5AFA04010000000000000001 /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03010000000000000001 /* background.js */; };
 		5AFA04020000000000000001 /* editor-core.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03020000000000000001 /* editor-core.js */; };
 		5AFA04030000000000000001 /* editor.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03030000000000000001 /* editor.js */; };
+		5AFA04050000000000000001 /* launcher.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03050000000000000001 /* launcher.js */; };
 		5AFA04040000000000000001 /* images in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03040000000000000001 /* images */; };
 		5AFA01630000000000000001 /* AntigravitySafari.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AFA02030000000000000001 /* AntigravitySafari.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -252,6 +253,7 @@
 		5AFA03010000000000000001 /* background.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = background.js; sourceTree = "<group>"; };
 		5AFA03020000000000000001 /* editor-core.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "editor-core.js"; sourceTree = "<group>"; };
 		5AFA03030000000000000001 /* editor.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = editor.js; sourceTree = "<group>"; };
+		5AFA03050000000000000001 /* launcher.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = launcher.js; sourceTree = "<group>"; };
 		5AFA03040000000000000001 /* images */ = {isa = PBXFileReference; lastKnownFileType = folder; path = images; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -455,6 +457,7 @@
 				5AFA03010000000000000001 /* background.js */,
 				5AFA03020000000000000001 /* editor-core.js */,
 				5AFA03030000000000000001 /* editor.js */,
+				5AFA03050000000000000001 /* launcher.js */,
 				5AFA03040000000000000001 /* images */,
 			);
 			path = Resources;
@@ -653,6 +656,7 @@
 				5AFA04010000000000000001 /* background.js in Resources */,
 				5AFA04020000000000000001 /* editor-core.js in Resources */,
 				5AFA04030000000000000001 /* editor.js in Resources */,
+				5AFA04050000000000000001 /* launcher.js in Resources */,
 				5AFA04040000000000000001 /* images in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

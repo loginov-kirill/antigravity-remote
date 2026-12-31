@@ -21,12 +21,12 @@ enum PageEditAgent {
         }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: runBlocking(executable: executable, prompt: prompt))
+                continuation.resume(returning: runBlocking(executable: executable, prompt: prompt, marks: PageEditCore.markSelectors(from: body)))
             }
         }
     }
 
-    private static func runBlocking(executable: String, prompt: String) -> Outcome {
+    private static func runBlocking(executable: String, prompt: String, marks: [Int: String]) -> Outcome {
         let picked = UserDefaults.standard.string(forKey: "pageEditModelV1") ?? ""
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -72,7 +72,7 @@ enum PageEditAgent {
         watchdog.cancel()
 
         if timedOut.isRaised { return .failed("The edit took too long, try a smaller one") }
-        guard let result = PageEditCore.result(fromCLIOutput: data) else {
+        guard let result = PageEditCore.result(fromCLIOutput: data, marks: marks) else {
             return .failed("No usable answer, try to say it differently")
         }
         return .done(result)

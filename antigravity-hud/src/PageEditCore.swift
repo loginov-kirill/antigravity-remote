@@ -39,9 +39,9 @@ enum PageEditCore {
     Answer with one JSON object and nothing else:
     {"reply": string, "css": string, "texts": [{"selector": string, "text": string}], "needsCode": boolean}
 
-    reply: one short plain sentence in the language of the request. Say what changed, or ask one question when the request cannot be understood. No emoji, no dashes.
-    css: plain CSS rules. Use only selectors given in the page data, or descendants of them. Put !important on every declaration. Empty string when nothing changes visually.
-    texts: new wording for elements that hold text. Use only selectors given in the page data.
+    reply: one plain sentence of at most 12 words in the language of the request. Say what changed, or ask one question when the request cannot be understood. No emoji, no dashes.
+    css: plain CSS rules. For a mark write @1, @2 as the selector instead of its long one: @1 { ... } or @1 > span { ... }. Marks that change the same way share one rule: @1, @2, @5 { ... }. For everything else use only selectors given in the page data, or descendants of them. Put !important on every declaration. Empty string when nothing changes visually.
+    texts: new wording for elements that hold text. The selector is @1 for a mark, otherwise one from the page data.
     needsCode: true when the request needs new elements, new behaviour, new images, or a different order of blocks that CSS cannot do. Still do the part that CSS and texts can do, and say in reply that the rest goes to the code.
 
     How to edit:
@@ -69,16 +69,30 @@ enum PageEditCore {
         return "Request:\n\(request)\n\nPage data:\n\(String(decoding: data, as: UTF8.self))"
     }
 
+    /// Selectors of the marks by number. The model writes "@3", which is much faster than repeating a path.
+    static func markSelectors(from body: [String: Any]) -> [Int: String] {
+        var selectors: [Int: String] = [:]
+        for mark in (body["marks"] as? [[String: Any]]) ?? [] {
+            if let n = mark["n"] as? Int, let selector = mark["selector"] as? String { selectors[n] = selector }
+        }
+        return selectors
+    }
+
+    static func expandMarks(_ text: String, _ selectors: [Int: String]) -> String {
+        // The highest number first, so that "@1" does not eat the start of "@12".
+        selectors.sorted { $0.key > $1.key }.reduce(text) { $0.replacingOccurrences(of: "@\($1.key)", with: $1.value) }
+    }
+
     /// Reads the answer of `claude -p --output-format json`.
-    static func result(fromCLIOutput data: Data) -> PageEditResult? {
+    static func result(fromCLIOutput data: Data, marks: [Int: String] = [:]) -> PageEditResult? {
         guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
         let frame = (root as? [String: Any]) ?? (root as? [[String: Any]])?.last { $0["type"] as? String == "result" }
         guard let frame, (frame["is_error"] as? Bool) != true, let text = frame["result"] as? String else { return nil }
-        return result(fromAnswer: text)
+        return result(fromAnswer: text, marks: marks)
     }
 
     /// Models wrap JSON in a code fence now and then, so everything outside the outer braces is ignored.
-    static func result(fromAnswer answer: String) -> PageEditResult? {
+    static func result(fromAnswer answer: String, marks: [Int: String] = [:]) -> PageEditResult? {
         guard let start = answer.firstIndex(of: "{"), let end = answer.lastIndex(of: "}"), start < end,
               let obj = try? JSONSerialization.jsonObject(with: Data(answer[start...end].utf8)) as? [String: Any] else {
             return nil
@@ -86,9 +100,9 @@ enum PageEditCore {
         let texts = ((obj["texts"] as? [[String: Any]]) ?? []).prefix(maxTexts).compactMap { item -> PageEditResult.Text? in
             guard let selector = item["selector"] as? String, !selector.isEmpty,
                   let text = item["text"] as? String else { return nil }
-            return PageEditResult.Text(selector: selector, text: text)
+            return PageEditResult.Text(selector: expandMarks(selector, marks), text: text)
         }
-        let css = safeCSS((obj["css"] as? String) ?? "")
+        let css = expandMarks(safeCSS((obj["css"] as? String) ?? ""), marks)
         let reply = ((obj["reply"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reply.isEmpty || !css.isEmpty || !texts.isEmpty else { return nil }
         return PageEditResult(reply: reply, css: css, texts: texts, needsCode: (obj["needsCode"] as? Bool) ?? false)

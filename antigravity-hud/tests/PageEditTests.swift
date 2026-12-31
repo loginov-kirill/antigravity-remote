@@ -37,6 +37,15 @@ enum PageEditTests {
         TestRunner.check("a CLI error is not an edit",
                          PageEditCore.result(fromCLIOutput: cli(["type": "result", "is_error": true, "result": answer])) == nil)
 
+        let marks = PageEditCore.markSelectors(from: ["marks": [["n": 1, "selector": "#cta"], ["n": 12, "selector": "main > p"], ["n": "x"]]])
+        let short = PageEditCore.result(
+            fromAnswer: #"{"reply": "ok", "css": "@1, @12 > b { margin: 0 } @media print { @1 { top: 0 } }", "texts": [{"selector": "@12", "text": "a@1.example"}]}"#,
+            marks: marks
+        )
+        TestRunner.equal("mark numbers become selectors", short?.css,
+                         "#cta, main > p > b { margin: 0 } @media print { #cta { top: 0 } }")
+        TestRunner.equal("in texts only the selector is a mark", short?.texts, [.init(selector: "main > p", text: "a@1.example")])
+
         TestRunner.equal("imports are dropped", PageEditCore.safeCSS("@import 'https://x.example/a.css'; a { color: red }"), "a { color: red }")
         TestRunner.equal("network images are dropped, the rest stays",
                          PageEditCore.safeCSS("a { color: red; background: url(https://x.example/p?q=1); margin: 0 }"),
