@@ -106,6 +106,8 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    /// Guarded by `lock`. True from launch until every detached session was looked at once.
+    private var isReattaching = false
     private var sessions: [String: LiveProcessBox] = [:]
     private var catalogCache: CatalogSnapshot?
     private var isProbingCatalog = false
@@ -668,6 +670,7 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
         guard let bin = Self.findClaudeExecutable() else {
             return (false, "Claude Code CLI is not installed on this Mac")
         }
+        await waitForReattach()
 
         var recycledIdleBox: LiveProcessBox? = nil
         let activeBox: LiveProcessBox = lock.withLock {
@@ -815,13 +818,24 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
     /// Live sessions are re-adopted with their exact turn state; dead ones are closed out honestly
     /// and their state directory is removed so they can never come back as a ghost "running" chat.
     func reattachDetachedSessions() {
+        lock.withLock { isReattaching = true }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let report = self.performReattach()
+            self.lock.withLock { self.isReattaching = false }
             guard !report.revivedSessionIds.isEmpty || !report.closedOut.isEmpty else { return }
             Task { @MainActor in
                 ClaudeCodeMonitor.shared.applyReattachReport(report)
             }
+        }
+    }
+
+    /// A message that lands while sessions are being re-adopted would find a reserved slot with no
+    /// process behind it, take the session for dead and replace it.
+    private func waitForReattach() async {
+        let deadline = Date().addingTimeInterval(10)
+        while lock.withLock({ isReattaching }), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }
 
@@ -1871,6 +1885,17 @@ private final class LiveProcessBox: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The stream itself says whether a turn is running. After a HUD restart nobody here sent the
+    /// prompt, and Claude starts turns of its own when a background task reports back, so without
+    /// this a working session looks idle and gets recycled or reaped. `result` clears the flag.
+    private func markTurnRunningLocked(frameType: String, isSubagent: Bool) {
+        guard !isClosed, !isRunningTurn,
+              AGYDerive.claudeFrameMeansTurnRunning(type: frameType, isSubagent: isSubagent) else { return }
+        isRunningTurn = true
+        finishedTurnAt = nil
+        errorText = nil
+    }
+
     private var isClosedNow: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1888,6 +1913,7 @@ private final class LiveProcessBox: @unchecked Sendable {
             let isSubagent = (obj["parent_tool_use_id"] as? String) != nil
             if !isSubagent, let event = obj["event"] as? [String: Any], let evType = event["type"] as? String {
                 stateLock.lock()
+                markTurnRunningLocked(frameType: type, isSubagent: false)
                 lastActivityAt = Date()
                 if evType == "content_block_start", let cb = event["content_block"] as? [String: Any] {
                     let cbType = (cb["type"] as? String) ?? ""
@@ -1919,6 +1945,7 @@ private final class LiveProcessBox: @unchecked Sendable {
             if let msg = obj["message"] as? [String: Any],
                let blocks = msg["content"] as? [[String: Any]] {
                 stateLock.lock()
+                markTurnRunningLocked(frameType: type, isSubagent: parentToolId != nil)
                 lastActivityAt = Date()
                 // Disk JSONL now holds the committed assistant block; clear optimistic user echo
                 optimisticMessages.removeAll()

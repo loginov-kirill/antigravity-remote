@@ -8,6 +8,17 @@ enum ClaudeCodeStatusTests {
     static func run() {
         TestRunner.group("Claude Code status derivation (sections 47 and 52, commit d271dca)")
 
+        for type in ["stream_event", "assistant"] {
+            TestRunner.equal("\(type) from the main agent means a turn is running",
+                             AGYDerive.claudeFrameMeansTurnRunning(type: type, isSubagent: false), true)
+            TestRunner.equal("\(type) from a subagent says nothing about the turn",
+                             AGYDerive.claudeFrameMeansTurnRunning(type: type, isSubagent: true), false)
+        }
+        for type in ["result", "system", "user", "control_request", "rate_limit_event"] {
+            TestRunner.equal("\(type) does not start a turn",
+                             AGYDerive.claudeFrameMeansTurnRunning(type: type, isSubagent: false), false)
+        }
+
         // Section 47, root cause 3: this is the exact shape that kept three finished Claude Desktop
         // chats orange forever. `JSONSerialization` turns a JSON `false` into `NSNumber(false)`,
         // which is neither nil nor NSNull, so a presence check read it as "still waiting".

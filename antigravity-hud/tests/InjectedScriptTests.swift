@@ -33,6 +33,8 @@ enum InjectedScriptTests {
         let first = legacyCleanup(patched: true, draft: "")
         TestRunner.equal("a patched window is reloaded once", first.answers, ["reload", "clean"])
         TestRunner.equal("an unsent draft holds the reload back", legacyCleanup(patched: true, draft: "hi").answers, ["busy", "busy"])
+        TestRunner.equal("a half-typed answer holds the reload back",
+                         legacyCleanup(patched: true, draft: "", answer: "hi").answers, ["busy", "busy"])
         let clean = legacyCleanup(patched: false, draft: "")
         TestRunner.equal("a stock window is left alone", clean.answers, ["clean", "clean"])
         TestRunner.equal("only queued label edits stay in localStorage", clean.keys, "__agy_hud_pending_color_ops__,other")
@@ -86,16 +88,19 @@ enum InjectedScriptTests {
         return context
     }
 
-    private static func legacyCleanup(patched: Bool, draft: String) -> (answers: [String], keys: String) {
+    private static func legacyCleanup(patched: Bool, draft: String, answer: String = "") -> (answers: [String], keys: String) {
         let context = page()
         context.setObject(draft, forKeyedSubscript: "draft" as NSString)
+        context.setObject(answer, forKeyedSubscript: "answer" as NSString)
         context.evaluateScript("""
         window.__AGY_HUD_SIDEBAR_PATCHED__ = \(patched) || undefined;
         for (const key of ['max_convos', 'compact_sidebar', 'inline_see_all', 'group_automations', 'auto_projects',
           'project_mtimes', 'project_default_models', 'chat_colors', 'pending_color_ops']) {
           localStorage.setItem('__agy_hud_' + key + '__', '{}');
         }
-        var document = { querySelectorAll: () => [{ innerText: draft, querySelector: () => null }] };
+        var document = { querySelectorAll: (selector) => selector.includes('ask-question-writein')
+          ? [{ matches: () => true, value: answer }]
+          : [{ innerText: draft, querySelector: () => null }] };
         """)
         let answers = (0..<2).map { _ in context.evaluateScript(DesktopLabelScript.removeLegacyPatches)!.toString()! }
         return (answers, context.evaluateScript("Object.keys(localStorage.items).sort().join()")!.toString())

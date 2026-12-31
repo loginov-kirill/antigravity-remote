@@ -203,7 +203,11 @@ enum DesktopLabelScript {
       }
       const hasDraft = Array.from(document.querySelectorAll('[data-testid="agent-input-box"] [contenteditable="true"]')).some(el =>
         (el.innerText || '').trim().length > 0 || !!el.querySelector('[data-lexical-decorator]'));
-      if (hasDraft) return 'busy';
+      const hasAnswer = Array.from(document.querySelectorAll('[data-testid="ask-question-writein"]')).some(el => {
+        const field = el.matches('textarea, input') ? el : el.querySelector('textarea, input');
+        return ((field && field.value) || '').trim().length > 0;
+      });
+      if (hasDraft || hasAnswer) return 'busy';
       try {
         if (sessionStorage.getItem(MARKER)) return 'clean';
         sessionStorage.setItem(MARKER, '1');

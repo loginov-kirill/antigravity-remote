@@ -13,6 +13,12 @@ import Foundation
 /// them a test naming the incident it guards.
 enum AGYDerive {
 
+    /// Whether a stdout frame of `claude` proves that a turn of the main agent is in progress.
+    /// Subagent frames do not: a background agent keeps writing after the turn has ended.
+    static func claudeFrameMeansTurnRunning(type: String, isSubagent: Bool) -> Bool {
+        !isSubagent && (type == "stream_event" || type == "assistant")
+    }
+
     // MARK: - Scannable TL;DR & Action Needed Extraction (Lesson #32, commit e5c443d)
 
     static let tldrLinePrefixes: [String] = [

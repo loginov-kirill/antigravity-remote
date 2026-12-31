@@ -648,6 +648,7 @@
 - **Rules for Future Changes:**
   - A record is deleted only once its process is confirmed gone. Deleting one always names the pid it belongs to.
   - Signal a recorded process only when pid, start time and command line all match, and check again right before SIGKILL.
+  - Take "a turn is running" from the stream, never only from having sent the prompt. After a HUD restart nobody in the new process sent it, and a working session then counted as idle and could be recycled or reaped.
 
 ## 63. Approve Must Answer Only the Question That Was Shown (`QuestionApproval.swift`, `DerivationCore.swift`, `WatchBridgeServer.swift`, `agy_linux_bridge.py`)
 - **Symptoms:** Tapping Approve on a stale notification, widget or Live Activity could answer a newer question the person had never seen. When the question was already gone, the clients sent "Yes, continue" as a chat message, so a late tap started new work. A timeout could be repeated on the next address and answer twice.
