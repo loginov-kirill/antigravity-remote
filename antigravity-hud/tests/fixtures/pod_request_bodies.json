@@ -1,0 +1,11 @@
+[
+  {"name": "reply", "route": "messages", "body": {"text": "hi"}},
+  {"name": "forced reply with a photo", "route": "messages", "body": {"text": "look", "delivery": "now", "attachments": [{"kind": "image", "name": "a.png", "mediaType": "image/png", "data": "AQ==", "size": 1}]}},
+  {"name": "allow once", "route": "requests", "body": {"kind": "permission", "decision": "allow"}},
+  {"name": "always allow", "route": "requests", "body": {"kind": "permission", "decision": "allow", "acceptSuggestionIds": ["sug_1"]}},
+  {"name": "deny with a reason", "route": "requests", "body": {"kind": "permission", "decision": "deny", "message": "use yarn"}},
+  {"name": "answers", "route": "requests", "body": {"kind": "question", "answers": {"Which database?": "SQLite", "Which regions?": "EU, US"}}},
+  {"name": "skipped question", "route": "requests", "body": {"kind": "question", "answers": {}, "skipped": true}},
+  {"name": "approved plan", "route": "requests", "body": {"kind": "plan", "decision": "approve", "permissionMode": "auto"}},
+  {"name": "plan with changes", "route": "requests", "body": {"kind": "plan", "decision": "reject", "feedback": "Smaller"}}
+]

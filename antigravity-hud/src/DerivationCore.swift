@@ -1234,6 +1234,15 @@ enum AGYDerive {
         let ok: Bool
         let error: String?
         var code: String? = nil
+        /// No confirmation came back, so nobody can say whether the agent has the answer.
+        var mayHaveArrived = false
+        /// A question was open and the answer to it failed. Set only by paths that can tell this from
+        /// "nothing was open".
+        var questionWasOpen = false
+
+        /// Whether a typed or spoken answer may go out as an ordinary message: only when there was no
+        /// question to answer. A failed answer never turns into a message.
+        var allowsMessageInstead: Bool { !ok && code == nil && !mayHaveArrived && !questionWasOpen }
 
         static func refused(_ refusal: QuestionRefusal) -> QuestionAnswerResult {
             QuestionAnswerResult(ok: false, error: refusal.message, code: refusal.rawValue)

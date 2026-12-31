@@ -3,6 +3,22 @@ import Foundation
 
 // MARK: - Pod Daemon Client
 
+/// Where the daemon listens and where its token is. Only the harness in `tools/` uses anything but `live`.
+struct PodEndpoint: Sendable {
+    let origin: String
+    let tokenFile: URL
+
+    static let live = PodEndpoint(
+        origin: PodLinkCore.origin,
+        tokenFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-pod/token.json")
+    )
+
+    /// Read for every use, never kept.
+    func readToken() -> String? {
+        (try? Data(contentsOf: tokenFile)).flatMap(PodLinkCore.token(from:))
+    }
+}
+
 /// Talks to the Pod daemon on this Mac. The token is read again for every call, so a rotated token
 /// never needs a HUD restart. It travels in the Authorization header only: never in an address,
 /// an error or a log line. Sends no Origin header, which is how the daemon tells an app from a page.
@@ -10,11 +26,16 @@ struct PodClient: Sendable {
     enum Failure: Error {
         case noToken
         case badRequest
+        /// No connection, so the daemon cannot have seen the request.
         case unreachable
-        case http(Int)
+        /// The connection broke or timed out. A request that changes something may have arrived.
+        case unconfirmed
+        /// `message` is the daemon's own explanation, when it gave one.
+        case http(Int, message: String?)
     }
 
     var timeout: TimeInterval = 1.5
+    var endpoint = PodEndpoint.live
 
     func get(_ path: String) async throws -> Data {
         try await send(method: "GET", path: path, body: nil)
@@ -22,8 +43,8 @@ struct PodClient: Sendable {
 
     /// `path` is everything after the origin, for example `/api/state`.
     func send(method: String, path: String, body: Data?) async throws -> Data {
-        guard let token = Self.readToken() else { throw Failure.noToken }
-        guard let url = URL(string: PodLinkCore.origin + path) else { throw Failure.badRequest }
+        guard let token = endpoint.readToken() else { throw Failure.noToken }
+        guard let url = URL(string: endpoint.origin + path) else { throw Failure.badRequest }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -45,22 +66,17 @@ struct PodClient: Sendable {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw Failure.unreachable
+            let neverSent = (error as? URLError).map { PodTransport.provesNothingWasSent($0.code) } ?? false
+            throw neverSent ? Failure.unreachable : Failure.unconfirmed
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw Failure.http(status) }
+        guard (200..<300).contains(status) else { throw Failure.http(status, message: PodTransport.errorMessage(from: data)) }
         return data
-    }
-
-    private static func readToken() -> String? {
-        let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-pod/token.json")
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return PodLinkCore.token(from: data)
     }
 }
 
 /// The daemon never redirects its API. Following one could carry the token to another address.
-private final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -126,13 +142,25 @@ enum PodLink {
 
     /// Whether some `claude` process is in the middle of a turn on this session, whoever started it.
     static func hasBusyProcess(claudeSessionId: String) -> Bool {
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
-        let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        return files.contains { file in
-            guard file.pathExtension == "json", let data = try? Data(contentsOf: file),
-                  let pid = PodLinkCore.busyPid(inSessionMarker: data, claudeSessionId: claudeSessionId) else { return false }
+        sessionMarkers().contains { data in
+            guard let pid = PodLinkCore.busyPid(inSessionMarker: data, claudeSessionId: claudeSessionId) else { return false }
             return kill(pid, 0) == 0 || errno == EPERM
         }
+    }
+
+    /// Whether some `claude` process has this session open at all, also between turns.
+    static func hasOpenProcess(claudeSessionId: String) -> Bool {
+        sessionMarkers().contains { data in
+            guard let owner = PodOwnership.owner(inSessionMarker: data, claudeSessionId: claudeSessionId),
+                  let started = ClaudeSessionSupervisor.startTimeSec(pid: owner.pid) else { return false }
+            return started <= owner.lastSeen.timeIntervalSince1970 + 2
+        }
+    }
+
+    private static func sessionMarkers() -> [Data] {
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+        let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap { try? Data(contentsOf: $0) }
     }
 }
 

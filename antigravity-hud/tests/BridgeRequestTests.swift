@@ -80,6 +80,11 @@ enum BridgeRequestTests {
         TestRunner.check("ok:false with status 200 is a failure", !Ledger.isSuccess(status: 200, body: Data(#"{"ok":false}"#.utf8)))
         TestRunner.check("a plain 200 is a success", Ledger.isSuccess(status: 200, body: Data(#"{"ok":true}"#.utf8)))
         TestRunner.check("a 500 is a failure", !Ledger.isSuccess(status: 500, body: Data(#"{"ok":true}"#.utf8)))
+        TestRunner.check(
+            "a send that may have arrived is not run again for a repeat",
+            Ledger.isSettled(status: 500, body: Data(#"{"ok":false,"mayHaveArrived":true}"#.utf8))
+        )
+        TestRunner.check("a send that surely failed is", !Ledger.isSettled(status: 500, body: Data(#"{"ok":false}"#.utf8)))
     }
 
     static func run() {

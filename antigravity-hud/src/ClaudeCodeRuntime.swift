@@ -103,6 +103,8 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
         var startedAt: Date
         var lastActivityAt: Date
         var finishedTurnAt: Date?
+        /// When the pending question was asked. Set for chats that Pod owns.
+        var waitingSince: Date? = nil
     }
 
     private let lock = NSLock()

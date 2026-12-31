@@ -16,6 +16,7 @@ AssistantTurnTests.run()
 InjectedScriptTests.run()
 BridgeRequestTests.run()
 PodLinkTests.run()
+PodSessionTests.run()
 SessionSupervisorTests.run()
 QuestionIdentityTests.run()
 

@@ -1295,8 +1295,8 @@ final class WatchBridgeServer {
         if let earlier { return earlier }
 
         let response = await routeRequest(req)
-        let succeeded = IdempotencyLedger<HTTPResponse>.isSuccess(status: response.statusCode, body: response.body)
-        for resume in sendLedger.finish(id: scope.id, response: response, succeeded: succeeded) {
+        let settled = IdempotencyLedger<HTTPResponse>.isSettled(status: response.statusCode, body: response.body)
+        for resume in sendLedger.finish(id: scope.id, response: response, succeeded: settled) {
             resume(response)
         }
         return response
@@ -1480,16 +1480,16 @@ final class WatchBridgeServer {
             guard !chatId.isEmpty else {
                 return .json(["ok": false, "message": "No chat selected"], statusCode: 400, statusText: "Bad Request")
             }
-            let res: (ok: Bool, error: String?)
+            let res: ChatSendResult
             if ClaudeCodeMonitor.isClaudeChatId(chatId) {
                 res = await ClaudeCodeMonitor.shared.sendMessageToConversation(chatId: chatId, projectId: projectId, text: text)
             } else {
-                res = await monitor.sendMessageToConversation(conversationId: chatId, projectId: projectId, text: text)
+                res = ChatSendResult(await monitor.sendMessageToConversation(conversationId: chatId, projectId: projectId, text: text))
             }
             if res.ok {
                 return .json(["ok": true, "message": ClaudeCodeMonitor.isClaudeChatId(chatId) ? "Sent to Claude Code" : "Sent to Antigravity"])
             } else {
-                return .json(["ok": false, "message": "Error: \(res.error ?? "unknown")"], statusCode: 500, statusText: "Internal Server Error")
+                return Self.failedSend(res, fallback: "unknown", extra: ["message": "Error: \(res.error ?? "unknown")"])
             }
         }
 
@@ -2432,7 +2432,7 @@ final class WatchBridgeServer {
 
                 let res: AGYDerive.QuestionAnswerResult
                 if isClaudeChat {
-                    res = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                    res = await ClaudeCodeMonitor.shared.answerPendingQuestion(
                         chatId: chatId,
                         answers: items,
                         action: answerAction,
@@ -2459,7 +2459,7 @@ final class WatchBridgeServer {
                 let projectId = obj["projectId"] as? String ?? ""
                 let model = obj["model"] as? String
                 let forceSend = (obj["forceSend"] as? Bool) ?? ((obj["forceSend"] as? Int).map { $0 != 0 })
-                let res: (ok: Bool, error: String?)
+                let res: ChatSendResult
                 if isClaudeChat {
                     res = await ClaudeCodeMonitor.shared.sendMessageToConversation(
                         chatId: chatId,
@@ -2469,18 +2469,18 @@ final class WatchBridgeServer {
                         forceSend: forceSend
                     )
                 } else {
-                    res = await monitor.sendMessageToConversation(
+                    res = ChatSendResult(await monitor.sendMessageToConversation(
                         conversationId: chatId,
                         projectId: projectId,
                         text: text,
                         model: model,
                         forceSend: forceSend
-                    )
+                    ))
                 }
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
-                    return .json(["ok": false, "error": res.error ?? "Failed to send message"], statusCode: 500, statusText: "Internal Server Error")
+                    return Self.failedSend(res, fallback: "Failed to send message")
                 }
             }
 
@@ -2549,7 +2549,7 @@ final class WatchBridgeServer {
                 if isWaiting {
                     let ansRes: AGYDerive.QuestionAnswerResult
                     if isClaudeChat {
-                        ansRes = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                        ansRes = await ClaudeCodeMonitor.shared.answerPendingQuestion(
                             chatId: chatId,
                             answers: [.init(optionIndices: [], writeIn: text, skip: false)],
                             action: "submit"
@@ -2565,10 +2565,17 @@ final class WatchBridgeServer {
                     if ansRes.ok {
                         return .json(["ok": true, "chatId": chatId, "text": text])
                     }
+                    if !ansRes.allowsMessageInstead {
+                        return Self.failedSend(
+                            ChatSendResult(ok: false, error: ansRes.error, mayHaveArrived: ansRes.mayHaveArrived),
+                            fallback: "Failed to send answer",
+                            extra: ["text": text]
+                        )
+                    }
                 }
 
                 let finalPrompt = commandPrefix.isEmpty ? text : "/\(commandPrefix) \(text)"
-                let res: (ok: Bool, error: String?)
+                let res: ChatSendResult
                 if isClaudeChat {
                     res = await ClaudeCodeMonitor.shared.sendMessageToConversation(
                         chatId: chatId,
@@ -2577,17 +2584,17 @@ final class WatchBridgeServer {
                         forceSend: forceSend ? true : nil
                     )
                 } else {
-                    res = await monitor.sendMessageToConversation(
+                    res = ChatSendResult(await monitor.sendMessageToConversation(
                         conversationId: chatId,
                         projectId: projectId,
                         text: finalPrompt,
                         forceSend: forceSend ? true : nil
-                    )
+                    ))
                 }
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId, "text": finalPrompt])
                 } else {
-                    return .json(["ok": false, "text": finalPrompt, "error": res.error ?? "Failed to send message"], statusCode: 500, statusText: "Internal Server Error")
+                    return Self.failedSend(res, fallback: "Failed to send message", extra: ["text": finalPrompt])
                 }
             }
 
@@ -2637,7 +2644,7 @@ final class WatchBridgeServer {
                     if res.ok {
                         return .json(["ok": true, "chatId": chatId, "filename": finalName])
                     } else {
-                        return .json(["ok": false, "error": res.error ?? "Failed to attach file in Claude Code"], statusCode: 500, statusText: "Internal Server Error")
+                        return Self.failedSend(res, fallback: "Failed to attach file in Claude Code")
                     }
                 }
 
@@ -2760,7 +2767,7 @@ final class WatchBridgeServer {
             if req.method == "POST" && action == "stop" {
                 let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
                 let res = isClaudeChat
-                    ? ClaudeCodeMonitor.shared.stopConversation(chatId: chatId)
+                    ? await ClaudeCodeMonitor.shared.stopConversation(chatId: chatId)
                     : await monitor.stopConversation(conversationId: chatId, projectId: projectId)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
@@ -2774,11 +2781,11 @@ final class WatchBridgeServer {
                 let projectId = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any])?["projectId"] as? String ?? ""
                 let res = isClaudeChat
                     ? await ClaudeCodeMonitor.shared.sendMessageToConversation(chatId: chatId, projectId: projectId, text: "Continue from where the last step stopped.")
-                    : await monitor.retryConversation(conversationId: chatId, projectId: projectId)
+                    : ChatSendResult(await monitor.retryConversation(conversationId: chatId, projectId: projectId))
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
                 } else {
-                    return .json(["ok": false, "error": res.error ?? "Failed to retry conversation"], statusCode: 500, statusText: "Internal Server Error")
+                    return Self.failedSend(res, fallback: "Failed to retry conversation")
                 }
             }
 
@@ -2788,7 +2795,7 @@ final class WatchBridgeServer {
                 let projectId = json["projectId"] as? String ?? ""
                 let text = json["text"] as? String ?? ""
                 let res = isClaudeChat
-                    ? ClaudeCodeMonitor.shared.cancelQueuedMessage(chatId: chatId, text: text)
+                    ? await ClaudeCodeMonitor.shared.cancelQueuedMessage(chatId: chatId, text: text)
                     : await monitor.cancelQueuedMessage(conversationId: chatId, projectId: projectId, text: text)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
@@ -2803,7 +2810,7 @@ final class WatchBridgeServer {
                 let projectId = json["projectId"] as? String ?? ""
                 let text = json["text"] as? String ?? ""
                 let res = isClaudeChat
-                    ? ClaudeCodeMonitor.shared.sendQueuedMessageNow(chatId: chatId, text: text)
+                    ? await ClaudeCodeMonitor.shared.sendQueuedMessageNow(chatId: chatId, text: text)
                     : await monitor.sendQueuedMessageNow(conversationId: chatId, projectId: projectId, text: text)
                 if res.ok {
                     return .json(["ok": true, "chatId": chatId])
@@ -2996,6 +3003,16 @@ final class WatchBridgeServer {
         ])
     }
 
+    /// The status stays 500 also when the message may have arrived: the phone shows the text of a 500,
+    /// while on a 504 it would try the next route with the same message.
+    private static func failedSend(_ res: ChatSendResult, fallback: String, extra: [String: Any] = [:]) -> HTTPResponse {
+        var body = extra
+        body["ok"] = false
+        body["error"] = res.error ?? fallback
+        if res.mayHaveArrived { body[IdempotencyLedger<HTTPResponse>.mayHaveArrivedField] = true }
+        return .json(body, statusCode: 500, statusText: "Internal Server Error")
+    }
+
     /// 409 with a `code` means the bridge refused before touching the agent.
     private static func answerResponse(_ res: AGYDerive.QuestionAnswerResult, chatId: String) -> HTTPResponse {
         if res.ok {
@@ -3005,7 +3022,7 @@ final class WatchBridgeServer {
         if let code = res.code {
             return .json(["ok": false, "error": error, "code": code], statusCode: 409, statusText: "Conflict")
         }
-        return .json(["ok": false, "error": error], statusCode: 500, statusText: "Internal Server Error")
+        return failedSend(ChatSendResult(ok: false, error: error, mayHaveArrived: res.mayHaveArrived), fallback: error)
     }
 
     @MainActor
