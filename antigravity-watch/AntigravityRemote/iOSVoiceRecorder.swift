@@ -2,6 +2,12 @@ import Foundation
 import AVFoundation
 import UIKit
 
+/// Text that is already there says more about the spoken language than the system setting.
+func dictationLanguage(near text: String) -> String {
+    if text.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil { return "ru-RU" }
+    return Locale.preferredLanguages.first ?? "en-US"
+}
+
 @MainActor
 final class iOSVoiceRecorder: NSObject, ObservableObject {
     @Published var isRecording = false

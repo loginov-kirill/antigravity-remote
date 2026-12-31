@@ -80,8 +80,13 @@
 		C80000F12000000000000001 /* ChatTextScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000F10000000000000001 /* ChatTextScale.swift */; };
 		C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000D00000000000000001 /* ProjectLaunchPreset.swift */; };
 		C80001102000000000000001 /* ChromeShot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001100000000000000001 /* ChromeShot.swift */; };
+		C80001302000000000000001 /* ShotMarkup.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001300000000000000001 /* ShotMarkup.swift */; };
 		C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000E00000000000000001 /* TabletProjectLauncher.swift */; };
 		C80001202000000000000001 /* ChromeShotCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001200000000000000001 /* ChromeShotCard.swift */; };
+		C80001402000000000000001 /* ShotEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001400000000000000001 /* ShotEditor.swift */; };
+		C80001502000000000000001 /* ScreenGrab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001500000000000000001 /* ScreenGrab.swift */; };
+		C80001602000000000000001 /* QuickPanelModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001600000000000000001 /* QuickPanelModel.swift */; };
+		C80001702000000000000001 /* QuickPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001700000000000000001 /* QuickPanelWindow.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -211,8 +216,13 @@
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
 		C70000D00000000000000001 /* ProjectLaunchPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLaunchPreset.swift; sourceTree = "<group>"; };
 		C70001100000000000000001 /* ChromeShot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeShot.swift; sourceTree = "<group>"; };
+		C70001300000000000000001 /* ShotMarkup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotMarkup.swift; sourceTree = "<group>"; };
 		C70000E00000000000000001 /* TabletProjectLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletProjectLauncher.swift; sourceTree = "<group>"; };
 		C70001200000000000000001 /* ChromeShotCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeShotCard.swift; sourceTree = "<group>"; };
+		C70001400000000000000001 /* ShotEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotEditor.swift; sourceTree = "<group>"; };
+		C70001500000000000000001 /* ScreenGrab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenGrab.swift; sourceTree = "<group>"; };
+		C70001600000000000000001 /* QuickPanelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPanelModel.swift; sourceTree = "<group>"; };
+		C70001700000000000000001 /* QuickPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPanelWindow.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -286,6 +296,7 @@
 				C70000400000000000000001 /* PairingLink.swift */,
 				C70000D00000000000000001 /* ProjectLaunchPreset.swift */,
 				C70001100000000000000001 /* ChromeShot.swift */,
+				C70001300000000000000001 /* ShotMarkup.swift */,
 				C70000A00000000000000001 /* DroppedFileName.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
 				C70000B00000000000000001 /* TabletSplitWidth.swift */,
@@ -360,6 +371,10 @@
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
 				C70000E00000000000000001 /* TabletProjectLauncher.swift */,
 				C70001200000000000000001 /* ChromeShotCard.swift */,
+				C70001400000000000000001 /* ShotEditor.swift */,
+				C70001500000000000000001 /* ScreenGrab.swift */,
+				C70001600000000000000001 /* QuickPanelModel.swift */,
+				C70001700000000000000001 /* QuickPanelWindow.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
 				BB0000310000000000000001 /* WalkAndTalkView.swift */,
 				BB0000170000000000000001 /* AntigravityLiveActivity.swift */,
@@ -585,8 +600,13 @@
 				AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */,
 				C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */,
 				C80001102000000000000001 /* ChromeShot.swift in Sources */,
+				C80001302000000000000001 /* ShotMarkup.swift in Sources */,
 				C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */,
 				C80001202000000000000001 /* ChromeShotCard.swift in Sources */,
+				C80001402000000000000001 /* ShotEditor.swift in Sources */,
+				C80001502000000000000001 /* ScreenGrab.swift in Sources */,
+				C80001602000000000000001 /* QuickPanelModel.swift in Sources */,
+				C80001702000000000000001 /* QuickPanelWindow.swift in Sources */,
 				AA0000300000000000000001 /* AnalyticsView.swift in Sources */,
 				AA0000310000000000000001 /* WalkAndTalkView.swift in Sources */,
 				AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */,

@@ -2,22 +2,18 @@ import SwiftUI
 import UIKit
 
 /// Projects in a panel that slides in from the right edge of the iPad. A tap on a project starts a
-/// new chat there with the model picked for that project. A Chrome screenshot taken here goes to that
-/// new chat or to one that exists already.
+/// new chat there with the model picked for that project.
 struct TabletProjectLauncher: View {
     @Binding var isOpen: Bool
     let projects: [LaunchableProject]
     let defaultEngine: AgentEngine
     let defaultModel: (AgentEngine) -> String
-    let client: iOSBridgeClient
-    let openChatId: String?
-    let onLaunch: (LaunchableProject, ProjectLaunchPreset, [PendingAttachment]) -> Void
-    let onAttach: (WatchChatItem, PendingAttachment) -> Void
+    let onLaunch: (LaunchableProject, ProjectLaunchPreset) -> Void
 
     @AppStorage(ProjectLaunchPresets.storageKey) private var storedPresets = ""
     @State private var dragOffset: CGFloat = 0
-    @StateObject private var shotModel = ChromeShotModel()
-    @State private var query = ""
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
 
     private static let panelWidth: CGFloat = 380
     private static let animation = Animation.easeInOut(duration: 0.24)
@@ -42,15 +38,6 @@ struct TabletProjectLauncher: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .animation(Self.animation, value: isOpen)
-        .onChange(of: isOpen) { _, open in
-            // The panel always opens fresh. An old picture would show a page that has changed since.
-            if !open { resetShot() }
-        }
-    }
-
-    private func resetShot() {
-        shotModel.clear()
-        query = ""
     }
 
     // MARK: Opening and closing
@@ -100,10 +87,10 @@ struct TabletProjectLauncher: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(hasShot ? "Screenshot" : "New chat")
+                    Text("New chat")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(AGYTheme.textPrimary)
-                    Text(hasShot ? "Pick a chat, or a project for a new one." : "Tap a project to start. Each one keeps its own model.")
+                    Text("Tap a project to start. Each one keeps its own model.")
                         .font(.system(size: 12))
                         .foregroundStyle(AGYTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -126,19 +113,16 @@ struct TabletProjectLauncher: View {
             .padding(.bottom, 12)
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ChromeShotCard(model: shotModel, client: client)
-                    if hasShot {
-                        destinations
-                    } else {
-                        ForEach(projects) { project in
-                            row(project)
-                        }
+                LazyVStack(spacing: 8) {
+                    ForEach(projects) { project in
+                        row(project)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 16)
             }
+
+            if supportsMultipleWindows { floatingPanelButton }
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(AGYTheme.bg.ignoresSafeArea())
@@ -152,93 +136,22 @@ struct TabletProjectLauncher: View {
         .accessibilityAction(.escape) { setOpen(false) }
     }
 
-    // MARK: Screenshot destinations
-
-    private var hasShot: Bool { !shotModel.windows.isEmpty }
-
-    @ViewBuilder
-    private var destinations: some View {
-        let chats = ShotDestinations.chats(
-            openChatId: openChatId,
-            active: client.activeChats,
-            recent: client.recentChats,
-            groups: client.projects,
-            query: query
-        )
-        let matchingProjects = ShotDestinations.projects(projects, query: query)
-
-        searchField
-        if !chats.isEmpty {
-            sectionTitle("Add to a chat")
-            ForEach(chats) { chatRow($0) }
-        }
-        if !matchingProjects.isEmpty {
-            sectionTitle("New chat in a project")
-            ForEach(matchingProjects) { row($0) }
-        }
-        if chats.isEmpty && matchingProjects.isEmpty {
-            Text("Nothing found")
-                .font(.system(size: 13))
-                .foregroundStyle(AGYTheme.textSecondary)
-                .padding(.horizontal, 4)
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(AGYTheme.textSecondary)
-            TextField("Search chats and projects", text: $query)
-                .font(.system(size: 15))
-                .foregroundStyle(AGYTheme.textPrimary)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .background(AGYTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(AGYTheme.textSecondary)
-            .padding(.horizontal, 4)
-            .padding(.top, 8)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func chatRow(_ chat: WatchChatItem) -> some View {
+    private var floatingPanelButton: some View {
         Button {
-            guard let attachment = shotModel.shot?.attachment else { return }
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             setOpen(false)
-            onAttach(chat, attachment)
+            QuickPanelWindow.open(openWindow)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(chat.title)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(AGYTheme.textPrimary)
-                    .lineLimit(1)
-                Text(chat.id == openChatId ? "\(chat.projectName), open now" : chat.projectName)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AGYTheme.textSecondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(AGYTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AGYTheme.border, lineWidth: 1))
-            .contentShape(Rectangle())
+            Label("Open the floating panel", systemImage: "rectangle.righthalf.inset.filled")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(AGYTheme.accent)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(AGYTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(shotModel.shot == nil)
-        .opacity(shotModel.shot == nil ? 0.5 : 1)
-        .accessibilityHint("Adds the screenshot to this chat")
+        .padding(12)
+        .accessibilityHint("Screenshots and notes over any other app")
     }
-
-    // MARK: Projects
 
     private func row(_ project: LaunchableProject) -> some View {
         let picked = ProjectLaunchPresets(json: storedPresets)[project.id]
@@ -249,9 +162,8 @@ struct TabletProjectLauncher: View {
         return HStack(spacing: 6) {
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                let attachments = shotModel.shot.map { [$0.attachment] } ?? []
                 setOpen(false)
-                onLaunch(project, preset, attachments)
+                onLaunch(project, preset)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: project.isGlobal ? "globe" : "folder")
@@ -277,8 +189,6 @@ struct TabletProjectLauncher: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            // Otherwise the chat would start without the picture that is still on its way.
-            .disabled(hasShot && shotModel.shot == nil)
             .accessibilityHint("Starts a new chat with \(modelName)")
 
             ProjectModelMenu(
@@ -305,7 +215,7 @@ struct TabletProjectLauncher: View {
 
 /// The model pill of one project. Compared by what it shows, because a redraw closes an open submenu
 /// and the status poll redraws the panel all the time.
-private struct ProjectModelMenu: View, Equatable {
+struct ProjectModelMenu: View, Equatable {
     let projectName: String
     /// nil when the project follows the default.
     let picked: ProjectLaunchPreset?

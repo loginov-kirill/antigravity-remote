@@ -1871,17 +1871,6 @@ final class iOSBridgeClient: NSObject, ObservableObject {
 
     // MARK: Chrome screenshots
 
-    /// Attachments picked outside a chat, waiting for that chat to take them into its composer.
-    @Published private(set) var attachmentHandoffs: [String: [PendingAttachment]] = [:]
-
-    func handOff(_ attachment: PendingAttachment, toChat chatId: String) {
-        attachmentHandoffs[chatId, default: []].append(attachment)
-    }
-
-    func takeHandoff(forChat chatId: String) -> [PendingAttachment] {
-        attachmentHandoffs.removeValue(forKey: chatId) ?? []
-    }
-
     func fetchChromeWindows() async -> Result<[ChromeWindow], ChromeShotProblem> {
         guard let answer = await readFromMac(path: "/api/chrome/windows", timeout: 12) else {
             return .failure(ChromeShotProblem(message: "Cannot reach your Mac"))
@@ -6205,12 +6194,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
     }
 
+    /// `keepsDraft` is for messages written outside the chat, whose own unsent text has to stay.
     func enqueueOutboxMessage(
         chatId: String,
         projectId: String,
         text: String,
         attachments: [PendingAttachment],
-        forceSend: Bool = false
+        forceSend: Bool = false,
+        keepsDraft: Bool = false
     ) -> UUID? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
@@ -6228,7 +6219,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             forceSend: forceSend
         )
         outboxMessages.append(msg)
-        clearDraft(for: chatId, cleanupFiles: false)
+        if !keepsDraft { clearDraft(for: chatId, cleanupFiles: false) }
         persistOutboxToDisk()
         if isChatDone(chatId) {
             Task { _ = await self.setChatDone(chatId: chatId, done: false) }

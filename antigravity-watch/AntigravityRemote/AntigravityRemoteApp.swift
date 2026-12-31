@@ -152,6 +152,21 @@ struct AntigravityRemoteApp: App {
         }
         // Links belong to the main window, a chat window only ever shows its own chat.
         .handlesExternalEvents(matching: [])
+
+        WindowGroup(id: QuickPanelWindow.sceneId) {
+            QuickPanelWindow()
+                .preferredColorScheme(.dark)
+                .onAppear { iOSBridgeClient.shared.handleBecomeActive() }
+                .onChange(of: scenePhase) { _, newPhase in
+                    switch newPhase {
+                    case .active: iOSBridgeClient.shared.handleBecomeActive()
+                    case .background: iOSBridgeClient.shared.handleEnterBackground()
+                    default: break
+                    }
+                }
+        }
+        .defaultSize(width: 400, height: 820)
+        .handlesExternalEvents(matching: [])
     }
 
     /// Hands the previous run's crash breadcrumb to the Mac bridge once and then deletes it.

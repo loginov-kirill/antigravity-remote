@@ -21,5 +21,6 @@ ChatTextScaleTests.run()
 ProjectLaunchPresetTests.run()
 DroppedFileNameTests.run()
 ChromeShotTests.run()
+ShotMarkupTests.run()
 
 TestRunner.summarize()

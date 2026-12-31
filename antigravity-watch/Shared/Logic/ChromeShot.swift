@@ -85,3 +85,36 @@ enum ShotDestinations {
         words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 }
+
+/// Where the floating panel sends. Remembered, because notes about one site go to one chat.
+struct QuickDestination: Codable, Equatable {
+    static let storageKey = "quickPanelDestinationV1"
+
+    /// nil means a new chat in the project.
+    var chatId: String?
+    var chatTitle: String?
+    let projectId: String
+    let projectName: String
+
+    init(chat: WatchChatItem) {
+        chatId = chat.id
+        chatTitle = chat.title
+        projectId = chat.projectId
+        projectName = chat.projectName
+    }
+
+    init(project: LaunchableProject) {
+        projectId = project.id
+        projectName = project.name
+    }
+
+    var title: String { chatTitle ?? "New chat in \(projectName)" }
+
+    var json: String {
+        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    static func from(json: String) -> QuickDestination? {
+        try? JSONDecoder().decode(QuickDestination.self, from: Data(json.utf8))
+    }
+}

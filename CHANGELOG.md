@@ -66,11 +66,12 @@ cloud. The phone also stops depending on the Mac being awake.
   new chat there, and the chat appears on the right as soon as it is created. Each
   project keeps its own engine, model and effort, and such a chat stays on its model
   without changing the default on the Mac.
-- **iPad: a Chrome screenshot into any chat.** "Screenshot Chrome" at the top of the same
-  panel takes a picture of a Chrome window on the Mac. With several windows open you pick
-  one by its thumbnail, your own Chrome first and the ones driven by agents marked. The
-  picture then goes to a chat you already have, found by search if needed, or to a new
-  chat in a project. It waits in the message field, nothing is sent until you press send.
+- **iPad: a floating panel for screenshots.** "Open the floating panel" in the project
+  panel opens a small separate window. Put it into Slide Over once and it comes back with
+  a swipe from the right edge over any app. On iPadOS 27 it captures the iPad screen, and
+  it also takes a saved screenshot or a Chrome window on the Mac. Drag to select an area,
+  mark it with a red pen, type or dictate what to change, and send it to a chat you
+  already have or to a new chat in a project.
 - **Claude Code chats on the phone.** Start, resume and steer a real `claude`
   session: live turns, thinking and tool calls, permission prompts,
   `AskUserQuestion` choices and plan approvals, the Claude model and effort

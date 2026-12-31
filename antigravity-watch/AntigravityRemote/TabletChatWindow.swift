@@ -18,7 +18,7 @@ struct TabletChatWindow: View {
                         // iPadOS can start the app in this window alone, and then this is the only
                         // way to the list.
                         ToolbarItem(placement: .topBarLeading) {
-                            Button(action: showMainWindow) {
+                            Button { MainWindow.show(openWindow) } label: {
                                 Image(systemName: "list.bullet")
                                     .font(.system(size: 15))
                             }
@@ -29,21 +29,25 @@ struct TabletChatWindow: View {
             .environment(\.tabletWindowWidth, geo.size.width)
         }
         .background(AGYTheme.bg.ignoresSafeArea())
-        .background(ChatWindowMarker())
+        .background(SideWindowMarker(kind: Self.sceneId))
         .focusedSceneValue(\.isChatWindow, true)
-        // A tapped notification or link belongs to the main window, which may not be on screen.
-        .onChange(of: client.deepLinkNavigationRevision) { _, _ in
-            guard let target = client.pendingDeepLinkChatId, !target.isEmpty, target != chatId,
-                  !MainWindow.isOnScreen else { return }
-            showMainWindow()
-        }
+        .modifier(MainWindowLinks(ownChatId: chatId))
     }
+}
 
-    private func showMainWindow() {
-        if let session = MainWindow.session {
-            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: session))
-        } else {
-            openWindow(id: MainWindow.sceneId)
+/// A tapped notification or link belongs to the main window, which may not be on screen.
+struct MainWindowLinks: ViewModifier {
+    var ownChatId: String?
+    @ObservedObject private var client = iOSBridgeClient.shared
+    @Environment(\.openWindow) private var openWindow
+
+    init(ownChatId: String? = nil) { self.ownChatId = ownChatId }
+
+    func body(content: Content) -> some View {
+        content.onChange(of: client.deepLinkNavigationRevision) { _, _ in
+            guard let target = client.pendingDeepLinkChatId, !target.isEmpty, target != ownChatId,
+                  !MainWindow.isOnScreen else { return }
+            MainWindow.show(openWindow)
         }
     }
 }
@@ -51,11 +55,20 @@ struct TabletChatWindow: View {
 @MainActor
 enum MainWindow {
     static let sceneId = "main"
-    fileprivate static let chatWindowKey = "isChatWindow"
+    /// The stored name is older than the floating panel.
+    fileprivate static let sideWindowKey = "isChatWindow"
 
     /// The main window, also when it is in the background or was closed by the system.
-    fileprivate static var session: UISceneSession? {
+    private static var session: UISceneSession? {
         UIApplication.shared.openSessions.first(where: isMain)
+    }
+
+    static func show(_ openWindow: OpenWindowAction) {
+        if let session {
+            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: session))
+        } else {
+            openWindow(id: sceneId)
+        }
     }
 
     fileprivate static var isOnScreen: Bool {
@@ -65,20 +78,33 @@ enum MainWindow {
     }
 
     private static func isMain(_ session: UISceneSession) -> Bool {
-        session.role == .windowApplication && session.userInfo?[chatWindowKey] == nil
+        session.role == .windowApplication && session.userInfo?[sideWindowKey] == nil
     }
 }
 
-/// Marks the window's session as a chat window. The system keeps the mark between launches.
-private struct ChatWindowMarker: UIViewRepresentable {
-    func makeUIView(context: Context) -> MarkerView { MarkerView() }
+/// Marks the session of a window that is not the main one. The system keeps the mark between launches.
+struct SideWindowMarker: UIViewRepresentable {
+    let kind: String
+
+    private static let kindKey = "sideWindowKind"
+
+    static func kind(of session: UISceneSession) -> String? { session.userInfo?[kindKey] as? String }
+
+    func makeUIView(context: Context) -> MarkerView {
+        let view = MarkerView()
+        view.marks = [MainWindow.sideWindowKey: true, Self.kindKey: kind]
+        return view
+    }
+
     func updateUIView(_ uiView: MarkerView, context: Context) {}
 
     final class MarkerView: UIView {
+        fileprivate var marks: [String: Any] = [:]
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard let session = window?.windowScene?.session else { return }
-            session.userInfo = (session.userInfo ?? [:]).merging([MainWindow.chatWindowKey: true]) { $1 }
+            session.userInfo = (session.userInfo ?? [:]).merging(marks) { $1 }
         }
     }
 }
