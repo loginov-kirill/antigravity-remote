@@ -2540,21 +2540,6 @@ struct iOSContentView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var projectLauncherButton: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                isSearchFocused = false
-                dismissKeyboard()
-                isProjectLauncherOpen = true
-            } label: {
-                Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 15))
-            }
-            .accessibilityLabel("New chat in a project")
-        }
-    }
-
     // MARK: Tablet split layout
 
     private var tabletSplitRoot: some View {
@@ -2583,13 +2568,11 @@ struct iOSContentView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { tabletSidebarToggle }
-            .toolbar { projectLauncherButton }
             .navigationDestination(for: iOSNavRoute.self) { route in
                 navDestination(route)
                     // The list is already on screen, so "back" only makes sense out of Archived.
                     .navigationBarBackButtonHidden(navPath.count <= 1)
                     .toolbar { tabletSidebarToggle }
-                    .toolbar { projectLauncherButton }
             }
         }
     }

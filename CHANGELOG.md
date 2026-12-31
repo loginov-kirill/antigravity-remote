@@ -62,7 +62,7 @@ cloud. The phone also stops depending on the Mac being awake.
   Option-Command-I the files, Option-Command with the arrow keys moves between chats, and
   Command with plus, minus or zero sets the text size. Rows light up under the pointer.
 - **iPad: start a chat from any screen.** A panel with your projects slides in from the
-  right edge, by a swipe or by the folder button at the top. A tap on a project opens a
+  right edge with a swipe. A tap on a project opens a
   new chat there, and the chat appears on the right as soon as it is created. Each
   project keeps its own engine, model and effort, and such a chat stays on its model
   without changing the default on the Mac.
