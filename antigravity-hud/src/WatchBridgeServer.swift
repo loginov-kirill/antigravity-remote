@@ -56,6 +56,7 @@ final class WatchBridgeServer {
     @MainActor private var phoneOpenSeq: Int64 = 0
     @MainActor private var latestPhoneOpenPayload: [String: Any]? = nil
     @MainActor private var latestPhoneOpenAtMs: Int64 = 0
+    @MainActor private var sendLedger = IdempotencyLedger<HTTPResponse>()
     @MainActor private var stagedClaudeNewChatUploads: [String] = []
     @MainActor private var stagedClaudeChatUploads: [String: [String]] = [:]
     @MainActor private var sseBroadcastWorkItem: DispatchWorkItem?
@@ -904,7 +905,7 @@ final class WatchBridgeServer {
 
         Task { [weak self] in
             guard let self else { return }
-            let response = await self.routeRequest(parsed)
+            let response = await self.routeOnce(parsed)
             self.queue.async { [weak self] in
                 self?.sendHTTPResponse(
                     response,
@@ -1230,13 +1231,13 @@ final class WatchBridgeServer {
            let sigHex = req.headers["x-bridge-sig"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            sigHex.count == 64 {
             let nonce = req.headers["x-bridge-nonce"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let canonicalPath = req.path.removingPercentEncoding ?? req.path
-            let msg = "agy-v1:\(req.method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
-            let mac = HMAC<SHA256>.authenticationCode(
-                for: Data(msg.utf8),
-                using: SymmetricKey(data: Data(expected.utf8))
+            let expectedHex = BridgeRequestSignature.hex(
+                method: req.method,
+                path: req.path,
+                timestamp: tsStr,
+                nonce: nonce,
+                token: expected
             )
-            let expectedHex = mac.map { String(format: "%02x", $0) }.joined()
             if constantTimeEquals(sigHex, expectedHex) {
                 return true
             }
@@ -1256,6 +1257,36 @@ final class WatchBridgeServer {
             return raw.removingPercentEncoding ?? raw
         }
         return raw
+    }
+
+    // MARK: - Repeated Sends
+
+    /// Runs a request, or answers a repeat of it with the first result. The phone repeats a send over
+    /// the tunnel when the local network does not answer in time, see `IdempotencyLedger`.
+    @MainActor
+    private func routeOnce(_ req: HTTPRequest) async -> HTTPResponse {
+        guard let scope = IdempotencyLedger<HTTPResponse>.scope(
+            method: req.method,
+            path: req.path,
+            key: req.headers["idempotency-key"]
+        ) else {
+            return await routeRequest(req)
+        }
+        let earlier: HTTPResponse? = await withCheckedContinuation { continuation in
+            switch sendLedger.admit(id: scope.id, action: scope.action, waiter: { continuation.resume(returning: $0) }) {
+            case .run: continuation.resume(returning: nil)
+            case .replay(let response): continuation.resume(returning: response)
+            case .joined: break
+            }
+        }
+        if let earlier { return earlier }
+
+        let response = await routeRequest(req)
+        let succeeded = IdempotencyLedger<HTTPResponse>.isSuccess(status: response.statusCode, body: response.body)
+        for resume in sendLedger.finish(id: scope.id, response: response, succeeded: succeeded) {
+            resume(response)
+        }
+        return response
     }
 
     // MARK: - API Router

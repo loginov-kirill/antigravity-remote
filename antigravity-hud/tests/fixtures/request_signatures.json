@@ -1,0 +1,47 @@
+[
+  {
+    "name": "status poll",
+    "method": "GET",
+    "path": "/api/status",
+    "timestamp": "1798632400",
+    "nonce": "0123456789ABCDEF",
+    "token": "example-token-for-tests-only",
+    "signature": "cbafe3a31d59f5b7b438264197a319f637dbd172b014fc22fca9b44e909a42fb"
+  },
+  {
+    "name": "send to a Claude Code chat",
+    "method": "POST",
+    "path": "/api/chat/cc:5f0c/send",
+    "timestamp": "1798632400",
+    "nonce": "0123456789ABCDEF",
+    "token": "example-token-for-tests-only",
+    "signature": "0ad4c0dea0262e3b4b32487ea264d8efe5921094b3a0cad7a7a8ed60b7cd0665"
+  },
+  {
+    "name": "percent-encoded chat id",
+    "method": "post",
+    "path": "/api/chat/cc%3A5f0c/send",
+    "timestamp": "1798632400",
+    "nonce": "0123456789ABCDEF",
+    "token": "example-token-for-tests-only",
+    "signature": "0ad4c0dea0262e3b4b32487ea264d8efe5921094b3a0cad7a7a8ed60b7cd0665"
+  },
+  {
+    "name": "literal percent sign",
+    "method": "GET",
+    "path": "/api/chat/100%/messages",
+    "timestamp": "1798632400",
+    "nonce": "0123456789ABCDEF",
+    "token": "example-token-for-tests-only",
+    "signature": "278d69000abd35c83fda6a4dbc459746c810f878745bc515f447ffc463c3188c"
+  },
+  {
+    "name": "non-ASCII path",
+    "method": "GET",
+    "path": "/api/chat/чат/messages",
+    "timestamp": "1798632401",
+    "nonce": "FEDCBA9876543210",
+    "token": "example-token-for-tests-only",
+    "signature": "33659af77a98a9f64897c161e71475b80373eb765030ba5f736221d81aebca20"
+  }
+]
