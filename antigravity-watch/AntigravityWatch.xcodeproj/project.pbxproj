@@ -75,6 +75,7 @@
 		C80000C02000000000000001 /* TabletSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000C00000000000000001 /* TabletSplitView.swift */; };
 		C80000F02000000000000001 /* TabletChatWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000F00000000000000001 /* TabletChatWindow.swift */; };
 		C80000F22000000000000001 /* TabletLayoutCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000F20000000000000001 /* TabletLayoutCommands.swift */; };
+		C80000F2F0000000000000A1 /* TabletListSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000F2F0000000000000A1 /* TabletListSizing.swift */; };
 		C80000B02000000000000001 /* TabletSplitWidth.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000B00000000000000001 /* TabletSplitWidth.swift */; };
 		C80000F12000000000000001 /* ChatTextScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000F10000000000000001 /* ChatTextScale.swift */; };
 		C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000D00000000000000001 /* ProjectLaunchPreset.swift */; };
@@ -197,6 +198,7 @@
 		C70000C00000000000000001 /* TabletSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSplitView.swift; sourceTree = "<group>"; };
 		C70000F00000000000000001 /* TabletChatWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletChatWindow.swift; sourceTree = "<group>"; };
 		C70000F20000000000000001 /* TabletLayoutCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletLayoutCommands.swift; sourceTree = "<group>"; };
+		C70000F2F0000000000000A1 /* TabletListSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletListSizing.swift; sourceTree = "<group>"; };
 		C70000B00000000000000001 /* TabletSplitWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSplitWidth.swift; sourceTree = "<group>"; };
 		C70000F10000000000000001 /* ChatTextScale.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTextScale.swift; sourceTree = "<group>"; };
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
@@ -349,6 +351,7 @@
 				C70000C00000000000000001 /* TabletSplitView.swift */,
 				C70000F00000000000000001 /* TabletChatWindow.swift */,
 				C70000F20000000000000001 /* TabletLayoutCommands.swift */,
+				C70000F2F0000000000000A1 /* TabletListSizing.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
 				C70000E00000000000000001 /* TabletProjectLauncher.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
@@ -588,6 +591,7 @@
 				C80000C02000000000000001 /* TabletSplitView.swift in Sources */,
 				C80000F02000000000000001 /* TabletChatWindow.swift in Sources */,
 				C80000F22000000000000001 /* TabletLayoutCommands.swift in Sources */,
+				C80000F2F0000000000000A1 /* TabletListSizing.swift in Sources */,
 				C80000B02000000000000001 /* TabletSplitWidth.swift in Sources */,
 				C80000F12000000000000001 /* ChatTextScale.swift in Sources */,
 				C8A0B0102000000000000001 /* OutboxDelivery.swift in Sources */,

@@ -5,9 +5,9 @@ import CoreGraphics
 enum TabletSplitWidth {
     /// What stays visible of either pane at the far ends, so the divider can always be grabbed back.
     static let edgeMargin: CGFloat = 44
-    /// Below these widths a pane stops reflowing and is covered instead, because its header and
-    /// buttons no longer fit.
-    static let minSidebarLayout: CGFloat = 300
+    /// Below these widths a pane stops reflowing, because its header and buttons no longer fit. The
+    /// list then slides out to the left, so its dates and buttons stay in view. The chat is covered.
+    static let minSidebarLayout: CGFloat = 220
     static let minDetailLayout: CGFloat = 360
 
     static func defaultSidebar(container: CGFloat) -> CGFloat {
@@ -23,6 +23,17 @@ enum TabletSplitWidth {
     /// The width the list is laid out at, which can be more than what is visible of it.
     static func sidebarLayout(visible: CGFloat) -> CGFloat {
         max(minSidebarLayout, visible)
+    }
+
+    /// Whether the list has to save space: tighter header, one line where a row normally has two.
+    /// 0 means there is no split, on iPhone and in a narrow window.
+    static func isCompactList(width: CGFloat) -> Bool {
+        width > 0 && width < 320
+    }
+
+    /// Whether the name of the Mac still fits next to the buttons above the list.
+    static func fitsHostName(width: CGFloat) -> Bool {
+        width == 0 || width >= 260
     }
 
     static func detailLayout(visible: CGFloat) -> CGFloat {

@@ -1,8 +1,10 @@
 import CoreGraphics
 
-/// Size of the chat text on iPad, set by a pinch. 1 is the size the phone uses.
+/// Text size on iPad, set by a pinch. 1 is the size the phone uses.
 enum ChatTextScale {
     static let storageKey = "tabletChatTextScaleV1"
+    /// The chat list has a size of its own.
+    static let listStorageKey = "tabletListTextScaleV1"
     static let range: ClosedRange<CGFloat> = 0.8...1.8
     /// Every step lays the visible text out again, so a pinch moves in steps and not per frame.
     static let step: CGFloat = 0.05

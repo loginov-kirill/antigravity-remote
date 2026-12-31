@@ -46,9 +46,11 @@ struct TabletSplitView<Sidebar: View, Detail: View>: View {
                 AGYTheme.bg.ignoresSafeArea()
 
                 // The list stays mounted while hidden, so it keeps its scroll position and search.
+                // Its right edge stays at the border, that is where the dates and buttons are.
                 sidebar
+                    .environment(\.tabletListWidth, listLayout)
                     .frame(width: listLayout)
-                    .offset(x: isSidebarHidden ? (shown > 0 ? shown - width : -(listLayout + geo.safeAreaInsets.leading)) : 0)
+                    .offset(x: shown > 0 ? shown - listLayout : -(listLayout + geo.safeAreaInsets.leading))
                     .allowsHitTesting(!isSidebarHidden)
                     .accessibilityHidden(isSidebarHidden)
 
@@ -322,43 +324,61 @@ extension EnvironmentValues {
     }
 }
 
-// MARK: - Pinch to resize the chat text
+// MARK: - Pinch to resize the text
 
 extension View {
-    /// Pinch changes the chat text size, iPad only. `onStep` runs right before the text is laid out
-    /// again, so the reader's place can be held.
+    /// Pinch changes the text size saved under `key`, iPad only. `onStep` runs right before the text
+    /// is laid out again and gets the point between the fingers, so the reader's place can be held.
     @ViewBuilder
-    func pinchesChatText(onStep: @escaping () -> Void) -> some View {
+    func pinchesText(
+        key: String = ChatTextScale.storageKey,
+        isEnabled: Bool = true,
+        onStep: @escaping (CGPoint) -> Void,
+        onEnd: @escaping () -> Void = {}
+    ) -> some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
-            modifier(ChatTextPinch(onStep: onStep))
+            modifier(TextPinch(key: key, isEnabled: isEnabled, onStep: onStep, onEnd: onEnd))
         } else {
             self
         }
     }
 }
 
-private struct ChatTextPinch: ViewModifier {
-    let onStep: () -> Void
+private struct TextPinch: ViewModifier {
+    let isEnabled: Bool
+    let onStep: (CGPoint) -> Void
+    let onEnd: () -> Void
 
-    @AppStorage(ChatTextScale.storageKey) private var storedScale = 1.0
+    @AppStorage private var storedScale: Double
+    @GestureState private var isPinching = false
     @State private var startScale: CGFloat?
     @State private var showsPercent = false
     @State private var hideTask: Task<Void, Never>?
 
+    init(key: String, isEnabled: Bool, onStep: @escaping (CGPoint) -> Void, onEnd: @escaping () -> Void) {
+        self.isEnabled = isEnabled
+        self.onStep = onStep
+        self.onEnd = onEnd
+        _storedScale = AppStorage(wrappedValue: 1, key)
+    }
+
     func body(content: Content) -> some View {
         let scale = ChatTextScale.clamp(storedScale)
         content
+            .environment(\.isPinchingText, isPinching)
             .simultaneousGesture(
                 MagnifyGesture()
+                    .updating($isPinching) { _, state, _ in state = true }
                     .onChanged { value in
                         let start = startScale ?? scale
                         startScale = start
                         let next = ChatTextScale.pinched(from: start, magnification: value.magnification)
                         guard next != scale else { return }
-                        onStep()
+                        onStep(value.startLocation)
                         storedScale = Double(next)
                     }
-                    .onEnded { _ in startScale = nil }
+                    .onEnded { _ in startScale = nil },
+                including: isEnabled ? .all : .subviews
             )
             .overlay {
                 if showsPercent {
@@ -373,6 +393,10 @@ private struct ChatTextPinch: ViewModifier {
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
+            }
+            // Unlike `onEnded` this also runs when the system cancels the pinch.
+            .onChange(of: isPinching) { _, isPinching in
+                if !isPinching { onEnd() }
             }
             // Also covers a change from the keyboard.
             .onChange(of: storedScale) { _, _ in

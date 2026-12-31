@@ -693,3 +693,13 @@
   - A secondary window needs its own way to the main window (`showMainWindow`) and has to start the polling itself.
   - Two windows side by side are both `foregroundActive`. Find the one in use by `activeAppearance`, and check that a text field is the expected one before writing to it.
   - Pass the text scale to `AGYMarkdownView` as a parameter that takes part in `==`.
+
+## 67. Narrow Chat List And Pinch On iPad (`TabletListSizing.swift`, `TabletSplitView.swift`)
+- **Symptoms:** Below 300 points the chat covered the right side of the list, so dates and buttons disappeared. After a pinch in a scrolled list the row between the fingers ended up 600 points further down.
+- **Root causes:**
+  1. The list stopped getting narrower at a fixed width and kept its left edge in place.
+  2. Every row above the fingers changes its height, and the scroll offset stays the same.
+- **Rules for Future Changes:**
+  - In a list row the date, the badges and the buttons use `keepsWidth()`, every other text has a line limit. A text without one makes the row taller as the list gets narrower.
+  - Text in the chat list uses `listFont`, otherwise it ignores the pinch. A new kind of row needs `holdsPlaceInPinch()`.
+  - `XCUIElement.pinch` puts its fingers at the edges of the element. On the whole list one of them lands on the divider and drags it. Pinch a single row in tests.

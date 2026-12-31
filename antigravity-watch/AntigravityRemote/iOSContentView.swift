@@ -294,7 +294,8 @@ private struct EngineBadge: View {
 
     var body: some View {
         Text(engine.shortLabel)
-            .font(.system(size: fontSize, weight: .bold))
+            .keepsWidth()
+            .listFont(fontSize, weight: .bold)
             .foregroundStyle(engine.accentColor)
             .padding(.horizontal, hPadding)
             .padding(.vertical, vPadding)
@@ -308,9 +309,10 @@ private struct VaultOnlyBadge: View {
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: "archivebox.fill")
-                .font(.system(size: 8.5, weight: .bold))
+                .listFont(8.5, weight: .bold)
             Text("Archived on Mac")
-                .font(.system(size: 9.5, weight: .bold))
+                .lineLimit(1)
+                .listFont(9.5, weight: .bold)
         }
         .foregroundStyle(AGYTheme.textMuted)
         .padding(.horizontal, 5.5)
@@ -336,12 +338,13 @@ private struct ChatSearchResultRow: View {
         HStack(spacing: 5) {
             EngineBadge(engine: hit.resolvedEngine)
             Text(hit.displayTitle)
-                .font(.system(size: 14))
+                .listFont(14)
                 .foregroundStyle(AGYTheme.textPrimary)
                 .lineLimit(1)
             Spacer(minLength: 6)
             Text(dateLabel)
-                .font(.system(size: 12))
+                .keepsWidth()
+                .listFont(12)
                 .foregroundStyle(AGYTheme.textMuted)
         }
     }
@@ -350,14 +353,15 @@ private struct ChatSearchResultRow: View {
     private var metaLine: some View {
         HStack(spacing: 6) {
             Text(hit.displayProjectName)
-                .font(.system(size: 11, weight: .medium))
+                .listFont(11, weight: .medium)
                 .foregroundStyle(AGYTheme.textSecondary)
                 .lineLimit(1)
             if hit.isVaultOnly {
                 VaultOnlyBadge()
             } else if !hit.matchedInLabel.isEmpty {
                 Text(hit.matchedInLabel)
-                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                    .listFont(10, weight: .medium)
                     .foregroundStyle(AGYTheme.textMuted)
             }
             Spacer(minLength: 4)
@@ -369,7 +373,7 @@ private struct ChatSearchResultRow: View {
         let snippet: String = hit.displaySnippet
         if !snippet.isEmpty {
             agyHighlightedSnippet(snippet, query: query)
-                .font(.system(size: 12))
+                .listFont(12)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -379,7 +383,7 @@ private struct ChatSearchResultRow: View {
     private var vaultNote: some View {
         if hit.isVaultOnly {
             Text("Only in the Mac vault archive, so it cannot be opened here. Open it on the Mac.")
-                .font(.system(size: 10.5))
+                .listFont(10.5)
                 .foregroundStyle(AGYTheme.textMuted)
                 .lineLimit(2)
         }
@@ -397,6 +401,7 @@ private struct ChatSearchResultRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(hit.isVaultOnly ? 0.72 : 1.0)
         .contentShape(Rectangle())
+        .holdsPlaceInPinch()
     }
 
     @ViewBuilder
@@ -881,6 +886,7 @@ private struct DraggableBrowseTabSwitcher: View {
     @State private var initialPillX: CGFloat = 0
     @State private var dragOffset: CGFloat? = nil
     @State private var hoveredTab: iOSContentView.BrowseTab? = nil
+    @Environment(\.tabletListWidth) private var listWidth
 
     private let spacing: CGFloat = 4
     private let selectionFeedback = UISelectionFeedbackGenerator()
@@ -889,6 +895,8 @@ private struct DraggableBrowseTabSwitcher: View {
     private var tabs: [iOSContentView.BrowseTab] {
         iOSContentView.BrowseTab.allCases
     }
+
+    private var isCompact: Bool { TabletSplitWidth.isCompactList(width: listWidth) }
 
     private var activeVisualTab: iOSContentView.BrowseTab {
         hoveredTab ?? selectedTab
@@ -943,11 +951,12 @@ private struct DraggableBrowseTabSwitcher: View {
                             Text(tab.rawValue)
                                 .font(.system(size: 12.5, weight: isHighlighted ? .semibold : .medium))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.82)
+                                .minimumScaleFactor(isCompact ? 0.7 : 0.82)
                             if tab == .active {
                                 if activeCount > 0 {
                                     let activeTint: Color = waitingCount > 0 ? .orange : AGYTheme.accent
                                     Text("\(activeCount)")
+                                        .keepsWidth()
                                         .font(.system(size: 10, weight: .bold))
                                         .padding(.horizontal, 4.5)
                                         .padding(.vertical, 1)
@@ -955,8 +964,10 @@ private struct DraggableBrowseTabSwitcher: View {
                                         .foregroundStyle(activeTint)
                                         .clipShape(Capsule())
                                 }
-                                if completedCount > 0 {
+                                // A narrow tab has room for one number.
+                                if completedCount > 0 && !(isCompact && activeCount > 0) {
                                     Text("\(completedCount)")
+                                        .keepsWidth()
                                         .font(.system(size: 10, weight: .bold))
                                         .padding(.horizontal, 4.5)
                                         .padding(.vertical, 1)
@@ -1112,6 +1123,7 @@ struct CloudFallbackBannerView: View {
                                 .tint(AGYTheme.accent)
                         }
                         Text(probeFeedback ?? (isPinnedToCloud ? "Auto Mode" : "Check Mac"))
+                            .keepsWidth()
                             .font(.system(size: 10.5, weight: .semibold))
                     }
                     .padding(.horizontal, 9)
@@ -1576,7 +1588,7 @@ struct iOSContentView: View {
                     .foregroundStyle(AGYTheme.textMuted)
             }
             Text(text)
-                .font(.system(size: 12.5))
+                .listFont(12.5)
                 .foregroundStyle(AGYTheme.textMuted)
                 .lineLimit(2)
             Spacer(minLength: 4)
@@ -1594,7 +1606,8 @@ struct iOSContentView: View {
         let label: String = count > 0 ? "All history (\(count))" : "All history"
         return HStack(spacing: 6) {
             Text(label)
-                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .listFont(12, weight: .semibold)
                 .foregroundStyle(AGYTheme.textSecondary)
             if client.isSearchingAllHistory {
                 ProgressView()
@@ -1603,7 +1616,8 @@ struct iOSContentView: View {
             }
             if client.chatSearchTruncated {
                 Text("top matches")
-                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                    .listFont(10, weight: .medium)
                     .foregroundStyle(AGYTheme.textMuted)
             }
             Spacer(minLength: 4)
@@ -1791,7 +1805,7 @@ struct iOSContentView: View {
                         // Active running / waiting / background agents
                         if !liveChats.isEmpty || completedChats.isEmpty {
                         Text(liveChats.isEmpty ? "Active" : "Active (\(liveChats.count))")
-                            .font(.system(size: 12, weight: .semibold))
+                            .listFont(12, weight: .semibold)
                             .foregroundStyle(AGYTheme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
@@ -1808,7 +1822,7 @@ struct iOSContentView: View {
                                     .font(.caption)
                                     .foregroundStyle(AGYTheme.textMuted)
                                 Text(client.isConnected ? "No active agents" : disconnectedListPlaceholder)
-                                    .font(.system(size: 13))
+                                    .listFont(13)
                                     .foregroundStyle(AGYTheme.textMuted)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1845,7 +1859,8 @@ struct iOSContentView: View {
                     if !completedChats.isEmpty {
                         HStack(spacing: 8) {
                             Text("Completed (\(completedChats.count))")
-                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                                .listFont(12, weight: .semibold)
                                 .foregroundStyle(Color.green.opacity(0.9))
                             Spacer()
                             if searchText.isEmpty {
@@ -1855,7 +1870,8 @@ struct iOSContentView: View {
                                     }
                                 } label: {
                                     Text("Mark all read")
-                                        .font(.system(size: 11, weight: .medium))
+                                        .keepsWidth()
+                                        .listFont(11, weight: .medium)
                                         .foregroundStyle(AGYTheme.textSecondary)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -1917,7 +1933,7 @@ struct iOSContentView: View {
                             return scopedTotal > 0 ? "Recent (\(scopedTotal))" : "Recent"
                         }()
                         Text(recentHeaderText)
-                            .font(.system(size: 12, weight: .semibold))
+                            .listFont(12, weight: .semibold)
                             .foregroundStyle(AGYTheme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
@@ -2142,6 +2158,7 @@ struct iOSContentView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .sizesChatList(isPinchEnabled: selectedTab != .analytics)
             .refreshable {
                 if selectedTab == .analytics {
                     await client.fetchAnalytics(days: client.analyticsRangeDays, forceRefresh: true)
@@ -2173,6 +2190,7 @@ struct iOSContentView: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Color.green)
                         Text("Marked Done")
+                            .lineLimit(1)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(AGYTheme.textPrimary)
                         Text("· \(notice.title)")
@@ -2188,6 +2206,7 @@ struct iOSContentView: View {
                             Task { _ = await client.setChatDone(chatId: notice.chatId, done: false) }
                         } label: {
                             Text("Undo")
+                                .keepsWidth()
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.black)
                                 .padding(.horizontal, 10)
@@ -2761,6 +2780,7 @@ struct iOSContentView: View {
             Button("Connect") {
                 showPairingSheet = true
             }
+            .keepsWidth()
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -2797,6 +2817,7 @@ struct iOSContentView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(client.isAutoDiscovering ? "Auto-discovering Mac tunnel..." : (client.lastError ?? "Waiting for Mac..."))
+                    .lineLimit(2)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AGYTheme.textPrimary)
                 Text(unreachableMacDetail)
@@ -2809,6 +2830,7 @@ struct iOSContentView: View {
             Button("Reconnect") {
                 Task { await client.forceReconnectNow() }
             }
+            .keepsWidth()
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -2837,7 +2859,14 @@ struct iOSContentView: View {
     }
 
     private var topHeaderBar: some View {
-        HStack(spacing: 10) {
+        ListWidthReader { width in
+            topHeaderBar(isCompact: TabletSplitWidth.isCompactList(width: width), showsHost: TabletSplitWidth.fitsHostName(width: width))
+        }
+    }
+
+    /// The buttons keep their size in a narrow list, the pill with the name of the Mac gives way.
+    private func topHeaderBar(isCompact: Bool, showsHost: Bool) -> some View {
+        HStack(spacing: isCompact ? 2 : 10) {
             // Host connection pill
             Button {
                 if showSearch { closeSearch() }
@@ -2848,11 +2877,13 @@ struct iOSContentView: View {
                     showSettings = true
                 }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: isCompact ? 4 : 7) {
                     Circle()
                         .fill(client.isConnected ? (client.isUsingCloudFallback ? AGYTheme.accent : Color.green) : Color.red)
                         .frame(width: 7, height: 7)
-                    if client.isConnected && client.isUsingCloudFallback {
+                    if !showsHost {
+                        EmptyView()
+                    } else if client.isConnected && client.isUsingCloudFallback {
                         Image(systemName: "icloud.bolt.fill")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(AGYTheme.accent)
@@ -2861,15 +2892,17 @@ struct iOSContentView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(AGYTheme.accent)
                     }
-                    Text(headerPillLabel)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AGYTheme.textPrimary)
-                        .lineLimit(1)
+                    if showsHost {
+                        Text(headerPillLabel)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AGYTheme.textPrimary)
+                            .lineLimit(1)
+                    }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(AGYTheme.textSecondary)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, isCompact ? 8 : 12)
                 .padding(.vertical, 7)
                 .background(client.isUsingCloudFallback ? AGYTheme.accent.opacity(0.10) : AGYTheme.surface)
                 .overlay(
@@ -2878,8 +2911,9 @@ struct iOSContentView: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
+            .accessibilityLabel(headerPillLabel)
 
-            Spacer()
+            Spacer(minLength: 0)
 
             WalkAndTalkHeaderButton {
                 if showSearch { closeSearch() }
@@ -2959,7 +2993,7 @@ struct iOSContentView: View {
                     .frame(width: 30, height: 30)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isCompact ? 8 : 14)
         .padding(.vertical, 8)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -2985,23 +3019,24 @@ struct iOSContentView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .listFont(10, weight: .semibold)
                         .foregroundStyle(AGYTheme.textMuted)
-                        .frame(width: 12)
+                        .frame(minWidth: 12)
 
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 13))
+                        .listFont(13)
                         .foregroundStyle(pinAccent)
-                        .frame(width: 16)
+                        .frame(minWidth: 16)
 
                     Text("Pinned")
-                        .font(.system(size: 14, weight: .semibold))
+                        .listFont(14, weight: .semibold)
                         .foregroundStyle(AGYTheme.textPrimary)
                         .lineLimit(1)
 
                     if pinnedActiveCount > 0 {
                         Text("\(pinnedActiveCount)")
-                            .font(.system(size: 10, weight: .bold))
+                            .keepsWidth()
+                            .listFont(10, weight: .bold)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(AGYTheme.accent.opacity(0.22))
@@ -3011,7 +3046,8 @@ struct iOSContentView: View {
 
                     if pinnedCompletedCount > 0 {
                         Text("\(pinnedCompletedCount)")
-                            .font(.system(size: 10, weight: .bold))
+                            .keepsWidth()
+                            .listFont(10, weight: .bold)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.green.opacity(0.22))
@@ -3022,7 +3058,8 @@ struct iOSContentView: View {
                     Spacer()
 
                     Text("\(filteredPinnedChats.count)")
-                        .font(.system(size: 12))
+                        .keepsWidth()
+                        .listFont(12)
                         .foregroundStyle(AGYTheme.textMuted)
                 }
                 .padding(.vertical, 11)
@@ -3071,12 +3108,12 @@ struct iOSContentView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .listFont(10, weight: .semibold)
                         .foregroundStyle(AGYTheme.textMuted)
-                        .frame(width: 12)
+                        .frame(minWidth: 12)
 
                     Image(systemName: "clock.arrow.2.circlepath")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .listFont(13.5, weight: .medium)
                         .foregroundStyle(
                             autoLiveCount > 0
                                 ? AGYTheme.accent
@@ -3084,13 +3121,14 @@ struct iOSContentView: View {
                         )
 
                     Text("Automations")
-                        .font(.system(size: 14, weight: .semibold))
+                        .listFont(14, weight: .semibold)
                         .foregroundStyle(AGYTheme.textPrimary)
                         .lineLimit(1)
 
                     if autoLiveCount > 0 {
                         Text("\(autoLiveCount)")
-                            .font(.system(size: 10, weight: .bold))
+                            .keepsWidth()
+                            .listFont(10, weight: .bold)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(AGYTheme.accent.opacity(0.22))
@@ -3100,7 +3138,8 @@ struct iOSContentView: View {
 
                     if autoCompletedCount > 0 {
                         Text("\(autoCompletedCount)")
-                            .font(.system(size: 10, weight: .bold))
+                            .keepsWidth()
+                            .listFont(10, weight: .bold)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.green.opacity(0.22))
@@ -3111,7 +3150,8 @@ struct iOSContentView: View {
                     Spacer()
 
                     Text("\(automations.count)")
-                        .font(.system(size: 12))
+                        .keepsWidth()
+                        .listFont(12)
                         .foregroundStyle(AGYTheme.textMuted)
                 }
                 .padding(.vertical, 11)
@@ -3165,12 +3205,12 @@ struct iOSContentView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .listFont(10, weight: .semibold)
                             .foregroundStyle(AGYTheme.textMuted)
-                            .frame(width: 12)
+                            .frame(minWidth: 12)
 
                         Image(systemName: project.name == "Global" ? "globe" : (project.isAutomation ? "folder.badge.gearshape" : "folder"))
-                            .font(.system(size: 14))
+                            .listFont(14)
                             .foregroundStyle(
                                 liveCount > 0
                                     ? AGYTheme.accent
@@ -3178,13 +3218,14 @@ struct iOSContentView: View {
                             )
 
                         Text(project.name)
-                            .font(.system(size: 14, weight: .medium))
+                            .listFont(14, weight: .medium)
                             .foregroundStyle(AGYTheme.textPrimary)
                             .lineLimit(1)
 
                         if liveCount > 0 {
                             Text("\(liveCount)")
-                                .font(.system(size: 10, weight: .bold))
+                                .keepsWidth()
+                                .listFont(10, weight: .bold)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(AGYTheme.accent.opacity(0.22))
@@ -3194,7 +3235,8 @@ struct iOSContentView: View {
 
                         if completedCount > 0 {
                             Text("\(completedCount)")
-                                .font(.system(size: 10, weight: .bold))
+                                .keepsWidth()
+                                .listFont(10, weight: .bold)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.green.opacity(0.22))
@@ -3205,7 +3247,8 @@ struct iOSContentView: View {
                         Spacer()
 
                         Text("\(project.displayTotalCount)")
-                            .font(.system(size: 12))
+                            .keepsWidth()
+                            .listFont(12)
                             .foregroundStyle(AGYTheme.textMuted)
                     }
                     .padding(.vertical, 11)
@@ -3220,7 +3263,7 @@ struct iOSContentView: View {
                     newChatRequest = NewChatSheetRequest(projectId: pid, prompt: "")
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .medium))
+                        .listFont(14, weight: .medium)
                         .foregroundStyle(AGYTheme.textSecondary)
                         .frame(width: 30, height: 30)
                 }
@@ -3228,13 +3271,15 @@ struct iOSContentView: View {
             }
             .padding(.leading, headerLeading)
             .padding(.trailing, 10)
+            .holdsPlaceInPinch()
 
             // Indented chat rows when expanded
             if isExpanded {
                 if project.chats.isEmpty {
                     HStack(spacing: 8) {
                         Text("No conversations yet")
-                            .font(.system(size: 13))
+                            .lineLimit(1)
+                            .listFont(13)
                             .foregroundStyle(AGYTheme.textMuted)
                         Spacer()
                         Button {
@@ -3245,9 +3290,10 @@ struct iOSContentView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .listFont(11, weight: .semibold)
                                 Text("New chat")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .keepsWidth()
+                                    .listFont(12, weight: .medium)
                             }
                             .foregroundStyle(AGYTheme.accent)
                             .padding(.horizontal, 9)
@@ -3290,7 +3336,8 @@ struct iOSContentView: View {
                                 ? "Show \(project.chats.count) recent of \(project.displayTotalCount)"
                                 : "See all (\(project.chats.count))"
                             Text(isFullyExpanded ? "Collapse" : expandLabel)
-                                .font(.system(size: 12))
+                                .lineLimit(1)
+                                .listFont(12)
                                 .foregroundStyle(AGYTheme.textMuted)
                                 .padding(.leading, chatLeading + 4)
                                 .padding(.vertical, 7)
@@ -3319,7 +3366,7 @@ struct iOSContentView: View {
                     }
                 } label: {
                     Text("All Engines")
-                        .font(.system(size: 11.5, weight: allSelected ? .bold : .medium))
+                        .listFont(11.5, weight: allSelected ? .bold : .medium)
                         .foregroundStyle(allSelected ? Color.black : AGYTheme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -3337,7 +3384,7 @@ struct iOSContentView: View {
                     }
                 } label: {
                     Text("Antigravity")
-                        .font(.system(size: 11.5, weight: agySelected ? .bold : .medium))
+                        .listFont(11.5, weight: agySelected ? .bold : .medium)
                         .foregroundStyle(agySelected ? Color.black : AGYTheme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -3355,7 +3402,7 @@ struct iOSContentView: View {
                     }
                 } label: {
                     Text("Claude Code")
-                        .font(.system(size: 11.5, weight: claudeSelected ? .bold : .medium))
+                        .listFont(11.5, weight: claudeSelected ? .bold : .medium)
                         .foregroundStyle(claudeSelected ? Color.black : claudeBrandAccent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -3393,7 +3440,7 @@ struct iOSContentView: View {
                     }
                 } label: {
                     Text("All")
-                        .font(.system(size: 11.5, weight: allSelected ? .bold : .medium))
+                        .listFont(11.5, weight: allSelected ? .bold : .medium)
                         .foregroundStyle(allSelected ? Color.black : AGYTheme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -3411,7 +3458,7 @@ struct iOSContentView: View {
                     }
                 } label: {
                     Text("AGY")
-                        .font(.system(size: 11.5, weight: agySelected ? .bold : .medium))
+                        .listFont(11.5, weight: agySelected ? .bold : .medium)
                         .foregroundStyle(agySelected ? Color.black : AGYTheme.textSecondary)
                         .padding(.horizontal, 9.5)
                         .padding(.vertical, 5)
@@ -3429,7 +3476,7 @@ struct iOSContentView: View {
                     }
                 } label: {
                     Text("Claude")
-                        .font(.system(size: 11.5, weight: claudeSelected ? .bold : .medium))
+                        .listFont(11.5, weight: claudeSelected ? .bold : .medium)
                         .foregroundStyle(claudeSelected ? Color.black : claudeBrandAccent)
                         .padding(.horizontal, 9.5)
                         .padding(.vertical, 5)
@@ -3448,9 +3495,9 @@ struct iOSContentView: View {
                 } label: {
                     HStack(spacing: 4.5) {
                         Image(systemName: "tag.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .listFont(9.5, weight: .semibold)
                         Text("Labeled (\(labeledList.count))")
-                            .font(.system(size: 11.5, weight: anyLabeledSelected ? .bold : .medium))
+                            .listFont(11.5, weight: anyLabeledSelected ? .bold : .medium)
                     }
                     .foregroundStyle(anyLabeledSelected ? Color.black : AGYTheme.textSecondary)
                     .padding(.horizontal, 10)
@@ -3474,7 +3521,7 @@ struct iOSContentView: View {
                                 .fill(pair.tag.color)
                                 .frame(width: 7.5, height: 7.5)
                             Text("\(pair.tag.label) (\(pair.count))")
-                                .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                                .listFont(11.5, weight: isSelected ? .bold : .medium)
                         }
                         .foregroundStyle(isSelected ? AGYTheme.textPrimary : AGYTheme.textSecondary)
                         .padding(.horizontal, 9.5)
@@ -3502,7 +3549,7 @@ struct iOSContentView: View {
         let newChatDrafts = client.unsentNewChatDrafts()
         if !newChatDrafts.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text("Saved Draft Notes (\(newChatDrafts.count))")
-                .font(.system(size: 11.5, weight: .semibold))
+                .listFont(11.5, weight: .semibold)
                 .foregroundStyle(.orange.opacity(0.92))
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -3511,28 +3558,31 @@ struct iOSContentView: View {
             ForEach(newChatDrafts) { item in
                 HStack(spacing: 10) {
                     Image(systemName: "note.text")
-                        .font(.system(size: 14, weight: .semibold))
+                        .listFont(14, weight: .semibold)
                         .foregroundStyle(.orange)
                         .frame(width: 24)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(item.projectName)
-                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                                .listFont(11, weight: .semibold)
                                 .foregroundStyle(.orange)
                             Text("Unsent draft")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                                .listFont(10.5, weight: .medium)
                                 .foregroundStyle(AGYTheme.textMuted)
                             if item.attachmentCount > 0 {
                                 Text("· 📎 \(item.attachmentCount)")
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .keepsWidth()
+                                    .listFont(10.5, weight: .medium)
                                     .foregroundStyle(AGYTheme.textSecondary)
                             }
                         }
                         Text(item.snippet)
-                            .font(.system(size: 13.5))
+                            .listFont(13.5)
                             .foregroundStyle(AGYTheme.textPrimary)
-                            .lineLimit(2)
+                            .listSummaryLines()
                     }
 
                     Spacer(minLength: 6)
@@ -3542,7 +3592,7 @@ struct iOSContentView: View {
                         client.clearDraft(for: item.key)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
+                            .listFont(15)
                             .foregroundStyle(AGYTheme.textMuted)
                             .frame(width: 28, height: 28)
                     }
@@ -3584,11 +3634,12 @@ struct iOSContentView: View {
                     .frame(width: 8, height: 8)
             } else {
                 Image(systemName: "tag.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .listFont(10.5, weight: .semibold)
                     .foregroundStyle(AGYTheme.accent)
             }
             Text(headerTitle)
-                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .listFont(12, weight: .semibold)
                 .foregroundStyle(AGYTheme.textSecondary)
 
             Spacer()
@@ -3600,7 +3651,8 @@ struct iOSContentView: View {
                 }
             } label: {
                 Text("Show all")
-                    .font(.system(size: 11, weight: .semibold))
+                    .keepsWidth()
+                    .listFont(11, weight: .semibold)
                     .foregroundStyle(AGYTheme.accent)
                     .padding(.horizontal, 8.5)
                     .padding(.vertical, 3.5)
@@ -3622,7 +3674,7 @@ struct iOSContentView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "tag")
-                        .font(.system(size: 14, weight: .semibold))
+                        .listFont(14, weight: .semibold)
                         .foregroundStyle(AGYTheme.textMuted)
                     Text(
                         {
@@ -3634,14 +3686,14 @@ struct iOSContentView: View {
                                 : "No labeled chats match your search"
                         }()
                     )
-                    .font(.system(size: 13.5, weight: .medium))
+                    .listFont(13.5, weight: .medium)
                     .foregroundStyle(AGYTheme.textSecondary)
                 }
 
                 if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    activeLabelFilter == .anyLabel {
                     Text("Long-press any chat row or tap the color dot inside a chat to tag it.")
-                        .font(.system(size: 12))
+                        .listFont(12)
                         .foregroundStyle(AGYTheme.textMuted)
                 }
             }
@@ -3715,19 +3767,19 @@ struct iOSContentView: View {
                     }
                     if showPinBadge && chat.pinned {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .listFont(10, weight: .semibold)
                             .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.16))
                     }
                     if isDone {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .listFont(10.5, weight: .semibold)
                             .foregroundStyle(Color.green.opacity(0.85))
                     }
                     if !showProject {
                         EngineBadge(engine: chat.resolvedEngine)
                     }
                     Text(chat.title)
-                        .font(.system(size: 14, weight: chat.isCompleted ? .semibold : .regular))
+                        .listFont(14, weight: chat.isCompleted ? .semibold : .regular)
                         .foregroundStyle(AGYTheme.textPrimary)
                         .lineLimit(1)
 
@@ -3736,9 +3788,10 @@ struct iOSContentView: View {
                     if unsentCount > 0 {
                         HStack(spacing: 4) {
                             Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 10, weight: .bold))
+                                .listFont(10, weight: .bold)
                             Text(unsentCount > 1 ? "Unsent (\(unsentCount))" : "Unsent")
-                                .font(.system(size: 10, weight: .bold))
+                                .keepsWidth()
+                                .listFont(10, weight: .bold)
                         }
                         .foregroundStyle(.red)
                         .padding(.horizontal, 7)
@@ -3753,9 +3806,10 @@ struct iOSContentView: View {
                         } label: {
                             HStack(spacing: 3.5) {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 9.5, weight: .bold))
+                                    .listFont(9.5, weight: .bold)
                                 Text("Retry")
-                                    .font(.system(size: 10.5, weight: .bold))
+                                    .keepsWidth()
+                                    .listFont(10.5, weight: .bold)
                             }
                             .foregroundStyle(.red)
                             .padding(.horizontal, 8)
@@ -3771,7 +3825,8 @@ struct iOSContentView: View {
                             let age = formatRelativeTime(chat.lastModifiedAt)
                             return age.isEmpty || age == "now" ? "Waiting for reply" : "Waiting \(age)"
                         }())
-                            .font(.system(size: 10, weight: .bold))
+                            .keepsWidth()
+                            .listFont(10, weight: .bold)
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
@@ -3780,7 +3835,8 @@ struct iOSContentView: View {
                             .clipShape(Capsule())
                     } else {
                         Text(formatRelativeTime(chat.lastModifiedAt))
-                            .font(.system(size: 12))
+                            .keepsWidth()
+                            .listFont(12)
                             .foregroundStyle(AGYTheme.textMuted)
                     }
                 }
@@ -3789,22 +3845,25 @@ struct iOSContentView: View {
                     HStack(spacing: 5) {
                         if showProject {
                             Text(chat.projectName)
-                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .listFont(11, weight: .medium)
                                 .foregroundStyle(phaseColor(chat.phase))
                             EngineBadge(engine: chat.resolvedEngine)
                         }
                         if let badge = draftBadge, unsentCount == 0 {
                             Text(badge)
-                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .listFont(11, weight: .medium)
                                 .foregroundStyle(.orange)
                         } else if chat.isLiveActive {
                             Text(chat.phaseLabel)
-                                .font(.system(size: 11, weight: chat.hasError ? .medium : .regular))
+                                .listFont(11, weight: chat.hasError ? .medium : .regular)
                                 .foregroundStyle(chat.hasError ? Color(red: 0.98, green: 0.45, blue: 0.45) : AGYTheme.textSecondary)
                                 .lineLimit(1)
                             if chat.activeSubagents > 0 {
                                 Text("+\(chat.activeSubagents)")
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .keepsWidth()
+                                    .listFont(9.5, weight: .bold, design: .rounded)
                                     .foregroundStyle(Color.purple)
                                     .padding(.horizontal, 4.5)
                                     .padding(.vertical, 1)
@@ -3813,12 +3872,12 @@ struct iOSContentView: View {
                             }
                         } else if chat.isCompleted {
                             Text("Done ✓")
-                                .font(.system(size: 11, weight: .semibold))
+                                .listFont(11, weight: .semibold)
                                 .foregroundStyle(Color.green.opacity(0.92))
                                 .lineLimit(1)
                             if actionNeeded != nil {
                                 Text("· Action needed")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .listFont(11, weight: .semibold)
                                     .foregroundStyle(Color.orange)
                                     .lineLimit(1)
                             }
@@ -3831,22 +3890,22 @@ struct iOSContentView: View {
                         if let sum = distinctSummary {
                             HStack(alignment: .firstTextBaseline, spacing: 5) {
                                 Text("TL;DR")
-                                    .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                    .keepsWidth()
+                                    .listFont(9.5, weight: .heavy, design: .rounded)
                                     .foregroundStyle(Color(red: 0.24, green: 0.88, blue: 0.54))
                                 Text(sum)
-                                    .font(.system(size: 12.5, weight: .regular))
+                                    .listFont(12.5, weight: .regular)
                                     .foregroundStyle(AGYTheme.textPrimary.opacity(0.92))
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .listSummaryLines()
                             }
                         }
                         if let act = actionNeeded {
                             HStack(alignment: .firstTextBaseline, spacing: 4.5) {
                                 Image(systemName: "bolt.fill")
-                                    .font(.system(size: 9.5, weight: .bold))
+                                    .listFont(9.5, weight: .bold)
                                     .foregroundStyle(Color.orange)
                                 Text(act)
-                                    .font(.system(size: 12, weight: .medium))
+                                    .listFont(12, weight: .medium)
                                     .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.60))
                                     .lineLimit(1)
                             }
@@ -3866,15 +3925,15 @@ struct iOSContentView: View {
                     if !isDone, let act = actionNeeded {
                         HStack(spacing: 4) {
                             Image(systemName: "bolt.fill")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .listFont(9.5, weight: .semibold)
                             Text(act)
-                                .font(.system(size: 12, weight: .medium))
+                                .listFont(12, weight: .medium)
                                 .lineLimit(1)
                         }
                         .foregroundStyle(Color.orange.opacity(0.92))
                     } else if let sum = distinctSummary {
                         Text(sum)
-                            .font(.system(size: 12))
+                            .listFont(12)
                             .foregroundStyle(AGYTheme.textSecondary)
                             .lineLimit(1)
                     }
@@ -6374,7 +6433,7 @@ struct iOSChatDetailView: View {
         messagesScrollCore(proxy: proxy)
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
-            .pinchesChatText(onStep: { scrollController.lockViewport() })
+            .pinchesText(onStep: { _ in scrollController.lockViewport() })
             .simultaneousGesture(
                 TapGesture().onEnded {
                     isComposerFocused = false
@@ -8965,6 +9024,9 @@ private struct SwipeableChatRow<Content: View>: View {
 
     @State private var offsetX: CGFloat = 0
     @State private var isOpen = false
+    @Environment(\.isPinchingText) private var isPinchingText
+    /// Where the drag started that turned out to be a pinch. The rest of it is ignored.
+    @State private var pinchedDragStart: CGPoint?
     private var actionsWidth: CGFloat { onPin != nil ? 132 : 76 }
 
     init(
@@ -9056,6 +9118,8 @@ private struct SwipeableChatRow<Content: View>: View {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 14, coordinateSpace: .local)
                         .onChanged { value in
+                            if isPinchingText { pinchedDragStart = value.startLocation }
+                            guard value.startLocation != pinchedDragStart else { return }
                             // Only respond to predominantly horizontal drags so vertical scrolling stays silky smooth
                             guard abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
                             let base: CGFloat = isOpen ? -actionsWidth : 0
@@ -9081,6 +9145,13 @@ private struct SwipeableChatRow<Content: View>: View {
                 )
         }
         .clipped()
+        .holdsPlaceInPinch()
+        .onChange(of: isPinchingText) { _, isPinching in
+            // The first finger may have moved the row before the second one came down.
+            let resting: CGFloat = isOpen ? -actionsWidth : 0
+            guard isPinching, offsetX != resting else { return }
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { offsetX = resting }
+        }
     }
 
     private func closeRow() {

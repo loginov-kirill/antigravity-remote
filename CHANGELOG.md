@@ -48,13 +48,15 @@ cloud. The phone also stops depending on the Mac being awake.
   orientations. The chat list stays on the left with the open chat next to it, and a
   button hides the list. Drag the border between them from edge to edge to resize
   the two. The width is remembered and a double tap resets it.
+  In a narrow list the titles get shorter while the dates and buttons stay, and the rows
+  do not get taller.
   A narrow iPad window falls back to the phone layout. The iPhone stays portrait.
 - **iPad: files and changes next to the chat.** The files and the diff open in a column on
   the right that can be resized like the list, stays open between chats and reloads when
   the agent changes state. Upright, the chat list steps aside to make room.
 - **iPad: gestures.** A swipe from the left edge pulls the hidden chat list out. A pinch
-  changes the chat text size from 80% to 180%, and the size is remembered. A photo can be
-  dragged around while it is zoomed in.
+  changes the text size from 80% to 180%, separately for the chat and for the chat list,
+  and both sizes are remembered. A photo can be dragged around while it is zoomed in.
 - **iPad: a chat in its own window.** "Open in New Window" in the menu of a chat row puts
   it in a second window, so two chats can stay side by side.
 - **iPad: layout shortcuts and pointer.** Control-Command-S shows or hides the list,
