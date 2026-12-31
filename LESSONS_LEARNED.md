@@ -637,3 +637,14 @@
   - Change hosts or tokens only through `PairingPolicy.decide(link, origin:, current:)`. Never assign them straight from a URL.
   - Give each user action one `SendAction` and reuse it for every route and retry. A timeout after the request was fully sent means "unknown", so never move that message to the other runtime.
   - Put such rules in `antigravity-watch/Shared/Logic` (Foundation and CryptoKit only) and cover them with `make test-apps`.
+
+## 62. Idle `claude` Processes Outliving The HUD That Ended Them (`ClaudeSessionSupervisor.swift`, `ClaudeCodeRuntime.swift`)
+- **Symptom:** Several idle HUD-started `claude` processes with parent pid 1, while the supervisor state folder was empty, so nothing could ever find or end them again.
+- **Root causes:**
+  1. `terminate` sent SIGTERM and the caller deleted the record in the same breath. The CLI installs its own SIGTERM handler and can stay in its event loop after it, so a survivor had no record.
+  2. The state directory is keyed by session id, but the session id outlives the process. After an effort change the reader of the old process woke up a moment later and wiped the directory that by then belonged to the new one.
+  3. A reattach that could not reopen the pipe, and a message that arrived before the reattach reached that session, both dropped or overwrote the record of a process that was still running.
+  4. A child that exits stays a zombie until it is collected, and `kill(pid, 0)` keeps answering for it.
+- **Rules for Future Changes:**
+  - A record is deleted only once its process is confirmed gone. Deleting one always names the pid it belongs to.
+  - Signal a recorded process only when pid, start time and command line all match, and check again right before SIGKILL.

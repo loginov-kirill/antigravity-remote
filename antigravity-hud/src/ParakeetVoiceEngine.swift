@@ -974,47 +974,6 @@ actor ParakeetUltraEngine {
         return TranscriptionOutput(text: joined, elapsedMs: elapsedMs, modelLabel: "Parakeet Ultra")
     }
 
-    nonisolated static func resampleBuffersTo16kMono(_ buffers: [AVAudioPCMBuffer]) -> [Float] {
-        guard let first = buffers.first else { return [] }
-        let srcFormat = first.format
-        guard let dstFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: false
-        ),
-        let converter = AVAudioConverter(from: srcFormat, to: dstFormat) else {
-            return []
-        }
-
-        let totalSrcFrames = buffers.reduce(0) { $0 + Int($1.frameLength) }
-        guard totalSrcFrames > 0 else { return [] }
-        let ratio = 16_000.0 / max(1.0, srcFormat.sampleRate)
-        let cap = AVAudioFrameCount(Double(totalSrcFrames) * ratio) + 2048
-        guard let outBuf = AVAudioPCMBuffer(pcmFormat: dstFormat, frameCapacity: max(2048, cap)) else {
-            return []
-        }
-
-        var idx = 0
-        var error: NSError?
-        _ = converter.convert(to: outBuf, error: &error) { _, outStatus in
-            while idx < buffers.count {
-                let b = buffers[idx]
-                idx += 1
-                if b.frameLength > 0 {
-                    outStatus.pointee = .haveData
-                    return b
-                }
-            }
-            outStatus.pointee = .endOfStream
-            return nil
-        }
-
-        let count = Int(outBuf.frameLength)
-        guard count > 0, let ptr = outBuf.floatChannelData?[0] else { return [] }
-        return Array(UnsafeBufferPointer(start: ptr, count: count))
-    }
-
     nonisolated private static func decodeFileTo16kMono(url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
         guard let dstFormat = AVAudioFormat(

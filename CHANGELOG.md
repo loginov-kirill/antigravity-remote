@@ -121,9 +121,9 @@ cloud. The phone also stops depending on the Mac being awake.
   instead of draining. A running agent or a live Walk and Talk session resets
   the window.
 - **One cockpit for Mac and cloud agents.** Local and 24/7 cloud conversations
-  appear and are controlled in the same list, next to a quota gauge that
-  reports the remaining 5 hour and weekly pools, the burn rate per hour and the
-  projected runway.
+  appear and are controlled in the same list.
+- **"Open Cockpit".** One menu item and one drawer button bring Pod forward: the
+  app when it is installed, else its page in the browser.
 - Tailscale mesh addresses are published in the pairing beacon and in the
   status payload and preferred over the public tunnel, and a Tailscale
   `100.64/10` address is no longer mistaken for the LAN IP.
@@ -137,9 +137,27 @@ cloud. The phone also stops depending on the Mac being awake.
   modification time, a force-sent message no longer ends a turn with a
   fabricated error, and a chat stays attributed to you after a background task
   reports into it.
+- **A Claude Code chat opens in Pod.** Clicking one, or "open on Mac" from the
+  phone, shows it in the Pod window when Pod knows the chat. When Pod is not
+  running, is older than this change or does not have the chat, the click does
+  what it did before, with one exception: a session that is still working is
+  never resumed a second time in Terminal, because two processes writing one
+  transcript corrupt it. The Mac beeps instead. Setting the default
+  `openClaudeChatsInPodV1` to `false` turns the Pod step off.
+- **Finished Claude Code processes no longer pile up.** The HUD asked an idle
+  session to quit, forgot it at once and never looked again, while the CLI can
+  catch that request and stay. It now checks, kills the process after 10 seconds
+  if it is still there, and remembers it across a HUD restart until it is gone.
+  A process is only touched when its pid, start time and command all match the
+  record. Changing the effort of a chat also no longer wipes the record of the
+  process that replaced the old one, and a session that dies on its own is
+  noticed right away instead of showing as running.
 
 ### Desktop and phone cockpit (`agent-pod`)
 
+- **Other Mac apps can open a session.** Pod.app answers
+  `agentpod://session/<id>` links, also when the link is what starts it. A link
+  can only name a session to show, and anything malformed is dropped.
 - **One window for both runtimes.** The Pod cockpit moved into this repo under
   `agent-pod/`. Claude Code sessions and Antigravity conversations sit in the
   same sidebar, inbox and composer, with the same phases: working, waiting for
@@ -268,6 +286,10 @@ cloud. The phone also stops depending on the Mac being awake.
   remembered model per project. The HUD no longer rewrites Antigravity's code,
   so an Antigravity update can no longer send its window into a reload loop.
   Windows changed by an earlier version are cleaned up with a single reload.
+- HUD screens that the cockpit covers: the new-chat form in the drawer, the quota
+  bar with its model switcher, and the Account and Analytics tabs in Settings.
+  The phone keeps its own account, quota and analytics screens, and the HUD still
+  collects the data behind them. Starting a chat by voice is unchanged.
 - The separate **Today** tab on iPhone, added and then withdrawn during this
   cycle. Its useful half, the in-chat triage bar and the last-writer-wins Done
   state, stayed.

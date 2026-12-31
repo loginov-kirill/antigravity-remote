@@ -95,7 +95,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CloudFleetMonitor.shared.start()
         ClaudeCodeRuntime.shared.reattachDetachedSessions()
         ClaudeCodeMonitor.shared.start()
-        QuotaBurnMonitor.shared.start()
         AntigravityMonitor.shared.updateSleepAssertion()
         LocalPortsMonitor.shared.start()
         // Local crash visibility: kqueue watch on ~/Library/Logs/DiagnosticReports plus the
@@ -111,7 +110,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         VoiceWakeManager.shared.stop()
         Task { await AnalyticsEngine.shared.stop() }
         LocalPortsMonitor.shared.stop()
-        QuotaBurnMonitor.shared.stop()
         CloudFleetMonitor.shared.stop()
         ClaudeCodeMonitor.shared.stop()
         RemoteTunnelManager.shared.stop()
@@ -200,6 +198,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let monitor = AntigravityMonitor.shared
         let waitingCount = monitor.waitingCount + ClaudeCodeMonitor.shared.waitingCount
         let completedCount = monitor.completedCount + ClaudeCodeMonitor.shared.completedCount
+
+        let cockpitItem = NSMenuItem(
+            title: "Open Cockpit",
+            action: #selector(openCockpit),
+            keyEquivalent: ""
+        )
+        cockpitItem.target = self
+        menu.addItem(cockpitItem)
 
         let providerItem = NSMenuItem(
             title: "Default Launch Engine: \(settings.agentProvider.label) (switch to \(settings.agentProvider.toggled.label))",
@@ -491,14 +497,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         qrItem.target = self
         menu.addItem(qrItem)
 
-        let analyticsItem = NSMenuItem(
-            title: "Analytics...",
-            action: #selector(openAnalyticsWindow),
-            keyEquivalent: ""
-        )
-        analyticsItem.target = self
-        menu.addItem(analyticsItem)
-
         let settingsItem = NSMenuItem(
             title: "Settings...",
             action: #selector(openSettingsWindow),
@@ -561,6 +559,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Menu Actions
 
+    @objc private func openCockpit() {
+        PodLink.openCockpit()
+    }
+
     @objc private func toggleHUDVisible() {
         HUDSettings.shared.isHUDVisible.toggle()
     }
@@ -604,10 +606,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HUDSettings.shared.isListExpanded.toggle()
     }
 
-    @objc private func toggleAlwaysShowWhenIdle() {
-        HUDSettings.shared.alwaysShowWhenIdle.toggle()
-    }
-
     @objc private func toggleClickThroughMode() {
         HUDSettings.shared.isClickThrough.toggle()
     }
@@ -638,20 +636,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             MacWalkAndTalkWindowController.shared.show(autoStart: true)
         }
-    }
-
-    @objc private func selectHoldDuration(_ sender: NSMenuItem) {
-        HUDSettings.shared.completionHoldSeconds = sender.tag
-        AntigravityMonitor.shared.refresh()
-    }
-
-    @objc private func toggleCompletionSound() {
-        HUDSettings.shared.playCompletionSound.toggle()
-    }
-
-    @objc private func toggleBackgroundTasks() {
-        HUDSettings.shared.showBackgroundTasks.toggle()
-        AntigravityMonitor.shared.refresh()
     }
 
     @objc private func resetHUDPosition() {
@@ -698,11 +682,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettingsWindow() {
-        SettingsWindowController.shared.show(tab: .account)
-    }
-
-    @objc private func openAnalyticsWindow() {
-        SettingsWindowController.shared.show(tab: .analytics)
+        SettingsWindowController.shared.show()
     }
 
     @objc private func openPortsWindow() {
@@ -751,13 +731,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         QRPairingWindowController.shared.show()
     }
 
-    @objc private func copyWatchBridgeAddress() {
-        let ip = WatchBridgeServer.localIPAddress() ?? "127.0.0.1"
-        let addr = "\(ip):\(WatchBridgeServer.shared.port)"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(addr, forType: .string)
-    }
-
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -793,9 +766,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func toggleLaunchAtLogin() {
-        setLaunchAtLogin(!isLaunchAgentInstalled())
-    }
 }
 
 private enum SingleInstanceGuard {

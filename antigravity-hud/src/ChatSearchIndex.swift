@@ -237,11 +237,6 @@ actor ChatSearchIndex {
             entries.removeValue(forKey: oldest)
         }
     }
-
-    func purge() {
-        entries.removeAll()
-        insertionOrder.removeAll()
-    }
 }
 
 // MARK: - Engine

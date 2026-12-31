@@ -48,7 +48,6 @@ final class CloudFleetMonitor: ObservableObject {
     @Published private(set) var connectionState: ConnectionState = .unconfigured
     @Published private(set) var activeItems: [ChatActivity] = []
     @Published private(set) var recentItems: [ChatActivity] = []
-    @Published private(set) var cloudProjects: [(id: String, name: String, isAutomation: Bool)] = []
     @Published private(set) var runningCount: Int = 0
     @Published private(set) var waitingCount: Int = 0
     @Published private(set) var completedCount: Int = 0
@@ -188,7 +187,6 @@ final class CloudFleetMonitor: ObservableObject {
         connectionState = newState
         if !activeItems.isEmpty { activeItems = [] }
         if !recentItems.isEmpty { recentItems = [] }
-        if !cloudProjects.isEmpty { cloudProjects = [] }
         if runningCount != 0 { runningCount = 0 }
         if waitingCount != 0 { waitingCount = 0 }
         if completedCount != 0 { completedCount = 0 }
@@ -329,7 +327,6 @@ final class CloudFleetMonitor: ObservableObject {
 
         let rawActive = (obj["chats"] as? [[String: Any]]) ?? []
         let rawRecent = (obj["recentChats"] as? [[String: Any]]) ?? []
-        let rawProjects = (obj["projects"] as? [[String: Any]]) ?? []
 
         // Avoid duplicating any chat that is simultaneously live on local Mac
         let localMacIds = Set(AntigravityMonitor.shared.items.map(\.backendConversationId))
@@ -363,15 +360,6 @@ final class CloudFleetMonitor: ObservableObject {
             guard let item = Self.parseCloudChat(dict, forceCompletedIfIdle: true) else { continue }
             if activeRawIds.contains(item.backendConversationId) { continue }
             parsedRecent.append(item)
-        }
-
-        var projList: [(id: String, name: String, isAutomation: Bool)] = []
-        for p in rawProjects {
-            let pid = ((p["projectId"] as? String) ?? (p["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = ((p["name"] as? String) ?? pid).trimmingCharacters(in: .whitespacesAndNewlines)
-            let isAuto = (p["isAutomation"] as? Bool) ?? false
-            guard !pid.isEmpty, !name.isEmpty else { continue }
-            projList.append((id: pid, name: name, isAutomation: isAuto))
         }
 
         // Fire optional sound alerts for genuinely new Cloud transitions after initial sync
@@ -418,7 +406,6 @@ final class CloudFleetMonitor: ObservableObject {
         var didChangeFleet = false
         if activeItems != parsedActive { activeItems = parsedActive; didChangeFleet = true }
         if recentItems != parsedRecent { recentItems = parsedRecent }
-        cloudProjects = projList
         if runningCount != nextRunning { runningCount = nextRunning; didChangeFleet = true }
         if waitingCount != nextWaiting { waitingCount = nextWaiting; didChangeFleet = true }
         if completedCount != nextCompleted { completedCount = nextCompleted; didChangeFleet = true }
@@ -680,42 +667,6 @@ final class CloudFleetMonitor: ObservableObject {
         body["color"] = normalized ?? ""
         Task {
             _ = await postJSON(path: "/api/chat/\(Self.encodePathSegment(rawChatId))/color", body: body)
-        }
-    }
-
-    func createNewConversation(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
-        guard let creds = currentEndpointCredentials(),
-              let url = URL(string: "\(creds.baseURL)/api/chat/new") else {
-            return (false, nil, "Cloud 24/7 endpoint is not configured")
-        }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 10.0
-        cfg.timeoutIntervalForResource = 14.0
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(creds.token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = [
-            "projectId": projectId,
-            "text": text
-        ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-
-        do {
-            let (data, resp) = try await session.data(for: req)
-            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), (obj["ok"] as? Bool) == true {
-                let cid = obj["chatId"] as? String
-                Task { await refreshNow() }
-                return (true, cid, nil)
-            }
-            let err = (obj["error"] as? String) ?? "Cloud bridge failed to start task"
-            return (false, nil, err)
-        } catch {
-            return (false, nil, error.localizedDescription)
         }
     }
 

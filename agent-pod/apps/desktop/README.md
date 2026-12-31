@@ -88,6 +88,12 @@ It prints one line per step and exits 0 when the daemon answers, the token is re
 `/api/state` accepts it. With `--spawn` it also starts and stops a daemon. To pass options to
 the app bundle: `open build/Pod.app --args --port 7811 --home /path/to/test-home`.
 
+## Links
+
+`agentpod://session/<id>` shows a session in the window, and starts the app when it is not running.
+The id is the Pod session id: letters, digits, `_` and `-`, up to 100 characters. Any other address
+is ignored. The Mac HUD uses these links to open Claude Code chats here.
+
 ## Logs
 
 The app logs to the unified log (`log show --last 5m --predicate 'subsystem == "dev.pod.desktop"'`)

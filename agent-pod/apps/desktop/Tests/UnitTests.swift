@@ -27,6 +27,7 @@ func runUnitTests(scratch: Scratch) throws {
     testHud()
     testNotificationText()
     testNavigationPolicy()
+    testDeepLink()
     testPairingLinks()
     testPageScript()
     testLogTail()
@@ -482,4 +483,33 @@ private func testFailureText() {
     Check.equal(FailureText.describe(.exitedEarly(reason: "exit code 1", log: "boom"), config: config).log, "boom", "the log tail is shown")
     let leaky = FailureText.describe(.pageLoad("failed for http://127.0.0.1:7717/#token=\(sampleToken)"), config: config)
     Check.that(!leaky.message.contains(sampleToken), "a token never reaches the error view")
+}
+
+@MainActor
+private func testDeepLink() {
+    Check.section("deep link")
+    func id(_ text: String) -> String? { URL(string: text).flatMap(DeepLink.sessionId(from:)) }
+    Check.equal(id("agentpod://session/ses_id8y1og3-A"), "ses_id8y1og3-A", "a session link")
+    Check.equal(id("AgentPod://Session/abc"), "abc", "scheme and host ignore case")
+    Check.equal(id("agentpod://session/" + String(repeating: "a", count: 100)), String(repeating: "a", count: 100), "the longest id")
+    for (text, name) in [
+        ("https://session/abc", "another scheme"),
+        ("agentpod://project/abc", "another host"),
+        ("agentpod:session/abc", "no host"),
+        ("agentpod://session", "no id"),
+        ("agentpod://session/", "an empty id"),
+        ("agentpod://session/abc/", "a trailing slash"),
+        ("agentpod://session/a/b", "a nested path"),
+        ("agentpod://session/a%2Fb", "an encoded slash"),
+        ("agentpod://session/a%27)", "script characters"),
+        ("agentpod://session/a.b", "a dot"),
+        ("agentpod://session/%D0%B0bc", "a letter outside ASCII"),
+        ("agentpod://session/abc?x=1", "a query"),
+        ("agentpod://session/abc#x", "a fragment"),
+        ("agentpod://user@session/abc", "a user name"),
+        ("agentpod://session/" + String(repeating: "a", count: 101), "an over-long id"),
+    ] {
+        Check.that(URL(string: text) != nil, "\(name) parses as an address")
+        Check.that(id(text) == nil, "\(name) is refused")
+    }
 }
