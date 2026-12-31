@@ -53,9 +53,16 @@ export function run(file: string, args: string[], opts: RunOptions = {}): Promis
     let ended: 'timeout' | 'abort' | 'overflow' | null = null;
     let settled = false;
 
+    const dropOutput = () => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
     const end = (reason: 'timeout' | 'abort' | 'overflow') => {
-      if (ended || child.exitCode !== null || child.pid === undefined) return;
+      if (ended || settled || child.pid === undefined) return;
       ended = reason;
+      // The program itself can be gone while something it started still holds
+      // its output open, and `close` then waits for that something.
+      const exited = child.exitCode !== null || child.signalCode !== null;
       const send = (signal: NodeJS.Signals) => {
         try {
           // A negative pid addresses the whole process group.
@@ -69,6 +76,8 @@ export function run(file: string, args: string[], opts: RunOptions = {}): Promis
       const hard = setTimeout(() => send('SIGKILL'), 2000);
       hard.unref();
       child.once('close', () => clearTimeout(hard));
+      if (exited) dropOutput();
+      else child.once('exit', dropOutput);
     };
     const onAbort = () => end('abort');
     const collect = (into: Buffer[]) => (chunk: Buffer) => {

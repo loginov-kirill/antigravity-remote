@@ -386,7 +386,9 @@ describe('terminal WebSocket', () => {
       socket.send(JSON.stringify({ type: 'resize', cols: 111, rows: 33 }));
       socket.send(JSON.stringify({ type: 'input', data: 'echo early-$((2 + 2))\n' }));
     });
-    await client.sees(/\nearly-4\r?\n/);
+    // Typed before the shell is ready, the line is echoed first and the prompt
+    // then lands in front of the answer.
+    await client.sees(/\n(?:[$#] )?early-4\r?\n/);
     expect(app.ctx.services.terminals.list()[0]).toMatchObject({ cols: 111, rows: 33 });
   }, 20_000);
 

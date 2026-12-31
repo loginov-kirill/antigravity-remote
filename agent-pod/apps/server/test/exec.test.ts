@@ -32,6 +32,13 @@ describe('run', () => {
     expect(res.code).toBe(124);
   });
 
+  it('does not wait past the timeout for a background child that keeps the output open', async () => {
+    const started = Date.now();
+    const res = await run('/bin/sh', ['-c', 'echo ready; sleep 4 & exit 0'], { timeoutMs: 300 });
+    expect(Date.now() - started).toBeLessThan(2500);
+    expect(res).toMatchObject({ code: 124, stdout: 'ready\n' });
+  });
+
   it('stops a program that prints too much and says so in stderr', async () => {
     const res = await run('/bin/sh', ['-c', 'yes | head -c 200000'], { maxBufferBytes: 1000 });
     expect(res.code).toBe(124);
