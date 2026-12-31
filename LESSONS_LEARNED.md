@@ -658,3 +658,6 @@
   - One tap approves only a single-choice question whose first option is affirmative (`QuestionApproval.approve`). Everything else opens the chat.
   - Send an answer exactly once. Find a live address with `GET /api/ping` first, then make one `POST`. A timeout after that claims neither success nor failure.
   - New surfaces that can answer (voice, Shortcuts, Walk-and-Talk) must carry the id too.
+  - Test `QuestionApproval.approve` against every option list the bridges can emit. The file access prompt offers "Allow directory access" next to "Allow once", which looked like two rival answers and removed the Approve button.
+  - The runtime that showed a question travels in the notification (`shownOnCloud`). After a cold launch the app has not learned its runtime yet, so a cloud question goes straight to the cloud address.
+  - A message pinned to one runtime always shows why, and "Send to cloud" is a new action with a new key. If the cloud never got it, the first pin and key come back.

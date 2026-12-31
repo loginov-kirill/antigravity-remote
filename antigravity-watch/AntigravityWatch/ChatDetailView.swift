@@ -728,7 +728,7 @@ struct ChatDetailView: View {
             await client.refreshStatus()
         } else {
             feedbackIsError = true
-            feedbackBanner = QuestionApproval.message(for: res, action: .answer)
+            feedbackBanner = QuestionApproval.message(for: res, action: .answer, onCloud: client.isUsingCloudFallback)
             await loadMessages()
         }
     }
@@ -755,7 +755,7 @@ struct ChatDetailView: View {
             await client.refreshStatus()
         } else {
             feedbackIsError = true
-            feedbackBanner = QuestionApproval.message(for: res, action: .skip)
+            feedbackBanner = QuestionApproval.message(for: res, action: .skip, onCloud: client.isUsingCloudFallback)
             await loadMessages()
         }
     }

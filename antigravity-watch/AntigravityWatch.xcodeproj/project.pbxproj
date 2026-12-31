@@ -51,6 +51,7 @@
 		C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
 		C80000205000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
 		C80000301000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		C8A0B0102000000000000001 /* OutboxDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A0B0100000000000000001 /* OutboxDelivery.swift */; };
 		C80000302000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
 		C80000303000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
 		C80000304000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
@@ -174,6 +175,7 @@
 		CC0000050000000000000001 /* AntigravityWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AntigravityWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C70000100000000000000001 /* BridgeEndpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeEndpoint.swift; sourceTree = "<group>"; };
 		C70000200000000000000001 /* BridgeRequestSignature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeRequestSignature.swift; sourceTree = "<group>"; };
+		C7A0B0100000000000000001 /* OutboxDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxDelivery.swift; sourceTree = "<group>"; };
 		C70000300000000000000001 /* SendDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendDelivery.swift; sourceTree = "<group>"; };
 		C70000400000000000000001 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
@@ -248,6 +250,7 @@
 				C70000100000000000000001 /* BridgeEndpoint.swift */,
 				C70000200000000000000001 /* BridgeRequestSignature.swift */,
 				C70000300000000000000001 /* SendDelivery.swift */,
+				C7A0B0100000000000000001 /* OutboxDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
 				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
 				BB0000400000000000000001 /* QuestionApproval.swift */,
@@ -541,6 +544,7 @@
 				C80000102000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000202000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000302000000000000001 /* SendDelivery.swift in Sources */,
+				C8A0B0102000000000000001 /* OutboxDelivery.swift in Sources */,
 				C80000402000000000000001 /* PairingLink.swift in Sources */,
 				C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */,
 				C80000602000000000000001 /* PairingConfirmation.swift in Sources */,

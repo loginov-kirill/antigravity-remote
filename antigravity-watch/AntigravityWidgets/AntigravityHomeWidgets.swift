@@ -92,12 +92,13 @@ struct ApproveWidgetChatIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         guard !chatId.isEmpty else { return .result() }
         if let questionId = QuestionApproval.cleanId(questionId) {
+            let onCloud = SharedBridgeAPI.showsCloudQuestions
             let outcome = await SharedBridgeAPI.approveOrAnswerQuestion(
                 chatId: chatId,
                 projectId: projectId,
                 questionId: questionId
             )
-            if let message = QuestionApproval.message(for: outcome, action: .approve) {
+            if let message = QuestionApproval.message(for: outcome, action: .approve, onCloud: onCloud) {
                 await notifyNotApproved(message)
             }
         } else {

@@ -684,9 +684,10 @@ final class BridgeClient: NSObject, ObservableObject {
         contentType: String,
         body: Data?,
         timeout: TimeInterval = 15.0,
-        isUpload: Bool = false
+        isUpload: Bool = false,
+        action explicitAction: SendAction? = nil
     ) async -> (data: Data, http: HTTPURLResponse, usedCloud: Bool)? {
-        let action = sendMemory.action(pathAndQuery: pathAndQuery, body: body)
+        let action = explicitAction ?? sendMemory.action(pathAndQuery: pathAndQuery, body: body)
         defer { if let action { sendMemory.settle(action) } }
         let mainSession = isUpload ? uploadSession : session
 
@@ -743,7 +744,7 @@ final class BridgeClient: NSObject, ObservableObject {
         return (answer.data, answer.http, usedCloud)
     }
 
-    func sendMessage(chatId: String, projectId: String, text: String, forceSend: Bool? = nil) async -> (ok: Bool, error: String?) {
+    func sendMessage(chatId: String, projectId: String, text: String, forceSend: Bool? = nil, action: SendAction? = nil) async -> (ok: Bool, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, "Empty message") }
 
@@ -760,7 +761,8 @@ final class BridgeClient: NSObject, ObservableObject {
             pathAndQuery: "/api/chat/\(chatId)/send",
             contentType: "application/json; charset=utf-8",
             body: bodyData,
-            timeout: 15.0
+            timeout: 15.0,
+            action: action
         ) else {
             WKInterfaceDevice.current().play(.failure)
             return (false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud" : "Cannot reach Mac")
@@ -841,9 +843,11 @@ final class BridgeClient: NSObject, ObservableObject {
         questionId: String?,
         shownOnCloud: Bool?
     ) async -> QuestionApproval.Outcome {
-        // The chat on screen came from this runtime, so the answer may only go back to it.
-        let toCloud = cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback
-        if let shownOnCloud, shownOnCloud != toCloud { return .otherRuntime }
+        // The chat on screen came from this runtime, so the answer may only go back to it. After a cold
+        // launch the app does not know yet that it was on the cloud, but the notification does.
+        let isOnCloud = cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback
+        if shownOnCloud == false, isOnCloud { return .otherRuntime }
+        let toCloud = shownOnCloud ?? isOnCloud
         guard let base = await reachableBaseForAnswer(toCloud: toCloud),
               let url = URL(string: "\(base)/api/chat/\(chatId)/answer") else {
             return .unreachable
@@ -1699,7 +1703,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
             questionId: questionId,
             shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
         )
-        if let message = QuestionApproval.message(for: outcome, action: .approve) {
+        if let message = QuestionApproval.message(for: outcome, action: .approve, onCloud: content.userInfo["shownOnCloud"] as? Bool == true) {
             reportUnansweredQuestion(chatId: chatId, content: content, message: message)
         }
     }
@@ -1718,7 +1722,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
             questionId: questionId,
             shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
         )
-        if let message = QuestionApproval.message(for: outcome, action: .skip) {
+        if let message = QuestionApproval.message(for: outcome, action: .skip, onCloud: content.userInfo["shownOnCloud"] as? Bool == true) {
             reportUnansweredQuestion(chatId: chatId, content: content, message: message)
         }
     }
@@ -1728,8 +1732,10 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
         let info = content.userInfo
         let questionId = QuestionApproval.ShownQuestion(userInfo: info).questionId
         let hasError = (info["errorText"] as? String)?.isEmpty == false
+        let onCloud = info["shownOnCloud"] as? Bool == true
+        let action = onCloud ? SendAction(onlyRuntime: .cloud) : nil
         guard (info["type"] as? String) == "waiting", questionId != nil || !hasError else {
-            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText, action: action)
             return
         }
         let outcome = await self.answerQuestion(
@@ -1741,10 +1747,10 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
         )
         if questionId == nil, case .failed = outcome {
             // An older bridge without ids, where the chat waits with no dialog to fill in.
-            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText, action: action)
             return
         }
-        if let message = QuestionApproval.message(for: outcome, action: .answer) {
+        if let message = QuestionApproval.message(for: outcome, action: .answer, onCloud: content.userInfo["shownOnCloud"] as? Bool == true) {
             // The typed text comes back in the notice, so nothing the person wrote is lost.
             reportUnansweredQuestion(chatId: chatId, content: content, message: "\(message)\nYour reply: \(replyText)")
         }

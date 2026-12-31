@@ -1472,6 +1472,19 @@ public enum SharedBridgeAPI {
 
     // MARK: - Interactive Widget Actions
 
+    /// Whether the questions on the widget come from the cloud and not from the Mac.
+    public static var showsCloudQuestions: Bool {
+        SharedBridgeStore.loadCredentials().cloudFallbackMode == .preferCloud
+            || SharedBridgeStore.loadSnapshot()?.isCloudFallback == true
+    }
+
+    private static func cloudAnswersPing(_ creds: SharedBridgeCredentials) async -> Bool {
+        guard !creds.cloudBaseURL.isEmpty, let url = URL(string: "\(creds.cloudBaseURL)/api/ping") else { return false }
+        let req = makeRequest(url: url, method: "GET", authToken: creds.effectiveCloudAuthToken, timeout: 6.0)
+        guard let (_, response) = try? await widgetRemoteSession.data(for: req) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Answers go out exactly once. `performWithFailover` repeats a request on the next address, which
     /// is fine for a status read and wrong for an approval, so it only picks a live address here.
     public static func approveOrAnswerQuestion(
@@ -1482,11 +1495,17 @@ public enum SharedBridgeAPI {
         action: String = "submit"
     ) async -> QuestionApproval.Outcome {
         let creds = SharedBridgeStore.loadCredentials()
-        let shownOnCloud = creds.cloudFallbackMode == .preferCloud
-            || SharedBridgeStore.loadSnapshot()?.isCloudFallback == true
-        guard let live = await performWithFailover(pathAndQuery: "/api/ping", fastWidgetBudget: true),
-              live.statusCode == 200 else { return .unreachable }
-        guard live.isCloud == shownOnCloud else { return .otherRuntime }
+        let base: String
+        if showsCloudQuestions {
+            // The Mac may be awake again, but this question belongs to the cloud.
+            guard await cloudAnswersPing(creds) else { return .unreachable }
+            base = creds.cloudBaseURL
+        } else {
+            guard let live = await performWithFailover(pathAndQuery: "/api/ping", fastWidgetBudget: true),
+                  live.statusCode == 200 else { return .unreachable }
+            guard !live.isCloud else { return .otherRuntime }
+            base = live.usedBase
+        }
 
         let payload: [String: Any] = [
             "projectId": projectId,
@@ -1498,8 +1517,9 @@ public enum SharedBridgeAPI {
                 "skip": action == "skip"
             ]]
         ]
-        guard let url = URL(string: "\(live.usedBase)/api/chat/\(chatId)/answer") else { return .unreachable }
-        let token = live.isCloud ? creds.effectiveCloudAuthToken : SharedBridgeStore.loadCredentials().authToken
+        guard let url = URL(string: "\(base)/api/chat/\(chatId)/answer") else { return .unreachable }
+        let isCloud = base == creds.cloudBaseURL
+        let token = isCloud ? creds.effectiveCloudAuthToken : SharedBridgeStore.loadCredentials().authToken
         var req = makeRequest(url: url, method: "POST", authToken: token, timeout: 12.0)
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
