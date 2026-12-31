@@ -645,25 +645,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AntigravityMonitor.shared.refresh()
     }
 
-    @objc private func selectSidebarLimit(_ sender: NSMenuItem) {
-        AntigravitySidebarPatcher.shared.applyLimit(sender.tag)
-    }
-
-    @objc private func toggleSidebarHideTopNav() {
-        let next = !HUDSettings.shared.sidebarHideTopNav
-        AntigravitySidebarPatcher.shared.setHideTopNav(next)
-    }
-
-    @objc private func toggleSidebarCompactMode() {
-        let next = !HUDSettings.shared.sidebarCompactMode
-        AntigravitySidebarPatcher.shared.setCompactMode(next)
-    }
-
-    @objc private func toggleSidebarInlineSeeAll() {
-        let next = !HUDSettings.shared.sidebarInlineSeeAll
-        AntigravitySidebarPatcher.shared.setInlineSeeAll(next)
-    }
-
     @objc private func toggleCompletionSound() {
         HUDSettings.shared.playCompletionSound.toggle()
     }

@@ -16,7 +16,6 @@ enum HUDSettingsTab: String, CaseIterable, Identifiable {
     case voice = "Voice"
     case hud = "Widget"
     case sounds = "Sounds"
-    case sidebar = "Sidebar"
     case network = "Network"
 
     var id: String { rawValue }
@@ -28,7 +27,6 @@ enum HUDSettingsTab: String, CaseIterable, Identifiable {
         case .voice: return "waveform"
         case .hud: return "macwindow"
         case .sounds: return "speaker.wave.2.fill"
-        case .sidebar: return "sidebar.left"
         case .network: return "wifi"
         }
     }
@@ -273,8 +271,6 @@ private struct HUDSettingsWindowView: View {
                     hudTabView
                 case .sounds:
                     soundsTabView
-                case .sidebar:
-                    sidebarTabView
                 case .network:
                     networkTabView
                 }
@@ -1620,74 +1616,6 @@ private struct HUDSettingsWindowView: View {
             .opacity(settings.isMuted ? 0.55 : 1.0)
 
             Text("Distinct sounds let you tell apart \"agent finished a task\" from \"agent asked a question and is waiting for you\".")
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.45))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
-        }
-    }
-
-    // MARK: - Sidebar Tab
-
-    private var sidebarTabView: some View {
-        VStack(spacing: 12) {
-            settingsCard {
-                HStack {
-                    Text("Chats per project in sidebar")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.9))
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { settings.sidebarMaxConvosPerProject },
-                        set: { AntigravitySidebarPatcher.shared.applyLimit($0) }
-                    )) {
-                        Text("1 chat").tag(1)
-                        Text("2 chats").tag(2)
-                        Text("3 chats").tag(3)
-                        Text("4 chats").tag(4)
-                        Text("6 chats (default)").tag(6)
-                    }
-                    .labelsHidden()
-                    .frame(width: 155)
-                }
-
-                cardDivider
-
-                toggleRow("Group automated agents under \"Automations\"", isOn: Binding(
-                    get: { settings.sidebarGroupAutomations },
-                    set: { AntigravitySidebarPatcher.shared.setGroupAutomations($0) }
-                ))
-
-                cardDivider
-
-                toggleRow("Hide top menu (New / History / Automations)", isOn: Binding(
-                    get: { settings.sidebarHideTopNav },
-                    set: { AntigravitySidebarPatcher.shared.setHideTopNav($0) }
-                ))
-
-                cardDivider
-
-                toggleRow("Compact row height", isOn: Binding(
-                    get: { settings.sidebarCompactMode },
-                    set: { AntigravitySidebarPatcher.shared.setCompactMode($0) }
-                ))
-
-                cardDivider
-
-                toggleRow("Place \"See all\" inline with project title", isOn: Binding(
-                    get: { settings.sidebarInlineSeeAll },
-                    set: { AntigravitySidebarPatcher.shared.setInlineSeeAll($0) }
-                ))
-
-                cardDivider
-
-                toggleRow("Interactive checkboxes on chat list items", isOn: Binding(
-                    get: { settings.desktopListCheckboxes },
-                    set: { AntigravitySidebarPatcher.shared.setListCheckboxes($0) }
-                ))
-            }
-
-            Text("Applied live via DevTools without modifying Antigravity.app files. Active, unread completed, and color-labeled chats are always shown automatically.")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.45))
                 .frame(maxWidth: .infinity, alignment: .leading)

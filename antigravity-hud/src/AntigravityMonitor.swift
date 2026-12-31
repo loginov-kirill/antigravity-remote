@@ -26,13 +26,11 @@ final class AntigravityMonitor: ObservableObject {
     private(set) var chatColorUpdatedAtMs: [String: Double] = [:]
     @Published private(set) var chatDoneStates: [String: Bool] = [:]
     private(set) var chatDoneUpdatedAtMs: [String: Double] = [:]
-    @Published private(set) var projectDefaultModels: [String: String] = [:]
 
     private static let chatColorTagsDefaultsKey = "chatColorTagsV1"
     private static let chatColorUpdatedAtMsDefaultsKey = "chatColorUpdatedAtMsV1"
     private static let chatDoneStatesDefaultsKey = "chatDoneStatesV1"
     private static let chatDoneUpdatedAtMsDefaultsKey = "chatDoneUpdatedAtMsV1"
-    private static let projectDefaultModelsDefaultsKey = "projectDefaultModelsV1"
     private static let readConfirmedModTimesDefaultsKey = "readConfirmedModTimesV1"
     private static let queuedMessagesDefaultsKey = "queuedMessagesByChatV1"
     private static let readConfirmedRetentionSeconds: TimeInterval = 30 * 3600
@@ -255,17 +253,6 @@ final class AntigravityMonitor: ObservableObject {
             }
             self.chatDoneUpdatedAtMs = cleanedDoneTs
         }
-        if let savedProjModels = UserDefaults.standard.dictionary(forKey: Self.projectDefaultModelsDefaultsKey) as? [String: String] {
-            var cleanedModels: [String: String] = [:]
-            for (projId, label) in savedProjModels {
-                let p = projId.trimmingCharacters(in: .whitespacesAndNewlines)
-                let m = label.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !p.isEmpty && !m.isEmpty {
-                    cleanedModels[p] = m
-                }
-            }
-            self.projectDefaultModels = cleanedModels
-        }
         if let savedReads = UserDefaults.standard.dictionary(forKey: Self.readConfirmedModTimesDefaultsKey) as? [String: Double] {
             let now = Date()
             var restored: [String: Date] = [:]
@@ -477,34 +464,6 @@ final class AntigravityMonitor: ObservableObject {
 
         WatchBridgeServer.shared.broadcastStatusUpdate()
         return done
-    }
-
-    /// Sets or clears the default model (including effort, e.g. "Gemini 4 Neon (High)")
-    /// automatically selected when opening a new chat in the given project.
-    @discardableResult
-    func setProjectDefaultModel(
-        projectId: String,
-        modelLabel: String?,
-        syncToDesktop: Bool = true
-    ) -> String? {
-        let pid = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pid.isEmpty else { return nil }
-        let trimmed = modelLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
-
-        if projectDefaultModels[pid] != normalized {
-            if let normalized {
-                projectDefaultModels[pid] = normalized
-            } else {
-                projectDefaultModels.removeValue(forKey: pid)
-            }
-            UserDefaults.standard.set(projectDefaultModels, forKey: Self.projectDefaultModelsDefaultsKey)
-        }
-
-        if syncToDesktop {
-            AntigravitySidebarPatcher.shared.syncProjectDefaultModels(projectDefaultModels)
-        }
-        return normalized
     }
 
     func start() {
@@ -4867,32 +4826,6 @@ final class AntigravityMonitor: ObservableObject {
         }
         // Fallback lookup by display name when callers pass project name instead of UUID
         return cachedConfiguredProjectsById.values.first(where: { $0.name == projectId })
-    }
-
-    func configuredProjectMtimesMs() -> [String: Int64] {
-        let projects = loadConfiguredProjects()
-        var out: [String: Int64] = [:]
-        out.reserveCapacity(projects.count)
-        for p in projects {
-            let ms = Int64((p.modifiedAt.timeIntervalSince1970 * 1000.0).rounded())
-            if ms > 0 {
-                out[p.id] = ms
-            }
-        }
-        return out
-    }
-
-    func configuredAutomationProjectIds() -> [String: Bool] {
-        let projects = loadConfiguredProjects()
-        var out: [String: Bool] = [:]
-        for p in projects where p.isAutomation {
-            out[p.id] = true
-        }
-        let (sidecarProjectIds, _) = loadSidecarMetadata()
-        for pid in sidecarProjectIds where !pid.isEmpty {
-            out[pid] = true
-        }
-        return out
     }
 
     private func configuredProjectsSignature() -> [String] {
@@ -9667,8 +9600,6 @@ final class AntigravityMonitor: ObservableObject {
             self.lastKnownProjectsSignature = currentProjectsSig
             self.cachedProjectsByKey = [:]
             self.cachedProjectsUptimeByKey.removeAll()
-            AntigravitySidebarPatcher.shared.syncProjectMtimes(configuredProjectMtimesMs())
-            AntigravitySidebarPatcher.shared.syncAutomationProjects(configuredAutomationProjectIds())
         }
 
         let currentActiveIdSet = Set(combined.map(\.id))
