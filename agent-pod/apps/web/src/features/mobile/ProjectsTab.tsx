@@ -181,7 +181,8 @@ export const ProjectsTab = memo(function ProjectsTab({ onOpen, onMenu, onManageA
               </button>
             }
           />
-          {open ? group.sessions.length ? rows(group.visible) : <p className="m-quiet m-quiet-nested">No sessions yet</p> : null}
+          {rows(group.visible)}
+          {open && !group.sessions.length ? <p className="m-quiet m-quiet-nested">No sessions yet</p> : null}
         </div>
       );
     });

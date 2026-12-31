@@ -141,11 +141,8 @@ export function SessionList() {
             seeAllLabel={toggle?.label ?? null}
             seeAllNext={toggle?.showAll ?? false}
           />
-          {project.collapsed ? null : entry.sessions.length ? (
-            rows(entry.visible)
-          ) : (
-            <div className="sb-none">No sessions</div>
-          )}
+          {rows(entry.visible)}
+          {!project.collapsed && !entry.sessions.length ? <div className="sb-none">No sessions</div> : null}
         </div>
       );
     });

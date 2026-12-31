@@ -116,6 +116,8 @@ Every phone and every browser pairs one more time when it moves from the http li
   and in Chats alike. It stays behind "See all (N)". Pinned sessions and the open one always show.
 - A project with nothing left to show moves to "Quiet projects (N)", collapsed below the others, and
   comes back with its next session. A folder added in the last two days stays in the list.
+- A collapsed project still shows the open session and any that is running, waiting, failed or finished
+  and unread. Starting a session in a collapsed project opens the project.
 - Seven label colors. A labeled session gets a colored stripe, a soft tint and a glowing dot, and is
   never hidden. Labels sync between devices with last-write-wins.
 - Sessions started by automations are grouped under "Automations (N)", collapsed by default, with an

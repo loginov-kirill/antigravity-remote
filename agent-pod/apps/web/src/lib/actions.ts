@@ -109,8 +109,15 @@ export async function createSession(body: CreateSessionBody): Promise<Session | 
   const session = await guard(api.sessions.create(body), 'Could not start the session');
   if (!session) return undefined;
   data().mergeSession(session);
-  selectSession(session.id);
+  openNewSession(session);
   return session;
+}
+
+/** Open a session that was just created, and its folder when that is collapsed, so the new row is in the list. */
+export function openNewSession(session: Session): void {
+  const project = data().projects[session.projectId];
+  if (project?.collapsed && !project.isChats) void updateProject(project.id, { collapsed: false });
+  selectSession(session.id);
 }
 
 let startingChat: Promise<Session | undefined> | null = null;

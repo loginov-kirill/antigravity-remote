@@ -1,7 +1,7 @@
 import type { AntigravityQuotaBucket, Id, RateLimitInfo, RemoteAccessInfo } from '@pod/protocol';
 import type { ProjectGroup, SidebarModel } from '../../lib/sessions.ts';
 
-/** Which collapsible parts of the list are open. Project headers carry their own flag. */
+/** Which collapsible parts of the list are open. A collapsed project is already cut down in `visible`. */
 export interface SectionState {
   pinnedCollapsed: boolean;
   quietExpanded: boolean;
@@ -14,7 +14,6 @@ export function visibleRowOrder(model: SidebarModel, state: SectionState): Id[] 
   const order: Id[] = [];
   const pushGroups = (groups: ProjectGroup[]) => {
     for (const group of groups) {
-      if (group.project.collapsed) continue;
       for (const session of group.visible) order.push(session.id);
     }
   };

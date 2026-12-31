@@ -117,6 +117,12 @@ describe('visibleRowOrder', () => {
     expect(order).toEqual(['b1']);
   });
 
+  it('walks the open chat of a collapsed project, which stays on screen', () => {
+    const collapsed = [project('alpha', { collapsed: true }), project('beta')];
+    const order = visibleRowOrder(model(collapsed, sessions, 'a3'), { ...allOpen, archivedExpanded: false });
+    expect(order).toEqual(['pin', 'a3', 'b1']);
+  });
+
   it('never lists a session twice', () => {
     const order = visibleRowOrder(model(projects, sessions, 'a3'), allOpen);
     expect(new Set(order).size).toBe(order.length);

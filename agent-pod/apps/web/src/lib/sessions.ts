@@ -19,7 +19,10 @@ export interface ProjectGroup {
   project: Project;
   /** Every session of the group, in the chosen session order. */
   sessions: Session[];
-  /** What the collapsed list shows. Equal to `sessions` when "See all" is on. */
+  /**
+   * The rows on screen: the short list, or `sessions` when "See all" is on.
+   * A collapsed folder keeps only the rows `showsWhenCollapsed` names.
+   */
   visible: Session[];
   hiddenCount: number;
   /** How many rows the collapsed list has, whether or not "See all" is on. */
@@ -134,6 +137,16 @@ export function mustShow(session: Session, selectedSessionId: Id | null): boolea
   );
 }
 
+/**
+ * A session that stays on screen under a collapsed folder: the open one, and
+ * any that is working, waiting, failed or finished unread. Without this a chat
+ * started in a collapsed folder is nowhere in the list. Labels do not count:
+ * they can stay for weeks, and the folder was collapsed to put those rows away.
+ */
+export function showsWhenCollapsed(session: Session, selectedSessionId: Id | null): boolean {
+  return session.phase !== 'idle' || session.id === selectedSessionId;
+}
+
 /** A quiet session leaves the collapsed list this long after its last activity. */
 export const STALE_AFTER_MS = 2 * 24 * 60 * 60 * 1000;
 
@@ -164,7 +177,8 @@ function buildGroup(project: Project, sessions: Session[], rules: GroupRules): P
   const short = sorted
     .filter((session) => !isStale(session, now) || mustShow(session, selectedSessionId))
     .filter((session, index) => index < limit || mustShow(session, selectedSessionId));
-  const visible = project.showAll ? sorted : short;
+  const open = project.showAll ? sorted : short;
+  const visible = project.collapsed ? sorted.filter((session) => showsWhenCollapsed(session, selectedSessionId)) : open;
   return {
     project,
     sessions: sorted,
@@ -275,9 +289,9 @@ export function buildSidebarModel(input: {
 
   return {
     pinned: pinned.sort(sessionOrder),
-    // Chats have no row limit, only the age rule.
+    // Chats have no row limit, only the age rule, and no folder to collapse.
     chats: chatsProject
-      ? buildGroup({ ...chatsProject, showAll: showAllChats }, chats, { ...rules, limit: Number.POSITIVE_INFINITY })
+      ? buildGroup({ ...chatsProject, showAll: showAllChats, collapsed: false }, chats, { ...rules, limit: Number.POSITIVE_INFINITY })
       : null,
     projects: projectGroups.filter((group) => !isQuietProject(group, now)),
     quietProjects: projectGroups.filter((group) => isQuietProject(group, now)),

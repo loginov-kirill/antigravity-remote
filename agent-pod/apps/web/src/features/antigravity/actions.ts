@@ -1,5 +1,5 @@
 import type { Id, Session, SessionEngine } from '@pod/protocol';
-import { guard, selectSession } from '../../lib/actions.ts';
+import { guard, openNewSession } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
 import { data, useData } from '../../state/store.ts';
 
@@ -28,7 +28,7 @@ export async function handoffSession(sessionId: Id, targetEngine: SessionEngine,
   );
   if (!created) return undefined;
   data().mergeSession(created);
-  selectSession(created.id);
+  openNewSession(created);
   data().toast('success', `Continued in ${label}`);
   return created;
 }

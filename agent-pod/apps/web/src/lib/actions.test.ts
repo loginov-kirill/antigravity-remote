@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, Session } from '@pod/protocol';
 
 const create = vi.hoisted(() => vi.fn());
-vi.mock('./api.ts', () => ({ api: { sessions: { create } }, describeError: String }));
+const update = vi.hoisted(() => vi.fn());
+vi.mock('./api.ts', () => ({ api: { sessions: { create }, projects: { update } }, describeError: String }));
 
 import { data, useData } from '../state/store.ts';
 import { ui } from '../state/ui.ts';
-import { newChat } from './actions.ts';
+import { createSession, newChat } from './actions.ts';
 
 const blank = (id: string, over: Partial<Session> = {}) =>
   ({
@@ -57,5 +58,30 @@ describe('newChat', () => {
     create.mockRejectedValueOnce(new Error('offline'));
     expect(await newChat()).toBeUndefined();
     expect((await newChat())?.id).toBe('made-1');
+  });
+});
+
+describe('createSession', () => {
+  const folder = (collapsed: boolean) => ({ id: 'p', isChats: false, collapsed }) as Project;
+
+  beforeEach(() => {
+    create.mockReset();
+    create.mockResolvedValue(blank('new', { projectId: 'p', engine: 'antigravity' }));
+    update.mockReset();
+    update.mockImplementation(async (_id: string, body: Partial<Project>) => ({ ...folder(true), ...body }));
+  });
+
+  it('opens a collapsed folder, so the new chat is in the list', async () => {
+    useData.setState({ projects: { p: folder(true) }, sessions: {} });
+    await createSession({ projectId: 'p' });
+    expect(update).toHaveBeenCalledWith('p', { collapsed: false });
+    expect(data().projects.p?.collapsed).toBe(false);
+    expect(ui().selectedSessionId).toBe('new');
+  });
+
+  it('leaves an open folder alone', async () => {
+    useData.setState({ projects: { p: folder(false) }, sessions: {} });
+    await createSession({ projectId: 'p' });
+    expect(update).not.toHaveBeenCalled();
   });
 });

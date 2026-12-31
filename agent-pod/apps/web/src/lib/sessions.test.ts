@@ -214,6 +214,23 @@ describe('stale sessions', () => {
     expect(model.quietProjects.map((g) => g.project.id)).toEqual(['empty', 'expanded', 'stale']);
   });
 
+  it('keeps the open chat and every chat that needs attention on screen under a collapsed folder', () => {
+    const sessions = [
+      session('quiet', 'p', fresh),
+      session('labeled', 'p', { ...fresh, label: 'red' }),
+      session('running', 'p', { ...fresh, phase: 'running' }),
+      session('waiting', 'p', { ...fresh, phase: 'waiting' }),
+      session('unread', 'p', { ...fresh, phase: 'completed' }),
+      session('failed', 'p', { ...fresh, phase: 'error' }),
+      session('open', 'p', fresh),
+    ];
+    for (const showAll of [false, true]) {
+      const projects = [project('p', { collapsed: true, showAll })];
+      const model = buildSidebarModel({ now, projects, sessions, settings, selectedSessionId: 'open' });
+      expect(model.projects[0]!.visible.map((s) => s.id).sort()).toEqual(['failed', 'open', 'running', 'unread', 'waiting']);
+    }
+  });
+
   it('does not let a stale session take the place of a fresh one', () => {
     const sessions = [session('a', 'p', old), session('b', 'p', fresh), session('c', 'p', fresh)];
     const byTitle = { ...settings, sidebarSessionSort: 'name' as const };

@@ -3,7 +3,7 @@ import { Columns3, Plus, Trash2 } from 'lucide-react';
 import { PRODUCT_NAME, type ComparisonVariant, type Effort, type Id } from '@pod/protocol';
 import { Dialog } from '../../components/Dialog.tsx';
 import { ModelPicker } from '../../components/ModelPicker.tsx';
-import { guard, selectSession } from '../../lib/actions.ts';
+import { guard, openNewSession } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
 import { useData, useProject } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
@@ -50,7 +50,7 @@ export function CompareDialog({ projectId }: { projectId: Id }) {
     if (!result) return;
     close();
     const first = result.sessions[0];
-    if (first) selectSession(first.id);
+    if (first) openNewSession(first);
   };
 
   return (

@@ -191,6 +191,10 @@ cloud. The phone also stops depending on the Mac being awake.
   you, done and unread, failed. Claude sessions run the installed `claude`
   binary through the official Agent SDK; Antigravity conversations are read
   from the app's own store and steered in the running app.
+- **A new chat is always in the list.** A chat started in a collapsed project had
+  no row in the sidebar, only a count on the folder. Starting one now opens the
+  project, and a collapsed project keeps the open chat and any that is working,
+  waiting, failed or unread on screen, on the desktop and on the phone.
 - **Antigravity across several signed-in clients.** Per-profile DevTools port
   discovery, a sticky window binding per conversation, quota buckets, slash
   commands and the environment per workspace, and HUD colour labels kept in
