@@ -1225,4 +1225,116 @@ enum AGYDerive {
         let visible = isDirectRunning || hasActiveSubagents || hasActiveNonDaemonTask || hasActiveDaemonTask
         return (visible, isDirectRunning, hasActiveNonDaemonTask, hasActiveDaemonTask)
     }
+
+    // MARK: - Question Identity (an Approve tap may only answer the question the person saw)
+
+    /// Outcome of submitting an answer. `code` is set only when the bridge refused to touch the agent,
+    /// and `/api/chat/{id}/answer` turns it into HTTP 409.
+    struct QuestionAnswerResult: Equatable {
+        let ok: Bool
+        let error: String?
+        var code: String? = nil
+
+        static func refused(_ refusal: QuestionRefusal) -> QuestionAnswerResult {
+            QuestionAnswerResult(ok: false, error: refusal.message, code: refusal.rawValue)
+        }
+    }
+
+    /// Machine-readable reasons, shared with `cloud-hetzner/agy_linux_bridge.py` and the phone.
+    enum QuestionRefusal: String {
+        case notPending = "question_not_pending"
+        case changed = "question_changed"
+        case notVisible = "question_not_visible"
+
+        var message: String {
+            switch self {
+            case .notPending: return "This question was already answered"
+            case .changed: return "The agent is asking a different question now, nothing was sent"
+            case .notVisible: return "Antigravity is not showing this question, nothing was sent"
+            }
+        }
+    }
+
+    /// Claude Code gives every `can_use_tool` request its own id, so the identity comes straight from it.
+    static func claudeQuestionId(requestId: String, toolUseId: String) -> String {
+        "cc:\(requestId):\(toolUseId)"
+    }
+
+    /// Antigravity's `ask_question` has no id of its own. The conversation, the step, the position of
+    /// the call inside that step and the visible text together name one prompt and survive a restart.
+    /// The text is part of it because editing an earlier message makes Antigravity reuse step indices.
+    static func antigravityQuestionId(
+        conversationId: String,
+        stepIndex: Int?,
+        toolOrdinal: Int,
+        questions: [[String: Any]]
+    ) -> String? {
+        guard !questions.isEmpty else { return nil }
+        var parts = [conversationId, stepIndex.map(String.init) ?? "-", String(toolOrdinal)]
+        for q in questions {
+            parts.append((q["question"] as? String) ?? "")
+            parts.append((q["isMultiSelect"] as? Bool) == true ? "multi" : "single")
+            parts.append(contentsOf: (q["options"] as? [String]) ?? [])
+        }
+        // FNV-1a 64: `Hasher` is seeded per process and would change the id on every launch.
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for part in parts {
+            for byte in Array(part.utf8) + [0x1f] {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01b3
+            }
+        }
+        return "agy:" + String(hash, radix: 16)
+    }
+
+    static func attachQuestionId(_ id: String?, to questions: [[String: Any]]) -> [[String: Any]] {
+        guard let id, !id.isEmpty else { return questions }
+        return questions.map { $0.merging(["questionId": id]) { _, new in new } }
+    }
+
+    /// One tap can answer a prompt only when it is a single question that takes a single option.
+    static func isSingleChoicePrompt(_ questions: [[String: Any]]) -> Bool {
+        questions.count == 1 && (questions[0]["isMultiSelect"] as? Bool) != true
+    }
+
+    /// `nil` means the answer may go through. A request without an id comes from an older app build
+    /// and keeps its previous behaviour.
+    static func refusalForAnswer(requestedId: String?, pendingId: String?, justAnswered: Bool = false) -> QuestionRefusal? {
+        guard let requested = normalizedQuestionId(requestedId) else { return nil }
+        guard let pending = normalizedQuestionId(pendingId) else { return .notPending }
+        if requested != pending { return .changed }
+        return justAnswered ? .notPending : nil
+    }
+
+    static func normalizedQuestionId(_ raw: String?) -> String? {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return nil }
+        return clean
+    }
+
+    /// Whether the text of the dialog on screen belongs to the expected question. The transcript check
+    /// runs first. This one covers the page still showing another chat right after navigation.
+    /// Markdown is rendered in the dialog, so only letters and digits are compared.
+    static func dialogShowsQuestion(
+        dialogText: String,
+        question: String,
+        options: [String],
+        justNavigated: Bool
+    ) -> Bool {
+        let shown = lettersAndDigits(dialogText)
+        let withoutLinkTargets = question.replacingOccurrences(
+            of: #"\]\([^)]*\)"#, with: "]", options: .regularExpression
+        )
+        let wanted = String(lettersAndDigits(withoutLinkTargets).prefix(24))
+        if !wanted.isEmpty && shown.contains(wanted) { return true }
+        // Two chats can both offer Yes and No, so options alone are no proof after a chat switch.
+        guard !justNavigated else { return false }
+        let labels = options.map { String(lettersAndDigits($0).prefix(24)) }.filter { !$0.isEmpty }
+        return !labels.isEmpty && labels.allSatisfy { shown.contains($0) }
+    }
+
+    private static func lettersAndDigits(_ text: String) -> String {
+        String(String.UnicodeScalarView(
+            text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        ))
+    }
 }

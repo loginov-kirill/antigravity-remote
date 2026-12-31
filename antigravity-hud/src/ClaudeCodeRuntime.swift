@@ -78,6 +78,10 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
         let suggestionLabels: [String]
         let pendingQuestions: [[String: Any]]
         let summaryText: String
+
+        var questionId: String {
+            AGYDerive.claudeQuestionId(requestId: requestId, toolUseId: toolUseId)
+        }
     }
 
     struct LiveSessionSnapshot {
@@ -712,15 +716,19 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
     func answerPending(
         rawSessionId: String,
         answers: [AntigravityMonitor.QuestionAnswerItem],
-        action: String
-    ) -> (ok: Bool, error: String?) {
+        action: String,
+        questionId: String? = nil
+    ) -> AGYDerive.QuestionAnswerResult {
         lock.lock()
         let box = sessions[rawSessionId]
         lock.unlock()
         guard let box else {
-            return (false, "No active permission or question is waiting in this Claude Code session")
+            if let refusal = AGYDerive.refusalForAnswer(requestedId: questionId, pendingId: nil) {
+                return .refused(refusal)
+            }
+            return .init(ok: false, error: "No active permission or question is waiting in this Claude Code session")
         }
-        let res = box.answerPendingControl(answers: answers, action: action)
+        let res = box.answerPendingControl(answers: answers, action: action, questionId: questionId)
         notifyMonitorChanged()
         return res
     }
@@ -1036,7 +1044,10 @@ private final class LiveProcessBox: @unchecked Sendable {
             streamingAssistantText: streamingAssistantText,
             optimisticMessages: optimisticMessages,
             queuedMessages: (forcedPrompt.map { [$0] } ?? []) + queuedPrompts,
-            pendingQuestions: pendingControl?.pendingQuestions ?? [],
+            pendingQuestions: AGYDerive.attachQuestionId(
+                pendingControl?.questionId,
+                to: pendingControl?.pendingQuestions ?? []
+            ),
             pendingSummaryText: pendingControl?.summaryText,
             errorText: errorText,
             startedAt: startedAt,
@@ -1592,12 +1603,18 @@ private final class LiveProcessBox: @unchecked Sendable {
 
     func answerPendingControl(
         answers: [AntigravityMonitor.QuestionAnswerItem],
-        action: String
-    ) -> (ok: Bool, error: String?) {
+        action: String,
+        questionId: String? = nil
+    ) -> AGYDerive.QuestionAnswerResult {
         stateLock.lock()
+        // Checked under the same lock that clears `pendingControl`, so two taps can never both win.
+        if let refusal = AGYDerive.refusalForAnswer(requestedId: questionId, pendingId: pendingControl?.questionId) {
+            stateLock.unlock()
+            return .refused(refusal)
+        }
         guard let pending = pendingControl else {
             stateLock.unlock()
-            return (false, "No pending request in this Claude Code session")
+            return .init(ok: false, error: "No pending request in this Claude Code session")
         }
         pendingControl = nil
         currentAction = "Working..."
@@ -1619,7 +1636,7 @@ private final class LiveProcessBox: @unchecked Sendable {
                         "decisionClassification": "user_reject"
                     ]
                 )
-                return (true, nil)
+                return .init(ok: true, error: nil)
             }
             var answersMap: [String: String] = [:]
             for (idx, qDict) in pending.pendingQuestions.enumerated() {
@@ -1652,7 +1669,7 @@ private final class LiveProcessBox: @unchecked Sendable {
                     "decisionClassification": "user_temporary"
                 ]
             )
-            return (true, nil)
+            return .init(ok: true, error: nil)
 
         case .plan:
             let first = answers.first
@@ -1686,7 +1703,7 @@ private final class LiveProcessBox: @unchecked Sendable {
                     ]
                 )
             }
-            return (true, nil)
+            return .init(ok: true, error: nil)
 
         case .permission:
             let first = answers.first
@@ -1729,7 +1746,7 @@ private final class LiveProcessBox: @unchecked Sendable {
                     ]
                 )
             }
-            return (true, nil)
+            return .init(ok: true, error: nil)
         }
     }
 

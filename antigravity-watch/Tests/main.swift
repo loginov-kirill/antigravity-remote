@@ -13,5 +13,6 @@ SendDeliveryTests.run()
 RequestSignatureTests.run()
 SnapshotOrderTests.run()
 StatusDecodingTests.run()
+ApprovalTests.run()
 
 TestRunner.summarize()

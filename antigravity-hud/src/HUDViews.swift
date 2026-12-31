@@ -2967,27 +2967,31 @@ struct ChatCardView: View {
         let rawId = chat.backendConversationId
         let chatId = chat.id
         let projectId = chat.projectId
+        let questionId = chat.pendingQuestionId
         Task {
-            let res: (ok: Bool, error: String?)
+            let res: AGYDerive.QuestionAnswerResult
             if isCloud {
                 res = await cloudMonitor.answerPendingQuestion(
                     rawChatId: rawId,
                     projectId: projectId,
                     optionIndices: [index],
-                    writeIn: ""
+                    writeIn: "",
+                    questionId: questionId
                 )
             } else if isClaude {
                 res = ClaudeCodeMonitor.shared.answerPendingQuestion(
                     chatId: chatId,
                     answers: [.init(optionIndices: [index], writeIn: "", skip: false)],
-                    action: "submit"
+                    action: "submit",
+                    questionId: questionId
                 )
             } else {
                 res = await monitor.answerPendingQuestion(
                     conversationId: chatId,
                     projectId: projectId,
                     answers: [.init(optionIndices: [index], writeIn: "", skip: false)],
-                    action: "submit"
+                    action: "submit",
+                    questionId: questionId
                 )
             }
             await MainActor.run {
@@ -3015,22 +3019,27 @@ struct ChatCardView: View {
         let rawId = chat.backendConversationId
         let chatId = chat.id
         let projectId = chat.projectId
+        let questionId = chat.pendingQuestionId
         let hasStructuredQuestion = !chat.pendingQuestionOptions.isEmpty || chat.pendingQuestionText != nil
         Task {
             var ok = false
             var errMsg: String? = nil
+            // The question changed under the reply: keep the text in the field instead of sending it.
+            var refused = false
             if isCloud {
                 if hasStructuredQuestion {
                     let ans = await cloudMonitor.answerPendingQuestion(
                         rawChatId: rawId,
                         projectId: projectId,
                         optionIndices: [],
-                        writeIn: trimmed
+                        writeIn: trimmed,
+                        questionId: questionId
                     )
                     ok = ans.ok
                     errMsg = ans.error
+                    refused = ans.code != nil
                 }
-                if !ok {
+                if !ok && !refused {
                     let sendRes = await cloudMonitor.sendMessage(
                         rawChatId: rawId,
                         projectId: projectId,
@@ -3044,12 +3053,14 @@ struct ChatCardView: View {
                     let ans = ClaudeCodeMonitor.shared.answerPendingQuestion(
                         chatId: chatId,
                         answers: [.init(optionIndices: [], writeIn: trimmed, skip: false)],
-                        action: "submit"
+                        action: "submit",
+                        questionId: questionId
                     )
                     ok = ans.ok
                     errMsg = ans.error
+                    refused = ans.code != nil
                 }
-                if !ok {
+                if !ok && !refused {
                     let sendRes = await ClaudeCodeMonitor.shared.sendMessageToConversation(
                         chatId: chatId,
                         projectId: projectId,
@@ -3064,12 +3075,14 @@ struct ChatCardView: View {
                         conversationId: chatId,
                         projectId: projectId,
                         answers: [.init(optionIndices: [], writeIn: trimmed, skip: false)],
-                        action: "submit"
+                        action: "submit",
+                        questionId: questionId
                     )
                     ok = ans.ok
                     errMsg = ans.error
+                    refused = ans.code != nil
                 }
-                if !ok {
+                if !ok && !refused {
                     let sendRes = await monitor.sendMessageToConversation(
                         conversationId: chatId,
                         projectId: projectId,

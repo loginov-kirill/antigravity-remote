@@ -808,14 +808,45 @@ final class BridgeClient: NSObject, ObservableObject {
         }
     }
 
+    /// Sends one answer, once, naming the question it belongs to. `shownOnCloud` says which computer
+    /// showed the question, for answers that start from a notification instead of an open chat.
     func answerQuestion(
         chatId: String,
         projectId: String,
         answers: [QuestionAnswerPayload],
-        action: String = "submit"
-    ) async -> (ok: Bool, error: String?) {
-        guard let url = URL(string: "\(baseURLString)/api/chat/\(chatId)/answer") else {
-            return (false, "Invalid URL")
+        action: String = "submit",
+        questionId: String?,
+        shownOnCloud: Bool? = nil
+    ) async -> QuestionApproval.Outcome {
+        let outcome = await deliverAnswer(
+            chatId: chatId,
+            projectId: projectId,
+            answers: answers,
+            action: action,
+            questionId: questionId,
+            shownOnCloud: shownOnCloud
+        )
+        WKInterfaceDevice.current().play(outcome.isAccepted ? .success : .failure)
+        if outcome != .unreachable {
+            await refreshStatus()
+        }
+        return outcome
+    }
+
+    private func deliverAnswer(
+        chatId: String,
+        projectId: String,
+        answers: [QuestionAnswerPayload],
+        action: String,
+        questionId: String?,
+        shownOnCloud: Bool?
+    ) async -> QuestionApproval.Outcome {
+        // The chat on screen came from this runtime, so the answer may only go back to it.
+        let toCloud = cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback
+        if let shownOnCloud, shownOnCloud != toCloud { return .otherRuntime }
+        guard let base = await reachableBaseForAnswer(toCloud: toCloud),
+              let url = URL(string: "\(base)/api/chat/\(chatId)/answer") else {
+            return .unreachable
         }
 
         let answersArray: [[String: Any]] = answers.map { item in
@@ -825,31 +856,49 @@ final class BridgeClient: NSObject, ObservableObject {
                 "skip": item.skip
             ]
         }
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "projectId": projectId,
             "action": action,
             "answers": answersArray
         ]
+        if let questionId = QuestionApproval.cleanId(questionId) {
+            payload["questionId"] = questionId
+        }
 
         var req = makeRequest(url: url, method: "POST", timeout: 12.0)
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
         do {
             let (data, response) = try await session.data(for: req)
             let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, decoded?.ok == true {
-                WKInterfaceDevice.current().play(.success)
-                await refreshStatus()
-                return (true, nil)
-            } else {
-                WKInterfaceDevice.current().play(.failure)
-                return (false, decoded?.error ?? "Failed to send answer")
-            }
+            return QuestionApproval.outcome(
+                statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0,
+                ok: decoded?.ok == true,
+                code: decoded?.code,
+                error: decoded?.error
+            )
         } catch {
-            WKInterfaceDevice.current().play(.failure)
-            return (false, "Cannot reach Mac")
+            return QuestionApproval.outcome(forTransportError: error)
         }
+    }
+
+    /// A read that is safe to repeat finds the address that works right now. The answer itself must not
+    /// be retried on a second address, the first one may already have delivered it.
+    private func reachableBaseForAnswer(toCloud: Bool) async -> String? {
+        let cloud = cloudBaseURLString
+        var bases: [String] = []
+        for base in toCloud ? [cloud] : [baseURLString, remoteBaseURLString, lanBaseURLString] {
+            if !base.isEmpty, !bases.contains(base), toCloud || base != cloud { bases.append(base) }
+        }
+        for base in bases {
+            guard let url = URL(string: "\(base)/api/ping") else { continue }
+            let req = makeRequest(url: url, timeout: 5.0)
+            if let (_, response) = try? await session.data(for: req),
+               (response as? HTTPURLResponse)?.statusCode == 200 {
+                return base
+            }
+        }
+        return nil
     }
 
     func openOnMac(chatId: String, projectId: String) async {
@@ -1081,8 +1130,20 @@ final class BridgeClient: NSObject, ObservableObject {
         )
 
         let waitingCategory = UNNotificationCategory(
-            identifier: "AGENT_WAITING",
+            identifier: QuestionApproval.approvableCategory,
             actions: [approveAction, replyAction, skipAction, openAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        let choiceCategory = UNNotificationCategory(
+            identifier: QuestionApproval.choiceCategory,
+            actions: [replyAction, skipAction, openAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        let replyOnlyCategory = UNNotificationCategory(
+            identifier: QuestionApproval.replyOnlyCategory,
+            actions: [replyAction, openAction],
             intentIdentifiers: [],
             options: []
         )
@@ -1092,7 +1153,7 @@ final class BridgeClient: NSObject, ObservableObject {
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([waitingCategory, completedCategory])
+        center.setNotificationCategories([waitingCategory, choiceCategory, replyOnlyCategory, completedCategory])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -1103,7 +1164,7 @@ final class BridgeClient: NSObject, ObservableObject {
             content.subtitle = chat.title
             let qText = (chat.pendingQuestionText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             content.body = qText.isEmpty ? "Agent is waiting for your input" : qText
-            content.categoryIdentifier = "AGENT_WAITING"
+            content.categoryIdentifier = chat.shownQuestion.notificationCategory
         } else {
             content.title = "✅ Done · \(chat.projectName)"
             content.subtitle = chat.title
@@ -1119,8 +1180,13 @@ final class BridgeClient: NSObject, ObservableObject {
             "projectName": chat.projectName,
             "title": chat.title,
             "phase": isWaiting ? "waitingForUser" : "idle",
+            "errorText": chat.errorText ?? "",
             "type": isWaiting ? "waiting" : "completed"
         ]
+        if isWaiting {
+            content.userInfo.merge(chat.shownQuestion.userInfo) { _, new in new }
+            content.userInfo["shownOnCloud"] = isUsingCloudFallback
+        }
 
         let center = UNUserNotificationCenter.current()
         let oppositeReqId = "agy-watch-\(isWaiting ? "done" : "wait")-\(chat.id)"
@@ -1279,7 +1345,7 @@ final class BridgeClient: NSObject, ObservableObject {
         }
 
         let widgetSig = "\(merged.isConnected)|\(merged.isCloudFallback)|\(merged.effectiveRunningCount)|\(merged.effectiveWaitingCount)|\(merged.effectiveCompletedCount)|"
-            + merged.activeChats.prefix(8).map { "\($0.id):\($0.phase):\($0.title)" }.joined(separator: ",")
+            + merged.activeChats.prefix(8).map { "\($0.id):\($0.phase):\($0.title):\($0.approveQuestionId ?? "")" }.joined(separator: ",")
         if widgetSig != lastWidgetSnapshotSignature {
             lastWidgetSnapshotSignature = widgetSig
             WidgetCenter.shared.reloadAllTimelines()
@@ -1325,7 +1391,8 @@ final class BridgeClient: NSObject, ObservableObject {
                 currentAction: $0.currentAction,
                 stepCount: $0.stepCount,
                 activeSubagents: $0.activeSubagents,
-                pendingQuestionText: $0.pendingQuestionText
+                pendingQuestionText: $0.pendingQuestionText,
+                question: $0.shownQuestion
             )
         }
         let summaryRecent = recentChats.prefix(6).map {
@@ -1338,14 +1405,15 @@ final class BridgeClient: NSObject, ObservableObject {
                 currentAction: $0.currentAction,
                 stepCount: $0.stepCount,
                 activeSubagents: $0.activeSubagents,
-                pendingQuestionText: $0.pendingQuestionText
+                pendingQuestionText: $0.pendingQuestionText,
+                question: $0.shownQuestion
             )
         }
         let runningCnt = summaryActive.filter(\.isWorking).count
         let waitingCnt = summaryActive.filter(\.isWaiting).count
         let completedCnt = summaryActive.filter(\.isCompleted).count
         let signature = "\(isConnected)|\(isCloudFallback)|\(runningCnt)|\(waitingCnt)|\(completedCnt)|"
-            + summaryActive.prefix(8).map { "\($0.id):\($0.phase):\($0.title)" }.joined(separator: ",")
+            + summaryActive.prefix(8).map { "\($0.id):\($0.phase):\($0.title):\($0.approveQuestionId ?? "")" }.joined(separator: ",")
         let existing = SharedBridgeStore.loadSnapshot()
         let snapshot = SharedWidgetSnapshot(
             hostName: hostName.isEmpty ? "Mac" : hostName,
@@ -1530,8 +1598,9 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let chatId = Self.extractChatId(from: notification)
+        let isAnswerNotice = (notification.request.content.userInfo["type"] as? String) == "answer-failed"
         let viewingSameChat = await MainActor.run {
-            !chatId.isEmpty && self.currentlyViewedChatId == chatId
+            !isAnswerNotice && !chatId.isEmpty && self.currentlyViewedChatId == chatId
         }
         if viewingSameChat {
             return []
@@ -1552,15 +1621,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
 
         if response.actionIdentifier == "APPROVE_ACTION", !chatId.isEmpty {
             Task { @MainActor in
-                let ans = await self.answerQuestion(
-                    chatId: chatId,
-                    projectId: projectId,
-                    answers: [QuestionAnswerPayload(optionIndices: [0], writeIn: "", skip: false)],
-                    action: "submit"
-                )
-                if !ans.ok {
-                    _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: "Yes, continue")
-                }
+                await self.performNotificationApprove(chatId: chatId, projectId: projectId, content: content)
                 completionHandler()
             }
             return
@@ -1568,7 +1629,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
 
         if response.actionIdentifier == "SKIP_ACTION", !chatId.isEmpty {
             Task { @MainActor in
-                _ = await self.answerQuestion(chatId: chatId, projectId: projectId, answers: [], action: "skip")
+                await self.performNotificationSkip(chatId: chatId, projectId: projectId, content: content)
                 completionHandler()
             }
             return
@@ -1579,19 +1640,7 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
             let replyText = textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !replyText.isEmpty && !chatId.isEmpty {
                 Task { @MainActor in
-                    if notifType == "waiting" {
-                        let ans = await self.answerQuestion(
-                            chatId: chatId,
-                            projectId: projectId,
-                            answers: [QuestionAnswerPayload(optionIndices: [], writeIn: replyText, skip: false)],
-                            action: "submit"
-                        )
-                        if !ans.ok {
-                            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
-                        }
-                    } else {
-                        _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
-                    }
+                    await self.performNotificationReply(chatId: chatId, projectId: projectId, content: content, replyText: replyText)
                     completionHandler()
                 }
                 return
@@ -1634,5 +1683,93 @@ extension BridgeClient: UNUserNotificationCenterDelegate {
             return
         }
         completionHandler()
+    }
+
+    @MainActor
+    private func performNotificationApprove(chatId: String, projectId: String, content: UNNotificationContent) async {
+        let shown = QuestionApproval.ShownQuestion(userInfo: content.userInfo)
+        guard case .submit(let questionId, let optionIndex) = shown.approveDecision else {
+            reportUnansweredQuestion(chatId: chatId, content: content, message: QuestionApproval.openChatMessage)
+            return
+        }
+        let outcome = await self.answerQuestion(
+            chatId: chatId,
+            projectId: projectId,
+            answers: [QuestionAnswerPayload(optionIndices: [optionIndex], writeIn: "", skip: false)],
+            questionId: questionId,
+            shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
+        )
+        if let message = QuestionApproval.message(for: outcome, action: .approve) {
+            reportUnansweredQuestion(chatId: chatId, content: content, message: message)
+        }
+    }
+
+    @MainActor
+    private func performNotificationSkip(chatId: String, projectId: String, content: UNNotificationContent) async {
+        guard let questionId = QuestionApproval.ShownQuestion(userInfo: content.userInfo).questionId else {
+            reportUnansweredQuestion(chatId: chatId, content: content, message: QuestionApproval.openChatMessage)
+            return
+        }
+        let outcome = await self.answerQuestion(
+            chatId: chatId,
+            projectId: projectId,
+            answers: [],
+            action: "skip",
+            questionId: questionId,
+            shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
+        )
+        if let message = QuestionApproval.message(for: outcome, action: .skip) {
+            reportUnansweredQuestion(chatId: chatId, content: content, message: message)
+        }
+    }
+
+    @MainActor
+    private func performNotificationReply(chatId: String, projectId: String, content: UNNotificationContent, replyText: String) async {
+        let info = content.userInfo
+        let questionId = QuestionApproval.ShownQuestion(userInfo: info).questionId
+        let hasError = (info["errorText"] as? String)?.isEmpty == false
+        guard (info["type"] as? String) == "waiting", questionId != nil || !hasError else {
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            return
+        }
+        let outcome = await self.answerQuestion(
+            chatId: chatId,
+            projectId: projectId,
+            answers: [QuestionAnswerPayload(optionIndices: [], writeIn: replyText, skip: false)],
+            questionId: questionId,
+            shownOnCloud: content.userInfo["shownOnCloud"] as? Bool
+        )
+        if questionId == nil, case .failed = outcome {
+            // An older bridge without ids, where the chat waits with no dialog to fill in.
+            _ = await self.sendMessage(chatId: chatId, projectId: projectId, text: replyText)
+            return
+        }
+        if let message = QuestionApproval.message(for: outcome, action: .answer) {
+            // The typed text comes back in the notice, so nothing the person wrote is lost.
+            reportUnansweredQuestion(chatId: chatId, content: content, message: "\(message)\nYour reply: \(replyText)")
+        }
+    }
+
+    /// Says what happened and leads to the chat: right away when the app is open, on tap otherwise.
+    @MainActor
+    private func reportUnansweredQuestion(chatId: String, content source: UNNotificationContent, message: String) {
+        let content = UNMutableNotificationContent()
+        content.title = (source.userInfo["projectName"] as? String) ?? "Antigravity"
+        content.subtitle = source.subtitle
+        content.body = message
+        content.sound = .default
+        content.threadIdentifier = Self.notificationStackThreadId
+        content.targetContentIdentifier = chatId
+        content.userInfo = [
+            "chatId": chatId,
+            "projectId": (source.userInfo["projectId"] as? String) ?? "",
+            "projectName": (source.userInfo["projectName"] as? String) ?? "",
+            "title": (source.userInfo["title"] as? String) ?? "",
+            "type": "answer-failed"
+        ]
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "agy-watch-answer-\(chatId)", content: content, trigger: nil)
+        )
+        routeToChat(chatId: chatId)
     }
 }

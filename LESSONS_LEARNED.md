@@ -648,3 +648,13 @@
 - **Rules for Future Changes:**
   - A record is deleted only once its process is confirmed gone. Deleting one always names the pid it belongs to.
   - Signal a recorded process only when pid, start time and command line all match, and check again right before SIGKILL.
+
+## 63. Approve Must Answer Only the Question That Was Shown (`QuestionApproval.swift`, `DerivationCore.swift`, `WatchBridgeServer.swift`, `agy_linux_bridge.py`)
+- **Symptoms:** Tapping Approve on a stale notification, widget or Live Activity could answer a newer question the person had never seen. When the question was already gone, the clients sent "Yes, continue" as a chat message, so a late tap started new work. A timeout could be repeated on the next address and answer twice.
+- **Root cause:** Answer requests named only the chat, option 0 was assumed to mean yes, and every failure went down the same path as "no dialog is open".
+- **Rules for Future Changes:**
+  - Every surface that shows a question keeps its `questionId` from the moment it is drawn and sends it back with the answer. Clients treat the id as opaque. The bridges answer HTTP 409 with a `code` when it is no longer the pending question, before touching the agent.
+  - Never turn a failed approval into a chat message. Say what happened and lead to the chat.
+  - One tap approves only a single-choice question whose first option is affirmative (`QuestionApproval.approve`). Everything else opens the chat.
+  - Send an answer exactly once. Find a live address with `GET /api/ping` first, then make one `POST`. A timeout after that claims neither success nor failure.
+  - New surfaces that can answer (voice, Shortcuts, Walk-and-Talk) must carry the id too.

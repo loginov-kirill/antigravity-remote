@@ -395,6 +395,14 @@ private struct AntigravityWatchSmartStackLiveActivityView: View {
     }
 }
 
+private extension AntigravityActivityAttributes.ContentState {
+    /// `nil` hides Approve and leaves Reply, which opens the chat.
+    var approveIntent: ApproveWidgetChatIntent? {
+        guard phase == "waitingForUser", let questionId = QuestionApproval.cleanId(approveQuestionId) else { return nil }
+        return ApproveWidgetChatIntent(chatId: primaryChatId, projectId: primaryProjectId, questionId: questionId)
+    }
+}
+
 private struct AntigravityPhoneLockScreenLiveActivityView: View {
     let context: ActivityViewContext<AntigravityActivityAttributes>
 
@@ -477,8 +485,8 @@ private struct AntigravityPhoneLockScreenLiveActivityView: View {
             }
 
             HStack(spacing: 8) {
-                if isWaiting {
-                    Button(intent: ApproveWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
+                if let approveIntent = context.state.approveIntent {
+                    Button(intent: approveIntent) {
                         HStack(spacing: 5) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 11, weight: .bold))
@@ -492,7 +500,7 @@ private struct AntigravityPhoneLockScreenLiveActivityView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                } else if !isCompleted {
+                } else if !isWaiting && !isCompleted {
                     Button(intent: StopWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
                         HStack(spacing: 5) {
                             Image(systemName: "stop.fill")
@@ -635,8 +643,8 @@ private enum AntigravityLiveActivityConfigurationFactory {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         HStack(spacing: 8) {
-                            if isWaiting {
-                                Button(intent: ApproveWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
+                            if let approveIntent = context.state.approveIntent {
+                                Button(intent: approveIntent) {
                                     Label("Approve", systemImage: "checkmark.circle.fill")
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(.black)
@@ -646,7 +654,7 @@ private enum AntigravityLiveActivityConfigurationFactory {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                            } else if !isCompleted {
+                            } else if !isWaiting && !isCompleted {
                                 Button(intent: StopWidgetChatIntent(chatId: context.state.primaryChatId, projectId: context.state.primaryProjectId)) {
                                     Label("Stop", systemImage: "stop.fill")
                                         .font(.caption2.weight(.semibold))

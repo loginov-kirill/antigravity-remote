@@ -264,12 +264,16 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
     let colorTag: String?
     let isDone: Bool?
     let engine: String?
+    let questionId: String?
+    let pendingQuestionOptions: [String]?
+    let pendingQuestionSingleChoice: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, title, projectName, projectId, stepCount, activeSubagents
         case currentAction, actionIcon, phase, startedAt, lastModifiedAt
         case pendingQuestionText, errorText, summaryText, actionNeededText
         case isPinned, colorTag, isDone, engine
+        case questionId, pendingQuestionOptions, pendingQuestionSingleChoice
     }
 
     init(
@@ -291,7 +295,10 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         isPinned: Bool? = nil,
         colorTag: String? = nil,
         isDone: Bool? = nil,
-        engine: String? = nil
+        engine: String? = nil,
+        questionId: String? = nil,
+        pendingQuestionOptions: [String]? = nil,
+        pendingQuestionSingleChoice: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -312,6 +319,9 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.colorTag = colorTag
         self.isDone = isDone
         self.engine = engine ?? (id.hasPrefix("cc:") ? "claude_code" : "antigravity")
+        self.questionId = questionId
+        self.pendingQuestionOptions = pendingQuestionOptions
+        self.pendingQuestionSingleChoice = pendingQuestionSingleChoice
     }
 
     init(from decoder: Decoder) throws {
@@ -337,6 +347,18 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
         self.isDone = try c.decodeIfPresent(Bool.self, forKey: .isDone)
         self.engine = try c.decodeIfPresent(String.self, forKey: .engine)
             ?? (decodedId.hasPrefix("cc:") ? "claude_code" : "antigravity")
+        self.questionId = try c.decodeIfPresent(String.self, forKey: .questionId)
+        self.pendingQuestionOptions = try c.decodeIfPresent([String].self, forKey: .pendingQuestionOptions)
+        self.pendingQuestionSingleChoice = try c.decodeIfPresent(Bool.self, forKey: .pendingQuestionSingleChoice)
+    }
+
+    /// The question as this row shows it. Every answer sent from here names it.
+    var shownQuestion: QuestionApproval.ShownQuestion {
+        QuestionApproval.ShownQuestion(
+            questionId: questionId,
+            options: pendingQuestionOptions ?? [],
+            isSingleChoice: pendingQuestionSingleChoice ?? false
+        )
     }
 
     var pinned: Bool { isPinned ?? false }
@@ -407,7 +429,10 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             isPinned: pinned,
             colorTag: colorTag,
             isDone: isDone,
-            engine: engine
+            engine: engine,
+            questionId: questionId,
+            pendingQuestionOptions: pendingQuestionOptions,
+            pendingQuestionSingleChoice: pendingQuestionSingleChoice
         )
     }
 
@@ -431,7 +456,10 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             isPinned: isPinned,
             colorTag: ChatColorTag.from(nextColor)?.rawValue,
             isDone: isDone,
-            engine: engine
+            engine: engine,
+            questionId: questionId,
+            pendingQuestionOptions: pendingQuestionOptions,
+            pendingQuestionSingleChoice: pendingQuestionSingleChoice
         )
     }
 
@@ -455,7 +483,10 @@ struct WatchChatItem: Codable, Identifiable, Equatable, Hashable {
             isPinned: isPinned,
             colorTag: colorTag,
             isDone: nextDone,
-            engine: engine
+            engine: engine,
+            questionId: questionId,
+            pendingQuestionOptions: pendingQuestionOptions,
+            pendingQuestionSingleChoice: pendingQuestionSingleChoice
         )
     }
 
@@ -823,6 +854,8 @@ struct PendingQuestion: Codable, Identifiable, Equatable, Hashable {
     let question: String
     let isMultiSelect: Bool
     let options: [String]
+    /// Shared by every entry of one prompt. Absent when the bridge is older than the app.
+    var questionId: String? = nil
 
     var id: Int { index }
 }
@@ -881,6 +914,7 @@ struct SendResponse: Codable {
     let color: String?
     let done: Bool?
     let error: String?
+    let code: String?
 }
 
 struct AGYSelectableListItem: Codable, Identifiable, Equatable, Hashable {

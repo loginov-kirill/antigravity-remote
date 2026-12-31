@@ -22,6 +22,7 @@ import contextlib
 import datetime as dt
 import email.utils
 import gzip
+import hashlib
 import json
 import mimetypes
 import os
@@ -430,6 +431,55 @@ def unanswered_idle_turn_error(
         "message": "The agent went idle before generating a reply. Tap Retry to run this message again, or continue in the other engine.",
         "timestamp": eff_ts,
     }
+
+
+# An accepted answer blocks a repeat for this long while the transcript still lists the question.
+ANSWERED_QUESTION_HOLD_SEC = 20.0
+
+# Same machine-readable codes as `AGYDerive.QuestionRefusal` in the HUD. The phone maps them to text.
+QUESTION_REFUSALS: Dict[str, str] = {
+    "question_not_pending": "This question was already answered",
+    "question_changed": "The agent is asking a different question now, nothing was sent",
+}
+
+
+def claude_question_id(request_id: str, tool_use_id: str) -> str:
+    return f"cc:{request_id}:{tool_use_id}"
+
+
+def antigravity_question_id(chat_id: str, step_index: Any, questions: List[Dict[str, Any]]) -> str:
+    """`ask_question` has no id of its own, so the chat, the step and the visible text name one prompt."""
+    raw = json.dumps(
+        [chat_id, step_index, [[q.get("question"), q.get("isMultiSelect"), q.get("options")] for q in questions]],
+        ensure_ascii=False,
+    )
+    return "agy:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def attach_question_id(question_id: str, questions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{**q, "questionId": question_id} for q in questions]
+
+
+def pending_question_fields(questions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Additive status fields that let the phone and the widget answer exactly the prompt on screen."""
+    first = questions[0] if questions else {}
+    return {
+        "questionId": str(first.get("questionId") or ""),
+        "pendingQuestionSingleChoice": len(questions) == 1 and not first.get("isMultiSelect"),
+    }
+
+
+def question_refusal(requested_id: str, pending_id: str, just_answered: bool = False) -> Optional[Dict[str, Any]]:
+    """None lets the answer through. A request without an id comes from an older app build."""
+    if not requested_id:
+        return None
+    if pending_id and requested_id != pending_id:
+        code = "question_changed"
+    elif not pending_id or just_answered:
+        code = "question_not_pending"
+    else:
+        return None
+    return {"ok": False, "error": QUESTION_REFUSALS[code], "code": code}
 
 
 def clean_user_prompt_text(raw: str) -> str:
@@ -1756,7 +1806,10 @@ class AgyTranscriptInspector:
                                         }
                                     )
                     if step_questions:
-                        pending_questions = step_questions
+                        pending_questions = attach_question_id(
+                            antigravity_question_id(chat_id, obj.get("step_index"), step_questions),
+                            step_questions,
+                        )
                     elif obj.get("tool_calls"):
                         pending_questions = []
 
@@ -2478,6 +2531,7 @@ class AgySessionManager:
         self.inspector = inspector
         self._on_state_change = on_state_change
         self.sessions: Dict[str, LiveAgySession] = {}
+        self._answered_question_ts: Dict[str, float] = {}
         self._models_cache: Tuple[float, List[Dict[str, Any]]] = (0.0, list(FALLBACK_MODELS))
         self._account_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
         saved_model = self.store.get_setting("current_model", self.cfg.default_model)
@@ -3075,12 +3129,28 @@ class AgySessionManager:
         project_id: str,
         answers: List[Dict[str, Any]],
         action: str = "submit",
+        question_id: str = "",
     ) -> Dict[str, Any]:
         session = self.sessions.get(chat_id)
         questions = list(session.pending_questions) if session else []
         if not questions:
             inspected = self.inspector.read_transcript_stream(chat_id, limit=6)
             questions = inspected.get("pendingQuestions") or []
+
+        if question_id:
+            now = time.time()
+            self._answered_question_ts = {
+                k: ts for k, ts in self._answered_question_ts.items() if now - ts < ANSWERED_QUESTION_HOLD_SEC
+            }
+            refusal = question_refusal(
+                question_id,
+                str(questions[0].get("questionId") or "") if questions else "",
+                just_answered=question_id in self._answered_question_ts,
+            )
+            if refusal:
+                return refusal
+            # Taken before the first await, so a second tap cannot slip in while this one is sent.
+            self._answered_question_ts[question_id] = now
 
         if action == "skip":
             reply_text = "Skip the question and proceed with your recommended default."
@@ -3108,7 +3178,13 @@ class AgySessionManager:
 
         if session:
             session.pending_questions = []
-        return await self.send_message(chat_id=chat_id, text=reply_text, project_id=project_id, force_send=True)
+        res = await self.send_message(chat_id=chat_id, text=reply_text, project_id=project_id, force_send=True)
+        if question_id and not res.get("ok"):
+            # Nothing reached the agent, so the person can answer the same question again.
+            self._answered_question_ts.pop(question_id, None)
+            if session and not session.pending_questions:
+                session.pending_questions = questions
+        return res
 
     async def stop_chat(self, chat_id: str) -> Dict[str, Any]:
         session = self.sessions.get(chat_id)
@@ -3240,7 +3316,9 @@ class AgySessionManager:
                                     }
                                 ]
                             if qs:
-                                session.pending_questions = qs
+                                session.pending_questions = attach_question_id(
+                                    antigravity_question_id(session.chat_id, s_idx, qs), qs
+                                )
                                 session.phase = "waitingForUser"
                                 self._notify_change(immediate=True)
                                 continue
@@ -3522,6 +3600,10 @@ class PendingClaudeControl:
     raw_suggestions: List[Dict[str, Any]]
     pending_questions: List[Dict[str, Any]]
     summary_text: str
+
+    def __post_init__(self) -> None:
+        self.question_id = claude_question_id(self.request_id, self.tool_use_id)
+        self.pending_questions = attach_question_id(self.question_id, self.pending_questions)
 
 
 @dataclass
@@ -4951,9 +5033,14 @@ class ClaudeCodeCloudManager:
         chat_id: str,
         answers: List[Dict[str, Any]],
         action: str = "submit",
+        question_id: str = "",
     ) -> Dict[str, Any]:
         cid = self.make_chat_id(self.raw_session_id(chat_id))
         session = self.sessions.get(cid)
+        pending_id = session.pending_control.question_id if (session and session.pending_control) else ""
+        refusal = question_refusal(question_id, pending_id)
+        if refusal:
+            return refusal
         if not session or not session.pending_control:
             return {"ok": False, "error": "No pending permission or question in this Claude Code session"}
 
@@ -6209,6 +6296,7 @@ class AntigravityLinuxBridge:
             active_subagents = 0
             pending_q_text = ""
             pending_q_options: List[str] = []
+            pending_q_list: List[Dict[str, Any]] = []
             error_text = ""
 
             if sess and sess.turn_active:
@@ -6217,6 +6305,7 @@ class AntigravityLinuxBridge:
                 action_icon = sess.action_icon
                 active_subagents = sess.active_subagents
                 if sess.pending_questions:
+                    pending_q_list = sess.pending_questions
                     q0 = sess.pending_questions[0]
                     pending_q_text = str(q0.get("question") or "")
                     pending_q_options = [str(o) for o in (q0.get("options") or [])]
@@ -6227,6 +6316,7 @@ class AntigravityLinuxBridge:
                 action_icon = "exclamationmark.triangle.fill"
             elif sess and sess.pending_questions:
                 phase = "waitingForUser"
+                pending_q_list = sess.pending_questions
                 q0 = sess.pending_questions[0]
                 pending_q_text = str(q0.get("question") or "")
                 pending_q_options = [str(o) for o in (q0.get("options") or [])]
@@ -6268,6 +6358,7 @@ class AntigravityLinuxBridge:
                 "lastModifiedAt": utc_now_iso(mod_ts),
                 "pendingQuestionText": pending_q_text,
                 "pendingQuestionOptions": pending_q_options,
+                **pending_question_fields(pending_q_list),
                 "errorText": error_text,
                 "isPinned": cid in pinned_ids,
                 "colorTag": colors.get(cid, ""),
@@ -6351,11 +6442,13 @@ class AntigravityLinuxBridge:
             active_subagents = len(cc_sess.active_subagent_ids) if cc_sess else 0
             pending_q_text = ""
             pending_q_options = []
+            pending_q_list = []
             error_text = ""
 
             if cc_sess and cc_sess.pending_control:
                 phase = "waitingForUser"
                 pqs = cc_sess.pending_control.pending_questions
+                pending_q_list = pqs
                 if pqs:
                     pending_q_text = str(pqs[0].get("question") or "")
                     pending_q_options = [str(o) for o in (pqs[0].get("options") or [])]
@@ -6403,6 +6496,7 @@ class AntigravityLinuxBridge:
                 "lastModifiedAt": utc_now_iso(mod_ts),
                 "pendingQuestionText": pending_q_text,
                 "pendingQuestionOptions": pending_q_options,
+                **pending_question_fields(pending_q_list),
                 "errorText": error_text,
                 "summaryText": str(cc_r.get("summary_text") or ""),
                 "actionNeededText": str(cc_r.get("action_needed_text") or ""),
@@ -7896,10 +7990,17 @@ class AntigravityLinuxBridge:
                     items = [{"optionIndices": [obj["optionIndex"]], "writeIn": "", "skip": False}]
                 elif isinstance(obj.get("writeIn"), str) and obj["writeIn"]:
                     items = [{"optionIndices": [], "writeIn": obj["writeIn"], "skip": False}]
+                question_id = str(obj.get("questionId") or "").strip()
+                has_answer = any(a.get("skip") or a.get("optionIndices") or str(a.get("writeIn") or "").strip() for a in items)
+                if question_id and ans_action == "submit" and not has_answer:
+                    # An empty submit used to fall through to an approval.
+                    return _json({"ok": False, "error": "No answer selected"}, 400, "Bad Request")
                 if is_claude_chat:
-                    res = await self.claude.answer_question(chat_id, items, ans_action)
+                    res = await self.claude.answer_question(chat_id, items, ans_action, question_id)
                 else:
-                    res = await self.sessions.answer_question(chat_id, pid, items, ans_action)
+                    res = await self.sessions.answer_question(chat_id, pid, items, ans_action, question_id)
+                if res.get("code") in QUESTION_REFUSALS:
+                    return _json(res, 409, "Conflict")
                 return _json(res, 200 if res.get("ok") else 500, "OK" if res.get("ok") else "Internal Server Error")
 
             if method == "POST" and action == "stop":

@@ -46,6 +46,7 @@ final class AntigravityMonitor: ObservableObject {
     private var errorHold: [String: ChatActivity] = [:]
     private var dismissedErrorModTimes: [String: Date] = [:]
     private var locallyRetriedAt: [String: Date] = [:]
+    private var answeredQuestionAt: [String: Date] = [:]
     private var recentlyReadAt: [String: Date] = [:]
     private var readConfirmedModTime: [String: Date] = [:]
     private var pendingDesktopReadSyncIds: Set<String> = []
@@ -1383,6 +1384,35 @@ final class AntigravityMonitor: ObservableObject {
         return result
     }
 
+    /// The prompt a chat is waiting on right now, read from the transcript rather than a snapshot.
+    struct PendingPrompt {
+        let id: String
+        let question: String
+        let options: [String]
+    }
+
+    /// How long an accepted answer blocks a repeat while the transcript still lists the question.
+    /// It expires on its own, so an answer the dialog ignored can be sent again.
+    private static let answeredQuestionHold: TimeInterval = 20
+
+    private func currentPendingPrompt(conversationId: String) -> PendingPrompt? {
+        let snapshot = activeSnapshot[conversationId]
+        func read(_ id: String) -> PendingPrompt? {
+            let dir = snapshot?.appDataDir ?? fetchChatById(id)?.chat.appDataDir
+            guard let first = readChatStreamState(conversationId: id, appDataDir: dir, limit: 1).pendingQuestions.first,
+                  let questionId = first["questionId"] as? String else { return nil }
+            return PendingPrompt(
+                id: questionId,
+                question: (first["question"] as? String) ?? "",
+                options: (first["options"] as? [String]) ?? []
+            )
+        }
+        if let own = read(conversationId) { return own }
+        // The parent row also shows a question one of its subagents asked.
+        if let owner = snapshot?.pendingQuestionOwnerId, owner != conversationId { return read(owner) }
+        return nil
+    }
+
     struct QuestionAnswerItem {
         let optionIndices: [Int]
         let writeIn: String
@@ -1394,10 +1424,29 @@ final class AntigravityMonitor: ObservableObject {
         conversationId: String,
         projectId: String,
         answers: [QuestionAnswerItem],
-        action: String = "submit"
-    ) async -> (ok: Bool, error: String?) {
+        action: String = "submit",
+        questionId: String? = nil
+    ) async -> AGYDerive.QuestionAnswerResult {
         guard !conversationId.isEmpty else {
-            return (false, "Empty conversationId")
+            return .init(ok: false, error: "Empty conversationId")
+        }
+
+        let requestedId = AGYDerive.normalizedQuestionId(questionId)
+        var expected: PendingPrompt? = nil
+        if let requestedId {
+            let pending = currentPendingPrompt(conversationId: conversationId)
+            answeredQuestionAt = answeredQuestionAt.filter { Date().timeIntervalSince($0.value) < Self.answeredQuestionHold }
+            if let refusal = AGYDerive.refusalForAnswer(
+                requestedId: requestedId,
+                pendingId: pending?.id,
+                justAnswered: answeredQuestionAt[requestedId] != nil
+            ) {
+                return .refused(refusal)
+            }
+            expected = pending
+            // Taken before the first await: clicking through the dialog lasts seconds, and a second
+            // tap in that window would land on whatever Antigravity shows next.
+            answeredQuestionAt[requestedId] = Date()
         }
 
         let resolvedProjectId = projectId.isEmpty
@@ -1409,10 +1458,14 @@ final class AntigravityMonitor: ObservableObject {
                 conversationId: conversationId,
                 projectId: resolvedProjectId,
                 answers: answers,
-                action: action
+                action: action,
+                expected: expected
             )
         }.value
 
+        if let requestedId, !result.ok {
+            answeredQuestionAt.removeValue(forKey: requestedId)
+        }
         if result.ok {
             scheduleDebouncedRefresh(delay: 0.4)
         }
@@ -5415,11 +5468,21 @@ final class AntigravityMonitor: ObservableObject {
                 let remainingTools = Array(toolCalls[completedAfterPlanner...])
                 if let askTool = remainingTools.first(where: { ($0["name"] as? String) == "ask_question" }) {
                     let truncatedFields = plannerStep["truncated_fields"] as? [String] ?? []
-                    pendingQuestions = parseAskQuestionEntries(
+                    let entries = parseAskQuestionEntries(
                         from: askTool,
                         fullTranscriptPath: fullPath,
                         stepIndex: plannerStep["step_index"] as? Int,
                         toolCallsTruncated: truncatedFields.contains("tool_calls")
+                    )
+                    pendingQuestions = AGYDerive.attachQuestionId(
+                        Self.askQuestionId(
+                            conversationId: conversationId,
+                            plannerStep: plannerStep,
+                            toolCalls: toolCalls,
+                            completedCount: completedAfterPlanner,
+                            entries: entries
+                        ),
+                        to: entries
                     )
                 }
             } else if !userInputArrivedAfter && !systemWakeupAfter && completedAfterPlanner >= toolCalls.count {
@@ -5717,6 +5780,24 @@ final class AntigravityMonitor: ObservableObject {
             ])
         }
         return normalized
+    }
+
+    /// Same inputs in the status feed and in the chat detail, so both report the same id.
+    private static func askQuestionId(
+        conversationId: String,
+        plannerStep: [String: Any],
+        toolCalls: [[String: Any]],
+        completedCount: Int,
+        entries: [[String: Any]]
+    ) -> String? {
+        let ordinal = toolCalls.indices.dropFirst(completedCount)
+            .first { (toolCalls[$0]["name"] as? String) == "ask_question" } ?? completedCount
+        return AGYDerive.antigravityQuestionId(
+            conversationId: conversationId,
+            stepIndex: plannerStep["step_index"] as? Int,
+            toolOrdinal: ordinal,
+            questions: entries
+        )
     }
 
     private func loadFullAskQuestionToolCall(from fullPath: String, stepIndex: Int) -> [String: Any]? {
@@ -8308,12 +8389,26 @@ final class AntigravityMonitor: ObservableObject {
         return (false, nil, "No reachable Antigravity page target")
     }
 
+    /// Text of the smallest element that holds the options, the header and the dialog buttons.
+    nonisolated private static let questionDialogTextJS = """
+    (() => {
+      const pick = (id) => document.querySelector('[data-testid="' + id + '"]');
+      const parts = ['ask-question-header-text', 'ask-question-option', 'ask-question-writein',
+        'interaction-continue-button', 'interaction-skip-button'].map(pick).filter(Boolean);
+      if (!parts.length) return '';
+      let node = parts[0];
+      while (node.parentElement && !parts.every((p) => node.contains(p))) node = node.parentElement;
+      return (node.innerText || node.textContent || '').slice(0, 20000);
+    })()
+    """
+
     nonisolated private static func answerPendingQuestionViaCDP(
         conversationId: String,
         projectId: String,
         answers: [QuestionAnswerItem],
-        action: String
-    ) async -> (ok: Bool, error: String?) {
+        action: String,
+        expected: PendingPrompt? = nil
+    ) async -> AGYDerive.QuestionAnswerResult {
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.timeoutIntervalForRequest = 1.5
         sessionConfig.timeoutIntervalForResource = 6.0
@@ -8324,7 +8419,7 @@ final class AntigravityMonitor: ObservableObject {
             projectId: projectId,
             session: session
         )
-        guard !windowTargets.isEmpty else { return (false, "Antigravity DevTools port not found — is Antigravity running?") }
+        guard !windowTargets.isEmpty else { return .init(ok: false, error: "Antigravity DevTools port not found. Is Antigravity running?") }
 
         for window in windowTargets {
             let wsUrl = window.wsURL
@@ -8387,6 +8482,7 @@ final class AntigravityMonitor: ObservableObject {
 
             // 2. Wait up to ~2s for the ask_question / interaction card to be visible in DOM
             var modalReady = false
+            var dialogMatches = false
             for _ in 0..<10 {
                 let check = await evalString("""
                 (() => {
@@ -8399,13 +8495,25 @@ final class AntigravityMonitor: ObservableObject {
                 """)
                 if check == "ready" {
                     modalReady = true
-                    break
+                    guard let expected else { break }
+                    let dialogText = await evalString(Self.questionDialogTextJS)
+                    dialogMatches = AGYDerive.dialogShowsQuestion(
+                        dialogText: dialogText,
+                        question: expected.question,
+                        options: expected.options,
+                        justNavigated: navStatus == "navigated"
+                    )
+                    if dialogMatches { break }
                 }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
 
+            if modalReady && expected != nil && !dialogMatches {
+                return .refused(.notVisible)
+            }
+
             guard modalReady else {
-                return (false, "Question dialog not found in Antigravity chat (may already be answered)")
+                return .init(ok: false, error: "Question dialog not found in Antigravity chat (may already be answered)")
             }
 
             // 3. Handle explicit Cancel / Skip actions
@@ -8418,7 +8526,7 @@ final class AntigravityMonitor: ObservableObject {
                   return 'ok';
                 })()
                 """)
-                return res == "ok" ? (true, nil) : (false, "Cancel button not found")
+                return res == "ok" ? .init(ok: true, error: nil) : .init(ok: false, error: "Cancel button not found")
             }
 
             if action == "skip" && answers.isEmpty {
@@ -8430,11 +8538,11 @@ final class AntigravityMonitor: ObservableObject {
                   return 'ok';
                 })()
                 """)
-                return res == "ok" ? (true, nil) : (false, "Skip button not found")
+                return res == "ok" ? .init(ok: true, error: nil) : .init(ok: false, error: "Skip button not found")
             }
 
             guard !answers.isEmpty else {
-                return (false, "No answer selected")
+                return .init(ok: false, error: "No answer selected")
             }
 
             // 4. Step through each question answer in order
@@ -8465,7 +8573,7 @@ final class AntigravityMonitor: ObservableObject {
                     })()
                     """)
                     guard focused == "ok" else {
-                        return (false, "Custom answer input field not found")
+                        return .init(ok: false, error: "Custom answer input field not found")
                     }
                     try? await Task.sleep(nanoseconds: 120_000_000)
 
@@ -8514,7 +8622,7 @@ final class AntigravityMonitor: ObservableObject {
                     """)
 
                     if selectResult == "no_options" || selectResult == "out_of_range" || selectResult.isEmpty {
-                        return (false, "Failed to select answer option in Antigravity")
+                        return .init(ok: false, error: "Failed to select answer option in Antigravity")
                     }
 
                     var isMulti = false
@@ -8548,16 +8656,16 @@ final class AntigravityMonitor: ObservableObject {
                     })()
                     """)
                     if submitRes == "disabled" {
-                        return (false, "Submit button is disabled")
+                        return .init(ok: false, error: "Submit button is disabled")
                     }
                     try? await Task.sleep(nanoseconds: 280_000_000)
                 }
             }
 
-            return (true, nil)
+            return .init(ok: true, error: nil)
         }
 
-        return (false, "No reachable Antigravity page target")
+        return .init(ok: false, error: "No reachable Antigravity page target")
     }
 
     /// Sets (or toggles when `pinned == nil`) the pinned state of a conversation via Antigravity's
@@ -9670,6 +9778,9 @@ final class AntigravityMonitor: ObservableObject {
             let actionIcon: String
             var pendingQuestionText: String? = nil
             var pendingQuestionOptions: [String] = []
+            var pendingQuestionId: String? = nil
+            var pendingQuestionOwnerId: String? = nil
+            var pendingQuestionSingleChoice = false
 
             if isDirectRunning && transcriptInfo.phase == .waitingForUser {
                 phase = .waitingForUser
@@ -9677,12 +9788,17 @@ final class AntigravityMonitor: ObservableObject {
                 actionIcon = transcriptInfo.actionIcon
                 pendingQuestionText = transcriptInfo.pendingQuestionText
                 pendingQuestionOptions = transcriptInfo.pendingQuestionOptions
+                pendingQuestionId = transcriptInfo.pendingQuestionId
+                pendingQuestionSingleChoice = transcriptInfo.pendingQuestionSingleChoice
             } else if let waitingSub = activeSubs.first(where: { $0.info.phase == .waitingForUser }) {
                 phase = .waitingForUser
                 actionText = waitingSub.info.actionText
                 actionIcon = waitingSub.info.actionIcon
                 pendingQuestionText = waitingSub.info.pendingQuestionText
                 pendingQuestionOptions = waitingSub.info.pendingQuestionOptions
+                pendingQuestionId = waitingSub.info.pendingQuestionId
+                pendingQuestionOwnerId = waitingSub.row.id
+                pendingQuestionSingleChoice = waitingSub.info.pendingQuestionSingleChoice
             } else if isDirectRunning {
                 phase = .running
                 actionText = transcriptInfo.actionText
@@ -9742,7 +9858,10 @@ final class AntigravityMonitor: ObservableObject {
                 lastModifiedAt: latestMod,
                 appDataDir: dataDir,
                 pendingQuestionText: phase == .waitingForUser ? pendingQuestionText : nil,
-                pendingQuestionOptions: phase == .waitingForUser ? pendingQuestionOptions : []
+                pendingQuestionOptions: phase == .waitingForUser ? pendingQuestionOptions : [],
+                pendingQuestionId: phase == .waitingForUser ? pendingQuestionId : nil,
+                pendingQuestionOwnerId: phase == .waitingForUser ? pendingQuestionOwnerId : nil,
+                pendingQuestionSingleChoice: phase == .waitingForUser && pendingQuestionSingleChoice
             ))
         }
 
@@ -9954,6 +10073,8 @@ final class AntigravityMonitor: ObservableObject {
         var fallbackTitle: String? = nil
         var pendingQuestionText: String? = nil
         var pendingQuestionOptions: [String] = []
+        var pendingQuestionId: String? = nil
+        var pendingQuestionSingleChoice = false
         var latestStepIndex: Int? = nil
         var transcriptModifiedAt: Date? = nil
         var latestThinking: String = ""
@@ -10284,6 +10405,14 @@ final class AntigravityMonitor: ObservableObject {
                     if let opts = entries.first?["options"] as? [String], !opts.isEmpty {
                         result.pendingQuestionOptions = opts
                     }
+                    result.pendingQuestionId = Self.askQuestionId(
+                        conversationId: conversationId,
+                        plannerStep: plannerStep,
+                        toolCalls: toolCalls,
+                        completedCount: completedAfterPlanner,
+                        entries: entries
+                    )
+                    result.pendingQuestionSingleChoice = AGYDerive.isSingleChoicePrompt(entries)
                 } else {
                     let currentTool = toolCalls[completedAfterPlanner]
                     let formatted = formatToolCall(currentTool)

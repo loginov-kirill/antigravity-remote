@@ -477,6 +477,7 @@ final class CloudFleetMonitor: ObservableObject {
 
         let pendingQ = ((dict["pendingQuestionText"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingOpts = (dict["pendingQuestionOptions"] as? [String]) ?? []
+        let pendingId = AGYDerive.normalizedQuestionId(dict["questionId"] as? String)
         let errText = ((dict["errorText"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let colorTag = ChatColorTag.normalized(dict["colorTag"] as? String)
         let isPinned = (dict["isPinned"] as? Bool) ?? false
@@ -498,6 +499,8 @@ final class CloudFleetMonitor: ObservableObject {
             appDataDir: "",
             pendingQuestionText: pendingQ.isEmpty ? nil : pendingQ,
             pendingQuestionOptions: pendingOpts,
+            pendingQuestionId: pendingId,
+            pendingQuestionSingleChoice: (dict["pendingQuestionSingleChoice"] as? Bool) ?? false,
             errorText: errText.isEmpty ? nil : errText,
             summaryText: rawSummary.isEmpty ? nil : rawSummary,
             actionNeededText: rawAction.isEmpty ? nil : rawAction,
@@ -619,19 +622,42 @@ final class CloudFleetMonitor: ObservableObject {
         rawChatId: String,
         projectId: String,
         optionIndices: [Int],
-        writeIn: String
-    ) async -> (ok: Bool, error: String?) {
+        writeIn: String,
+        action: String = "submit",
+        questionId: String? = nil
+    ) async -> AGYDerive.QuestionAnswerResult {
+        let isSkip = action == "skip"
         let answerItem: [String: Any] = [
-            "optionIndices": optionIndices,
-            "writeIn": writeIn,
-            "skip": false
+            "optionIndices": isSkip ? [] : optionIndices,
+            "writeIn": isSkip ? "" : writeIn,
+            "skip": isSkip
         ]
-        let payload: [String: Any] = [
+        return await forwardAnswer(
+            rawChatId: rawChatId,
+            projectId: projectId,
+            answers: [answerItem],
+            action: action,
+            questionId: questionId
+        )
+    }
+
+    /// Passes the answers through untouched, so a skip stays a skip and the cloud bridge checks the id.
+    func forwardAnswer(
+        rawChatId: String,
+        projectId: String,
+        answers: [[String: Any]],
+        action: String,
+        questionId: String?
+    ) async -> AGYDerive.QuestionAnswerResult {
+        var payload: [String: Any] = [
             "projectId": projectId,
-            "action": "submit",
-            "answers": [answerItem]
+            "action": action,
+            "answers": answers
         ]
-        let res = await postJSON(path: "/api/chat/\(Self.encodePathSegment(rawChatId))/answer", body: payload)
+        if let questionId = AGYDerive.normalizedQuestionId(questionId) {
+            payload["questionId"] = questionId
+        }
+        let res = await postJSONWithCode(path: "/api/chat/\(Self.encodePathSegment(rawChatId))/answer", body: payload)
         if res.ok {
             locallyDismissedStampById.removeValue(forKey: rawChatId)
             Task { await refreshNow() }
@@ -697,9 +723,14 @@ final class CloudFleetMonitor: ObservableObject {
     }
 
     private func postJSON(path: String, body: [String: Any]) async -> (ok: Bool, error: String?) {
+        let res = await postJSONWithCode(path: path, body: body)
+        return (res.ok, res.error)
+    }
+
+    private func postJSONWithCode(path: String, body: [String: Any]) async -> AGYDerive.QuestionAnswerResult {
         guard let creds = currentEndpointCredentials(),
               let url = URL(string: "\(creds.baseURL)\(path)") else {
-            return (false, "Cloud 24/7 endpoint is not configured")
+            return .init(ok: false, error: "Cloud 24/7 endpoint is not configured")
         }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 8.0
@@ -717,12 +748,12 @@ final class CloudFleetMonitor: ObservableObject {
             let (data, resp) = try await session.data(for: req)
             let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), (obj["ok"] as? Bool) == true {
-                return (true, nil)
+                return .init(ok: true, error: nil)
             }
             let err = (obj["error"] as? String) ?? "Cloud request failed"
-            return (false, err)
+            return .init(ok: false, error: err, code: obj["code"] as? String)
         } catch {
-            return (false, error.localizedDescription)
+            return .init(ok: false, error: error.localizedDescription)
         }
     }
 }

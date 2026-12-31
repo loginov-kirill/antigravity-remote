@@ -17,5 +17,6 @@ InjectedScriptTests.run()
 BridgeRequestTests.run()
 PodLinkTests.run()
 SessionSupervisorTests.run()
+QuestionIdentityTests.run()
 
 TestRunner.summarize()

@@ -58,6 +58,11 @@
 		C80000402000000000000001 /* PairingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000400000000000000001 /* PairingLink.swift */; };
 		C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000500000000000000001 /* ServerSnapshotOrder.swift */; };
 		C80000602000000000000001 /* PairingConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000600000000000000001 /* PairingConfirmation.swift */; };
+		AA0000400000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
+		AA0000410000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
+		AA0000420000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
+		AA0000430000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
+		AA0000440000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -173,6 +178,7 @@
 		C70000400000000000000001 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
+		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -244,6 +250,7 @@
 				C70000300000000000000001 /* SendDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
 				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
+				BB0000400000000000000001 /* QuestionApproval.swift */,
 			);
 			path = Logic;
 			sourceTree = "<group>";
@@ -504,6 +511,7 @@
 				AA0000020000000000000001 /* Models.swift in Sources */,
 				AA0000030000000000000001 /* BridgeClient.swift in Sources */,
 				AA0000320000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000400000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000040000000000000001 /* ContentView.swift in Sources */,
 				AA0000050000000000000001 /* ChatDetailView.swift in Sources */,
 				AA0000060000000000000001 /* SettingsView.swift in Sources */,
@@ -521,6 +529,7 @@
 				AA0000110000000000000001 /* AntigravityRemoteApp.swift in Sources */,
 				AA0000120000000000000001 /* Models.swift in Sources */,
 				AA0000230000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000410000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000130000000000000001 /* iOSBridgeClient.swift in Sources */,
 				AA0000140000000000000001 /* iOSContentView.swift in Sources */,
 				AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */,
@@ -543,6 +552,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000250000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000420000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000200000000000000001 /* AntigravityLiveActivityWidget.swift in Sources */,
 				AA0000260000000000000001 /* AntigravityHomeWidgets.swift in Sources */,
 				AA0000210000000000000001 /* AntigravityLiveActivity.swift in Sources */,
@@ -557,6 +567,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000280000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000430000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000270000000000000001 /* ShareViewController.swift in Sources */,
 				C80000104000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */,
@@ -569,6 +580,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000340000000000000001 /* SharedBridgeStore.swift in Sources */,
+				AA0000440000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000330000000000000001 /* AntigravityWatchWidgets.swift in Sources */,
 				C80000105000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000205000000000000001 /* BridgeRequestSignature.swift in Sources */,

@@ -2166,12 +2166,12 @@ final class WatchBridgeServer {
                     var pendingQs: [[String: Any]] = []
                     if let cItem = cloudChat, cItem.phase == .waitingForUser,
                        let qText = cItem.pendingQuestionText, !qText.isEmpty {
-                        pendingQs.append([
+                        pendingQs = AGYDerive.attachQuestionId(cItem.pendingQuestionId, to: [[
                             "index": 0,
                             "question": qText,
                             "isMultiSelect": false,
                             "options": cItem.pendingQuestionOptions
-                        ])
+                        ]])
                     }
                     var payload: [String: Any] = [
                         "ok": true,
@@ -2216,18 +2216,19 @@ final class WatchBridgeServer {
                 if req.method == "POST" && action == "answer" {
                     let obj = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
                     let projectId = (obj["projectId"] as? String) ?? cloudChat?.projectId ?? ""
-                    let firstAns = (obj["answers"] as? [[String: Any]])?.first
-                    let indices = (firstAns?["optionIndices"] as? [Int]) ?? ((obj["optionIndex"] as? Int).map { [$0] } ?? [])
-                    let writeIn = (firstAns?["writeIn"] as? String) ?? (obj["writeIn"] as? String) ?? ""
-                    let res = await cloud.answerPendingQuestion(
+                    let answers = (obj["answers"] as? [[String: Any]]) ?? [[
+                        "optionIndices": (obj["optionIndex"] as? Int).map { [$0] } ?? [],
+                        "writeIn": (obj["writeIn"] as? String) ?? "",
+                        "skip": false
+                    ]]
+                    let res = await cloud.forwardAnswer(
                         rawChatId: rawCloudId,
                         projectId: projectId,
-                        optionIndices: indices,
-                        writeIn: writeIn
+                        answers: answers,
+                        action: (obj["action"] as? String) ?? "submit",
+                        questionId: obj["questionId"] as? String
                     )
-                    return res.ok
-                        ? .json(["ok": true, "chatId": chatId])
-                        : .json(["ok": false, "error": res.error ?? "Failed to answer Cloud prompt"], statusCode: 500, statusText: "Internal Server Error")
+                    return Self.answerResponse(res, chatId: chatId)
                 }
 
                 if req.method == "POST" && (action == "send" || action == "send-queued") {
@@ -2422,22 +2423,31 @@ final class WatchBridgeServer {
                     items.append(.init(optionIndices: [], writeIn: writeIn, skip: false))
                 }
 
-                let res: (ok: Bool, error: String?)
+                let questionId = AGYDerive.normalizedQuestionId(obj["questionId"] as? String)
+                let hasAnswer = items.contains { $0.skip || !$0.optionIndices.isEmpty || !$0.writeIn.isEmpty }
+                if questionId != nil && answerAction == "submit" && !hasAnswer {
+                    // An empty submit used to fall through to option 0, which is an approval.
+                    return .json(["ok": false, "error": "No answer selected"], statusCode: 400, statusText: "Bad Request")
+                }
+
+                let res: AGYDerive.QuestionAnswerResult
                 if isClaudeChat {
-                    res = ClaudeCodeMonitor.shared.answerPendingQuestion(chatId: chatId, answers: items, action: answerAction)
+                    res = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                        chatId: chatId,
+                        answers: items,
+                        action: answerAction,
+                        questionId: questionId
+                    )
                 } else {
                     res = await monitor.answerPendingQuestion(
                         conversationId: chatId,
                         projectId: projectId,
                         answers: items,
-                        action: answerAction
+                        action: answerAction,
+                        questionId: questionId
                     )
                 }
-                if res.ok {
-                    return .json(["ok": true, "chatId": chatId])
-                } else {
-                    return .json(["ok": false, "error": res.error ?? "Failed to send answer"], statusCode: 500, statusText: "Internal Server Error")
-                }
+                return Self.answerResponse(res, chatId: chatId)
             }
 
             // POST /api/chat/{id}/send
@@ -2537,7 +2547,7 @@ final class WatchBridgeServer {
                     ? (ClaudeCodeMonitor.shared.items.first(where: { $0.id == chatId })?.phase == .waitingForUser)
                     : (monitor.items.first(where: { $0.id == chatId })?.phase == .waitingForUser)
                 if isWaiting {
-                    let ansRes: (ok: Bool, error: String?)
+                    let ansRes: AGYDerive.QuestionAnswerResult
                     if isClaudeChat {
                         ansRes = ClaudeCodeMonitor.shared.answerPendingQuestion(
                             chatId: chatId,
@@ -2986,6 +2996,18 @@ final class WatchBridgeServer {
         ])
     }
 
+    /// 409 with a `code` means the bridge refused before touching the agent.
+    private static func answerResponse(_ res: AGYDerive.QuestionAnswerResult, chatId: String) -> HTTPResponse {
+        if res.ok {
+            return .json(["ok": true, "chatId": chatId])
+        }
+        let error = res.error ?? "Failed to send answer"
+        if let code = res.code {
+            return .json(["ok": false, "error": error, "code": code], statusCode: 409, statusText: "Conflict")
+        }
+        return .json(["ok": false, "error": error], statusCode: 500, statusText: "Internal Server Error")
+    }
+
     @MainActor
     private func serializeChat(_ chat: ChatActivity, isRecentIdle: Bool, iso: ISO8601DateFormatter, pinnedIds: Set<String> = []) -> [String: Any] {
         let phaseStr: String
@@ -3003,6 +3025,8 @@ final class WatchBridgeServer {
         let resolvedColor = chat.colorTag ?? AntigravityMonitor.shared.colorTag(for: chat.id) ?? ""
         let resolvedDone = chat.isDone || AntigravityMonitor.shared.isChatDone(for: chat.id)
         let isClaude = chat.isClaudeCode || ClaudeCodeMonitor.isClaudeChatId(chat.id)
+        // A crashed agent also waits for the person, and nothing there can be approved.
+        let hasQuestion = !isRecentIdle && chat.phase == .waitingForUser && !chat.hasError
 
         return [
             "id": chat.id,
@@ -3018,6 +3042,9 @@ final class WatchBridgeServer {
             "startedAt": chat.startedAt.map { iso.string(from: $0) } ?? "",
             "lastModifiedAt": iso.string(from: chat.lastModifiedAt),
             "pendingQuestionText": chat.pendingQuestionText ?? "",
+            "questionId": hasQuestion ? (chat.pendingQuestionId ?? "") : "",
+            "pendingQuestionOptions": hasQuestion ? chat.pendingQuestionOptions : [String](),
+            "pendingQuestionSingleChoice": hasQuestion && chat.pendingQuestionSingleChoice,
             "errorText": chat.errorText ?? "",
             "summaryText": chat.summaryText ?? "",
             "actionNeededText": chat.actionNeededText ?? "",
