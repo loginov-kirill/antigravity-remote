@@ -1,5 +1,8 @@
-name: Build macOS & iOS Targets
+name: Tests
 
+# The quick suites, on every push. The macOS build lives in apple.yml and only
+# runs when Swift code changes, so a wording fix never waits for a Mac runner
+# and never cancels a build that is still checking real code.
 on:
   push:
     branches: [main]
@@ -7,10 +10,13 @@ on:
     branches: [main]
 
 # A push lands here several times an hour. Without this, every superseded run
-# keeps holding a scarce macOS arm64 runner slot (or keeps queueing for one).
+# keeps holding a runner slot (or keeps queueing for one).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 defaults:
   run:
@@ -41,62 +47,31 @@ jobs:
       - name: cloud-hetzner unit tests
         run: python3 -m unittest discover -s cloud-hetzner/tests -v
 
-  # One job, not two. The hosted macOS arm64 pool frequently hands out a single
-  # runner per push and then starves the second with "The job was not acquired
-  # by Runner of type hosted", which failed main for a queue problem rather than
-  # for anything in the code. Building the HUD and the three app targets in the
-  # same job halves the runner demand and costs a few serial minutes instead.
-  build-apple-targets:
-    name: macOS HUD, iOS App, Widgets, Share Extension & watchOS (Swift)
-    runs-on: macos-15
-    timeout-minutes: 60
+  cockpit:
+    name: Web Cockpit (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agent-pod
     steps:
       - uses: actions/checkout@v7
-      # Runs before the full app build: it compiles only the pure-logic sources plus the test
-      # files, so a broken derivation fails in seconds instead of after the whole-module -O build.
-      # Deliberately a step in this job, not a job of its own: hosted macOS arm64 runners are scarce.
-      - name: Pure-logic test suite (Swift)
-        working-directory: antigravity-hud
-        run: make test
-      - name: Compile AntigravityHUD.app
-        working-directory: antigravity-hud
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent-pod/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit and API tests
+        env:
+          POD_HOME: ${{ runner.temp }}/pod-test-home
         run: |
-          make clean
-          make
-          test -x bin/AntigravityHUD.app/Contents/MacOS/AntigravityHUD
-      - name: Typecheck & Build AntigravityRemote (iOS Simulator)
-        run: |
-          # Never pipe xcodebuild into `tail`. A type-check failure prints its
-          # diagnostics thousands of lines before the summary, so the tail kept
-          # only "BUILD FAILED" and the real error never reached the log.
-          if ! xcodebuild \
-            -project antigravity-watch/AntigravityWatch.xcodeproj \
-            -scheme AntigravityRemote \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            build > /tmp/ios-build.log 2>&1; then
-            echo "=== diagnostics ==="
-            grep -nE "error:|unable to type-check|Segmentation fault|failed with" /tmp/ios-build.log | head -n 80
-            echo "=== tail ==="
-            tail -n 60 /tmp/ios-build.log
-            exit 1
-          fi
-          tail -n 3 /tmp/ios-build.log
-      - name: Typecheck & Build AntigravityWatch (watchOS Simulator)
-        run: |
-          # Never pipe xcodebuild into `tail`. A type-check failure prints its
-          # diagnostics thousands of lines before the summary, so the tail kept
-          # only "BUILD FAILED" and the real error never reached the log.
-          if ! xcodebuild \
-            -project antigravity-watch/AntigravityWatch.xcodeproj \
-            -scheme AntigravityWatch \
-            -destination 'generic/platform=watchOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            build > /tmp/watch-build.log 2>&1; then
-            echo "=== diagnostics ==="
-            grep -nE "error:|unable to type-check|Segmentation fault|failed with" /tmp/watch-build.log | head -n 80
-            echo "=== tail ==="
-            tail -n 60 /tmp/watch-build.log
-            exit 1
-          fi
-          tail -n 3 /tmp/watch-build.log
+          # The git tests create real repositories and commit to them.
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+          npm test
+      - name: Build the web app
+        run: npm run build

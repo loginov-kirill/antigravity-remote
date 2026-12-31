@@ -5,7 +5,7 @@
   <p><strong>Native iOS, Apple Watch, Dynamic Island &amp; macOS Notch Mission Control for Google Antigravity and Claude Code</strong></p>
 
   <p>
-    <a href="https://github.com/loginov-kirill/antigravity-remote/actions"><img src="https://img.shields.io/github/actions/workflow/status/loginov-kirill/antigravity-remote/ci.yml?branch=main&label=macOS%20%2B%20iOS%20Build" alt="Build Status" /></a>
+    <a href="https://github.com/loginov-kirill/antigravity-remote/actions"><img src="https://img.shields.io/github/actions/workflow/status/loginov-kirill/antigravity-remote/apple.yml?branch=main&label=macOS%20%2B%20iOS%20Build" alt="Build Status" /></a>
     <img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift" />
     <img src="https://img.shields.io/badge/Platforms-iOS%2017%2B%20%7C%20watchOS%2010%2B%20%7C%20macOS%2014%2B%20(Apple%20Silicon)-0A84FF?logo=apple&logoColor=white" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E" alt="MIT License" /></a>

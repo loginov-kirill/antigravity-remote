@@ -39,21 +39,16 @@ empty, because an empty section means nobody wrote down what shipped.
 gh run list --branch main --limit 5
 ```
 
-All three jobs in `.github/workflows/ci.yml` have to pass on the exact commit
-you are about to tag:
+Both workflows have to be green for the commit you are about to tag:
 
-- **Harness Doctor, Cloud Sync & Cloud Ops (Python)** on `ubuntu-latest`. This
-  is the only job guaranteed to report within a minute, and it is the one you
-  can reproduce locally with `make test-python`. Run that before pushing.
-- **macOS HUD & Bridge (Swift)** on `macos-15`, a clean `make clean && make` in
-  `antigravity-hud`.
-- **iOS App, Widgets, Share Extension & watchOS** on `macos-15`, a simulator
-  build of both schemes.
-
-A local green build does not prove the macOS jobs are green: the hosted runners
-carry an older Swift toolchain than a current Mac, so type-inference and
-concurrency diagnostics that pass locally can still fail there. Always read the
-run, never assume it.
+- **Tests** (`ci.yml`), on `ubuntu-latest`, on every push: the Python suites
+  (`make test-python` locally) and the web cockpit's typecheck, tests and build
+  (`make pod-test` and `make pod-build`).
+- **Build macOS & iOS Targets** (`apple.yml`), on `macos-15`, only when Swift
+  code, its workflow or the cockpit's Mac shell changed: the Swift logic tests,
+  the HUD, the iOS app with its extensions, and the watch app. If the last
+  commits touched only docs or the cockpit, the newest run belongs to an older
+  commit. Start one for the exact commit with `gh workflow run apple.yml`.
 
 ### 3. Dry run the bump
 

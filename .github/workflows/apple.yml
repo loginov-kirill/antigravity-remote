@@ -1,0 +1,101 @@
+name: Build macOS & iOS Targets
+
+# Only when something these builds compile has changed. A separate workflow, not
+# a filter inside ci.yml: with its own concurrency group, a later push that
+# touches only docs or the cockpit cannot cancel a Swift build in progress.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'antigravity-hud/**'
+      - 'antigravity-watch/**'
+      - 'agent-pod/apps/desktop/**'
+      - '.github/workflows/apple.yml'
+      - '!**/*.md'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'antigravity-hud/**'
+      - 'antigravity-watch/**'
+      - 'agent-pod/apps/desktop/**'
+      - '.github/workflows/apple.yml'
+      - '!**/*.md'
+  workflow_dispatch:
+
+# A push lands here several times an hour. Without this, every superseded run
+# keeps holding a runner slot (or keeps queueing for one).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Without pipefail, `xcodebuild ... | tail` reports tail's exit code, so a
+    # real compile error used to leave the build step green.
+    shell: bash -euo pipefail {0}
+
+jobs:
+  # One job, not two. The hosted macOS arm64 pool frequently hands out a single
+  # runner per push and then starves the second with "The job was not acquired
+  # by Runner of type hosted", which failed main for a queue problem rather than
+  # for anything in the code. Building the HUD and the three app targets in the
+  # same job halves the runner demand and costs a few serial minutes instead.
+  build-apple-targets:
+    name: macOS HUD, iOS App, Widgets, Share Extension & watchOS (Swift)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # Runs before the full app build: it compiles only the pure-logic sources plus the test
+      # files, so a broken derivation fails in seconds instead of after the whole-module -O build.
+      # Deliberately a step in this job, not a job of its own: hosted macOS arm64 runners are scarce.
+      - name: Pure-logic test suite (Swift)
+        working-directory: antigravity-hud
+        run: make test
+      - name: Cockpit Mac shell tests (Swift)
+        run: make -C agent-pod/apps/desktop test
+      - name: Compile AntigravityHUD.app
+        working-directory: antigravity-hud
+        run: |
+          make clean
+          make
+          test -x bin/AntigravityHUD.app/Contents/MacOS/AntigravityHUD
+      - name: Typecheck & Build AntigravityRemote (iOS Simulator)
+        run: |
+          # Never pipe xcodebuild into `tail`. A type-check failure prints its
+          # diagnostics thousands of lines before the summary, so the tail kept
+          # only "BUILD FAILED" and the real error never reached the log.
+          if ! xcodebuild \
+            -project antigravity-watch/AntigravityWatch.xcodeproj \
+            -scheme AntigravityRemote \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build > /tmp/ios-build.log 2>&1; then
+            echo "=== diagnostics ==="
+            grep -nE "error:|unable to type-check|Segmentation fault|failed with" /tmp/ios-build.log | head -n 80
+            echo "=== tail ==="
+            tail -n 60 /tmp/ios-build.log
+            exit 1
+          fi
+          tail -n 3 /tmp/ios-build.log
+      - name: Typecheck & Build AntigravityWatch (watchOS Simulator)
+        run: |
+          # Never pipe xcodebuild into `tail`. A type-check failure prints its
+          # diagnostics thousands of lines before the summary, so the tail kept
+          # only "BUILD FAILED" and the real error never reached the log.
+          if ! xcodebuild \
+            -project antigravity-watch/AntigravityWatch.xcodeproj \
+            -scheme AntigravityWatch \
+            -destination 'generic/platform=watchOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build > /tmp/watch-build.log 2>&1; then
+            echo "=== diagnostics ==="
+            grep -nE "error:|unable to type-check|Segmentation fault|failed with" /tmp/watch-build.log | head -n 80
+            echo "=== tail ==="
+            tail -n 60 /tmp/watch-build.log
+            exit 1
+          fi
+          tail -n 3 /tmp/watch-build.log
