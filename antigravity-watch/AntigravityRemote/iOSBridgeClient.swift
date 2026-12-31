@@ -586,6 +586,10 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     @Published var claudeAvailable: Bool = true
     @Published var claudeCurrentModel: String = ""
     @Published var claudeAvailableModels: [WatchModelOption] = []
+    @Published private(set) var chatModels: ChatModelMemory = {
+        guard let data = UserDefaults.standard.data(forKey: ChatModelMemory.storageKey) else { return ChatModelMemory() }
+        return (try? JSONDecoder().decode(ChatModelMemory.self, from: data)) ?? ChatModelMemory()
+    }()
     @Published var claudePermissionMode: String = "auto"
     @Published var claudeSlashCommands: [WatchSlashCommand] = WatchSlashCommand.defaultClaudeBuiltIns
     @Published var isSwitchingModel = false
@@ -6535,6 +6539,16 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         engine == .claudeCode ? claudeCurrentModel : currentModel
     }
 
+    /// The chat's own model when it was started with one, the engine's default otherwise.
+    func currentModel(forChat chatId: String, engine: AgentEngine) -> String {
+        chatModels[chatId] ?? currentModel(for: engine)
+    }
+
+    func rememberModel(_ model: String, forChat chatId: String) {
+        chatModels[chatId] = model
+        UserDefaults.standard.set(try? JSONEncoder().encode(chatModels), forKey: ChatModelMemory.storageKey)
+    }
+
     func fetchSlashCommands(projectId: String? = nil, engine: AgentEngine? = nil, forceRefresh: Bool = false) async {
         let projKey = projectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cacheKey = "\(projKey)|\(engine?.rawValue ?? "both")"
@@ -6780,8 +6794,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             "projectId": projectId
         ]
         let chatEngine = AgentEngine.from(chat(byId: chatId)?.engine, chatId: chatId)
-        let defaultForEngine = (chatEngine == .claudeCode) ? claudeCurrentModel : currentModel
-        let chosenModel = (model ?? defaultForEngine).trimmingCharacters(in: .whitespacesAndNewlines)
+        let chosenModel = (model ?? currentModel(forChat: chatId, engine: chatEngine)).trimmingCharacters(in: .whitespacesAndNewlines)
         if !chosenModel.isEmpty {
             payload["model"] = chosenModel
         }
@@ -7448,8 +7461,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             qItems.append(URLQueryItem(name: "forceSend", value: "1"))
         }
         let chatEngine = AgentEngine.from(chat(byId: chatId)?.engine, chatId: chatId)
-        let defaultForEngine = (chatEngine == .claudeCode) ? claudeCurrentModel : currentModel
-        let chosenModel = (model ?? defaultForEngine).trimmingCharacters(in: .whitespacesAndNewlines)
+        let chosenModel = (model ?? currentModel(forChat: chatId, engine: chatEngine)).trimmingCharacters(in: .whitespacesAndNewlines)
         if !chosenModel.isEmpty {
             qItems.append(URLQueryItem(name: "model", value: chosenModel))
         }

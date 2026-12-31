@@ -8,7 +8,7 @@ import SafariServices
 
 // MARK: - Antigravity Dark Theme Palette (matching native Antigravity mobile aesthetic)
 
-private enum AGYTheme {
+enum AGYTheme {
     static let bg = Color(red: 0.055, green: 0.059, blue: 0.071)         // #0E0F12
     static let surface = Color(red: 0.094, green: 0.102, blue: 0.122)    // #181A1F
     static let surfaceElevated = Color(red: 0.122, green: 0.133, blue: 0.157) // #1F2228
@@ -395,7 +395,7 @@ private struct ChatSearchResultRow: View {
     }
 }
 
-private struct AGYModelChoice: Identifiable {
+struct AGYModelChoice: Identifiable {
     let id: String          // Base name in Antigravity or model slug in Claude Code
     let shortName: String   // "Neon", "Helium", "Carbon", "Fable", "Opus 1M", "Sonnet", "Haiku"
     let tag: String         // Short tier badge label
@@ -405,7 +405,7 @@ private struct AGYModelChoice: Identifiable {
     let efforts: [String]   // Exact API effort names sent to Antigravity / Claude Code
 }
 
-private func shortEffortLabel(_ effort: String) -> String {
+func shortEffortLabel(_ effort: String) -> String {
     switch effort.lowercased() {
     case "low": return "Low"
     case "medium": return "Med"
@@ -485,39 +485,20 @@ private let curatedClaudeModels: [AGYModelChoice] = [
     )
 ]
 
-private let claudePermissionChoices: [(id: String, label: String)] = [
-    ("auto", "Auto"),
-    ("bypassPermissions", "Full"),
-    ("acceptEdits", "Edits"),
-    ("plan", "Plan"),
-    ("manual", "Ask")
-]
-
-private func normalizedClaudePermissionId(_ raw: String) -> String {
-    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if clean.isEmpty || clean == "auto" { return "auto" }
-    if clean == "default" || clean == "ask" { return "manual" }
-    return clean
-}
-
-private struct ModelPickerPill: View {
-    var engine: AgentEngine = .antigravity
-    @ObservedObject var client = iOSBridgeClient.shared
-    var onError: ((String) -> Void)? = nil
-    @State private var showSheet = false
-
-    private var catalog: [AGYModelChoice] {
+extension AGYModelChoice {
+    static func catalog(for engine: AgentEngine) -> [AGYModelChoice] {
         engine == .claudeCode ? curatedClaudeModels : curatedAGYModels
     }
 
-    private var activeRawModel: String {
-        client.currentModel(for: engine).trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The name the server expects for this model at the given effort.
+    func selection(effort: String, engine: AgentEngine) -> String {
+        "\(id) \(engine == .claudeCode ? effort.lowercased() : effort)"
     }
 
-    private var parsedCurrent: (model: AGYModelChoice?, effort: String) {
-        let cur = activeRawModel
-        let lower = cur.lowercased()
-        let matchedModel = catalog.first(where: { choice in
+    /// Finds the catalog entry and the effort in a model name reported by the server or picked here.
+    static func parse(_ raw: String, engine: AgentEngine) -> (model: AGYModelChoice?, effort: String) {
+        let lower = raw.lowercased()
+        let matchedModel = catalog(for: engine).first(where: { choice in
             if lower.contains(choice.shortName.lowercased()) || lower.contains(choice.id.lowercased()) {
                 return true
             }
@@ -537,17 +518,52 @@ private struct ModelPickerPill: View {
         return (matchedModel, matchedEffort)
     }
 
-    private var pillLabel: String {
-        let parsed = parsedCurrent
-        if let m = parsed.model {
-            let effShort = parsed.effort.isEmpty ? "" : shortEffortLabel(parsed.effort)
-            return effShort.isEmpty ? m.shortName : "\(m.shortName) · \(effShort)"
+    /// Short label for a model pill, such as "Opus 1M · High".
+    static func displayName(for raw: String, engine: AgentEngine) -> String {
+        let parsed = parse(raw, engine: engine)
+        if let model = parsed.model {
+            return parsed.effort.isEmpty ? model.shortName : "\(model.shortName) · \(shortEffortLabel(parsed.effort))"
         }
-        let cur = activeRawModel
-        if cur.isEmpty {
+        if raw.isEmpty {
             return engine == .claudeCode ? "Claude Default" : "Model"
         }
-        return cur
+        return raw
+    }
+}
+
+private let claudePermissionChoices: [(id: String, label: String)] = [
+    ("auto", "Auto"),
+    ("bypassPermissions", "Full"),
+    ("acceptEdits", "Edits"),
+    ("plan", "Plan"),
+    ("manual", "Ask")
+]
+
+private func normalizedClaudePermissionId(_ raw: String) -> String {
+    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty || clean == "auto" { return "auto" }
+    if clean == "default" || clean == "ask" { return "manual" }
+    return clean
+}
+
+private struct ModelPickerPill: View {
+    var engine: AgentEngine = .antigravity
+    /// When set, the pick stays with this one chat and the default model on the Mac is not touched.
+    var chatModel: Binding<String>? = nil
+    @ObservedObject var client = iOSBridgeClient.shared
+    var onError: ((String) -> Void)? = nil
+    @State private var showSheet = false
+
+    private var activeRawModel: String {
+        activeModelName(chatModel: chatModel, engine: engine, client: client)
+    }
+
+    private var parsedCurrent: (model: AGYModelChoice?, effort: String) {
+        AGYModelChoice.parse(activeRawModel, engine: engine)
+    }
+
+    private var pillLabel: String {
+        AGYModelChoice.displayName(for: activeRawModel, engine: engine)
     }
 
     private var pillAccent: Color {
@@ -590,7 +606,7 @@ private struct ModelPickerPill: View {
         .buttonStyle(.plain)
         .disabled(client.isSwitchingModel)
         .sheet(isPresented: $showSheet) {
-            AGYModelEffortSheet(engine: engine, onError: onError)
+            AGYModelEffortSheet(engine: engine, chatModel: chatModel, onError: onError)
         }
         .onAppear {
             if activeRawModel.isEmpty && client.isConnected {
@@ -600,8 +616,15 @@ private struct ModelPickerPill: View {
     }
 }
 
+@MainActor
+private func activeModelName(chatModel: Binding<String>?, engine: AgentEngine, client: iOSBridgeClient) -> String {
+    if let picked = chatModel?.wrappedValue, !picked.isEmpty { return picked }
+    return client.currentModel(for: engine).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 private struct AGYModelEffortSheet: View {
     var engine: AgentEngine = .antigravity
+    var chatModel: Binding<String>? = nil
     @ObservedObject var client = iOSBridgeClient.shared
     @Environment(\.dismiss) private var dismiss
     var onError: ((String) -> Void)? = nil
@@ -611,7 +634,21 @@ private struct AGYModelEffortSheet: View {
     }
 
     private var activeRawLower: String {
-        client.currentModel(for: engine).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        activeModelName(chatModel: chatModel, engine: engine, client: client).lowercased()
+    }
+
+    private func pick(_ target: String) {
+        dismiss()
+        if let chatModel {
+            chatModel.wrappedValue = target
+            return
+        }
+        Task {
+            let res = await client.selectModel(target, engine: engine)
+            if !res.ok, let err = res.error {
+                onError?(err)
+            }
+        }
     }
 
     private func isModelActive(_ model: AGYModelChoice) -> Bool {
@@ -708,13 +745,7 @@ private struct AGYModelEffortSheet: View {
                         Button {
                             guard model.efforts.isEmpty else { return }
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            dismiss()
-                            Task {
-                                let res = await client.selectModel(model.id, engine: engine)
-                                if !res.ok, let err = res.error {
-                                    onError?(err)
-                                }
-                            }
+                            pick(model.id)
                         } label: {
                             HStack(spacing: 8) {
                                 ZStack {
@@ -764,16 +795,7 @@ private struct AGYModelEffortSheet: View {
                                     let selected = isActive(model: model, effort: effort)
                                     Button {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        let target = engine == .claudeCode
-                                            ? "\(model.id) \(effort.lowercased())"
-                                            : "\(model.id) \(effort)"
-                                        dismiss()
-                                        Task {
-                                            let res = await client.selectModel(target, engine: engine)
-                                            if !res.ok, let err = res.error {
-                                                onError?(err)
-                                            }
-                                        }
+                                        pick(model.selection(effort: effort, engine: engine))
                                     } label: {
                                         Text(shortEffortLabel(effort))
                                             .font(.system(size: 11, weight: selected ? .bold : .medium))
@@ -1204,6 +1226,7 @@ struct iOSContentView: View {
         let id = UUID()
         let projectId: String
         let prompt: String
+        var launchPreset: ProjectLaunchPreset? = nil
     }
 
     /// Equatable, section-namespaced row wrapper so `LazyVStack` never aliases cells across
@@ -1232,6 +1255,7 @@ struct iOSContentView: View {
     @State private var navPath: [iOSNavRoute] = []
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("isTabletSidebarHiddenV1") private var isTabletSidebarHidden = false
+    @State private var isProjectLauncherOpen = false
     @State private var deepLinkVerifyTask: Task<Void, Never>?
     @State private var showLivePreviewsHub = false
     @State private var showSettings = false
@@ -2304,7 +2328,9 @@ struct iOSContentView: View {
             .sheet(item: $newChatRequest) { request in
                 iOSNewChatSheet(
                     initialProjectId: request.projectId,
-                    initialPrompt: request.prompt
+                    initialPrompt: request.prompt,
+                    launchPreset: request.launchPreset,
+                    onCreated: request.launchPreset == nil ? nil : { client.routeToChat(chatId: $0) }
                 )
                 .onDisappear {
                     client.pendingSharedPrompt = nil
@@ -2391,7 +2417,7 @@ struct iOSContentView: View {
 
     var body: some View {
         if usesSplitLayout {
-            withLifecycle(tabletSplitRoot)
+            withLifecycle(tabletRootWithLauncher)
         } else {
             NavigationStack(path: $navPath) {
                 withLifecycle(homeRootStack)
@@ -2400,6 +2426,39 @@ struct iOSContentView: View {
                         navDestination(route)
                     }
             }
+        }
+    }
+
+    // MARK: Tablet project launcher
+
+    private var tabletRootWithLauncher: some View {
+        ZStack {
+            tabletSplitRoot
+                .accessibilityHidden(isProjectLauncherOpen)
+            TabletProjectLauncher(
+                isOpen: $isProjectLauncherOpen,
+                projects: LaunchableProject.list(from: client.projects),
+                defaultEngine: client.selectedLaunchEngine,
+                defaultModel: { client.currentModel(for: $0) },
+                onLaunch: { project, preset in
+                    newChatRequest = NewChatSheetRequest(projectId: project.id, prompt: "", launchPreset: preset)
+                }
+            )
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var projectLauncherButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                isSearchFocused = false
+                dismissKeyboard()
+                isProjectLauncherOpen = true
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 15))
+            }
+            .accessibilityLabel("New chat in a project")
         }
     }
 
@@ -2433,11 +2492,13 @@ struct iOSContentView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { tabletSidebarToggle }
+            .toolbar { projectLauncherButton }
             .navigationDestination(for: iOSNavRoute.self) { route in
                 navDestination(route)
                     // The list is already on screen, so "back" only makes sense out of Archived.
                     .navigationBarBackButtonHidden(navPath.count <= 1)
                     .toolbar { tabletSidebarToggle }
+                    .toolbar { projectLauncherButton }
             }
         }
     }
@@ -4030,6 +4091,9 @@ struct iOSNewChatSheet: View {
     let initialProjectId: String
     var initialPrompt: String = ""
     var isInstantLaunch: Bool = false
+    /// Set by the project launcher. Its engine and model apply to this chat only.
+    var launchPreset: ProjectLaunchPreset? = nil
+    var onCreated: ((String) -> Void)? = nil
     var onDismissOverride: (() -> Void)? = nil
 
     @ObservedObject var client = iOSBridgeClient.shared
@@ -4038,6 +4102,7 @@ struct iOSNewChatSheet: View {
 
     @State private var selectedProjectId: String
     @State private var selectedEngine: AgentEngine
+    @State private var presetModel: String
     @State private var promptText: String
     @State private var selectedSlashCommand: WatchSlashCommand? = nil
     @State private var isCreating = false
@@ -4057,15 +4122,20 @@ struct iOSNewChatSheet: View {
         initialProjectId: String,
         initialPrompt: String = "",
         isInstantLaunch: Bool = false,
+        launchPreset: ProjectLaunchPreset? = nil,
+        onCreated: ((String) -> Void)? = nil,
         onDismissOverride: (() -> Void)? = nil
     ) {
         self.initialProjectId = initialProjectId
         self.initialPrompt = initialPrompt
         self.isInstantLaunch = isInstantLaunch
+        self.launchPreset = launchPreset
+        self.onCreated = onCreated
         self.onDismissOverride = onDismissOverride
         let resolvedProjectId = initialProjectId.isEmpty ? "outside-of-project" : initialProjectId
         _selectedProjectId = State(initialValue: resolvedProjectId)
-        _selectedEngine = State(initialValue: iOSBridgeClient.shared.selectedLaunchEngine)
+        _selectedEngine = State(initialValue: launchPreset?.engine ?? iOSBridgeClient.shared.selectedLaunchEngine)
+        _presetModel = State(initialValue: launchPreset?.model ?? "")
         _promptText = State(initialValue: initialPrompt)
     }
 
@@ -4317,8 +4387,11 @@ struct iOSNewChatSheet: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     selectedEngine = eng
                     selectedSlashCommand = nil
+                    presetModel = ""
                     Task {
-                        await client.selectDefaultEngine(eng)
+                        if launchPreset == nil {
+                            await client.selectDefaultEngine(eng)
+                        }
                         await client.fetchSlashCommands(projectId: selectedProjectId, engine: eng)
                     }
                 } label: {
@@ -4459,7 +4532,7 @@ struct iOSNewChatSheet: View {
             Text("Model")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AGYTheme.textSecondary)
-            ModelPickerPill(engine: selectedEngine) { err in
+            ModelPickerPill(engine: selectedEngine, chatModel: launchPreset == nil ? nil : $presetModel) { err in
                 errorText = err
             }
             Spacer(minLength: 4)
@@ -4805,10 +4878,18 @@ struct iOSNewChatSheet: View {
         }
     }
 
+    private func finishCreating(chatId: String?, model: String?) {
+        guard let chatId else { return }
+        if let model { client.rememberModel(model, forChat: chatId) }
+        onCreated?(chatId)
+    }
+
     private func submitNewChat() async {
         isCreating = true
         errorText = nil
         let trimmedText = composePromptWithSlashCommand(selectedSlashCommand, text: promptText)
+        let model = presetModel.isEmpty ? nil : presetModel
+        var createdChatId: String?
 
         if !pendingAttachments.isEmpty {
             var allOK = true
@@ -4823,8 +4904,10 @@ struct iOSNewChatSheet: View {
                     caption: isLast ? trimmedText : "",
                     autoSend: isLast,
                     resetNewChat: isFirst,
+                    model: model,
                     engine: selectedEngine
                 )
+                createdChatId = res.chatId ?? createdChatId
                 if !res.ok {
                     allOK = false
                     lastErr = res.error
@@ -4840,12 +4923,14 @@ struct iOSNewChatSheet: View {
                 client.clearDraft(for: projectKey)
                 client.clearDraft(for: "__new_chat__")
                 closeSheet()
+                finishCreating(chatId: createdChatId, model: model)
             } else {
                 errorText = lastErr ?? "Failed to upload files"
             }
         } else {
-            let res = await client.createChat(projectId: selectedProjectId, text: trimmedText, engine: selectedEngine)
+            let res = await client.createChat(projectId: selectedProjectId, text: trimmedText, model: model, engine: selectedEngine)
             isCreating = false
+            createdChatId = res.chatId
             if res.ok {
                 let projectKey = iOSBridgeClient.newChatDraftKey(for: selectedProjectId)
                 selectedSlashCommand = nil
@@ -4854,6 +4939,7 @@ struct iOSNewChatSheet: View {
                 client.clearDraft(for: projectKey)
                 client.clearDraft(for: "__new_chat__")
                 closeSheet()
+                finishCreating(chatId: createdChatId, model: model)
             } else {
                 errorText = res.error ?? "Failed to create chat"
             }
@@ -5340,6 +5426,16 @@ struct iOSChatDetailView: View {
                 .readableColumn()
             }
         }
+    }
+
+    /// Only for a chat that was started with its own model. The others show and switch the default.
+    private var ownModelBinding: Binding<String>? {
+        let chatId = liveChat.id
+        guard let model = client.chatModels[chatId] else { return nil }
+        return Binding(
+            get: { client.chatModels[chatId] ?? model },
+            set: { client.rememberModel($0, forChat: chatId) }
+        )
     }
 
     @ToolbarContentBuilder
@@ -6635,7 +6731,7 @@ struct iOSChatDetailView: View {
 
                 composerSlashToggleButton
 
-                ModelPickerPill(engine: liveChat.resolvedEngine) { err in
+                ModelPickerPill(engine: liveChat.resolvedEngine, chatModel: ownModelBinding) { err in
                     bannerIsError = true
                     statusBanner = err
                 }

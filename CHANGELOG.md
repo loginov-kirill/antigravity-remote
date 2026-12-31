@@ -40,6 +40,11 @@ cloud. The phone also stops depending on the Mac being awake.
   button hides the list. Drag the border between them to resize the two. The width is
   remembered, a double tap resets it, and pulling the border far left hides the list.
   A narrow iPad window falls back to the phone layout. The iPhone stays portrait.
+- **iPad: start a chat from any screen.** A panel with your projects slides in from the
+  right edge, by a swipe or by the folder button at the top. A tap on a project opens a
+  new chat there, and the chat appears on the right as soon as it is created. Each
+  project keeps its own engine, model and effort, and such a chat stays on its model
+  without changing the default on the Mac.
 - **Claude Code chats on the phone.** Start, resume and steer a real `claude`
   session: live turns, thinking and tool calls, permission prompts,
   `AskUserQuestion` choices and plan approvals, the Claude model and effort

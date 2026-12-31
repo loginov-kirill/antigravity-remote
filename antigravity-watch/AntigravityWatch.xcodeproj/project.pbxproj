@@ -71,6 +71,8 @@
 		C80000705000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
 		C80000C02000000000000001 /* TabletSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000C00000000000000001 /* TabletSplitView.swift */; };
 		C80000B02000000000000001 /* TabletSplitWidth.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000B00000000000000001 /* TabletSplitWidth.swift */; };
+		C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000D00000000000000001 /* ProjectLaunchPreset.swift */; };
+		C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000E00000000000000001 /* TabletProjectLauncher.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -191,6 +193,8 @@
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
+		C70000D00000000000000001 /* ProjectLaunchPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLaunchPreset.swift; sourceTree = "<group>"; };
+		C70000E00000000000000001 /* TabletProjectLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletProjectLauncher.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -262,6 +266,7 @@
 				C70000300000000000000001 /* SendDelivery.swift */,
 				C7A0B0100000000000000001 /* OutboxDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
+				C70000D00000000000000001 /* ProjectLaunchPreset.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
 				C70000B00000000000000001 /* TabletSplitWidth.swift */,
 				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
@@ -327,6 +332,7 @@
 				BB0000140000000000000001 /* iOSContentView.swift */,
 				C70000C00000000000000001 /* TabletSplitView.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
+				C70000E00000000000000001 /* TabletProjectLauncher.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
 				BB0000310000000000000001 /* WalkAndTalkView.swift */,
 				BB0000170000000000000001 /* AntigravityLiveActivity.swift */,
@@ -550,6 +556,8 @@
 				AA0000130000000000000001 /* iOSBridgeClient.swift in Sources */,
 				AA0000140000000000000001 /* iOSContentView.swift in Sources */,
 				AA0000240000000000000001 /* LivePreviewsHubView.swift in Sources */,
+				C80000D02000000000000001 /* ProjectLaunchPreset.swift in Sources */,
+				C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */,
 				AA0000300000000000000001 /* AnalyticsView.swift in Sources */,
 				AA0000310000000000000001 /* WalkAndTalkView.swift in Sources */,
 				AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */,

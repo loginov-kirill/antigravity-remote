@@ -17,5 +17,6 @@ StatusDecodingTests.run()
 ApprovalTests.run()
 ProductNameTests.run()
 TabletSplitWidthTests.run()
+ProjectLaunchPresetTests.run()
 
 TestRunner.summarize()
