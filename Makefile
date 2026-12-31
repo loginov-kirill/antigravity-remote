@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-python test-swift test-apps doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-python test-swift test-apps test-page-editor doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -74,6 +74,10 @@ $(APP_TEST_BIN): $(APP_TEST_SRCS)
 # The signature vectors live with the HUD suite, both sides have to agree on them.
 test-apps: $(APP_TEST_BIN)
 	@AGY_TEST_FIXTURES="$(CURDIR)/antigravity-hud/tests/fixtures" $(APP_TEST_BIN)
+
+# The Safari page editor: geometry, dictation and the message for the code agent. Needs only node.
+test-page-editor:
+	node --test antigravity-watch/Tests/PageEditor/*.test.mjs
 
 # Everything the ubuntu CI job runs, so a local pass means the same thing.
 test-python:

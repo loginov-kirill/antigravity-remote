@@ -371,6 +371,7 @@ cmd_testflight() {
     -destination 'generic/platform=iOS' \
     -derivedDataPath "$work/dd" \
     -archivePath "$work/app.xcarchive" \
+    -allowProvisioningUpdates \
     "${xcconfig[@]}" > "$work/archive.log" 2>&1 \
     || { grep 'error:' "$work/archive.log" | head -10 >&2; die "archive failed"; }
   [ -d "$work/app.xcarchive/Products/Applications/$APP_NAME/Watch" ] || die "the archive has no Watch app"

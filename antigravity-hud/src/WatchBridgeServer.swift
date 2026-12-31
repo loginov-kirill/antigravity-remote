@@ -1337,6 +1337,20 @@ final class WatchBridgeServer {
         }
     }
 
+    private static func pageEditResponse(body: Data) async -> HTTPResponse {
+        guard body.count <= PageEditCore.maxBodyBytes,
+              let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            return .json(["ok": false, "error": "Invalid page edit"], statusCode: 400, statusText: "Bad Request")
+        }
+        switch await PageEditAgent.run(body: obj) {
+        case .done(let result):
+            return .json(result.json)
+        case .failed(let reason):
+            // 409 and not 5xx: the iPad reads a 5xx as a sleeping Mac and tries another route.
+            return .json(["ok": false, "error": reason], statusCode: 409, statusText: "Conflict")
+        }
+    }
+
     // MARK: - API Router
 
     @MainActor
@@ -1401,6 +1415,12 @@ final class WatchBridgeServer {
         // Closed to this Mac for the same reason as the pairing link: a local web page could read them.
         if req.method == "GET" && req.path.hasPrefix("/api/chrome/windows") && Self.isExternalRequest(req) {
             return await Self.chromeWindowsResponse(path: req.path)
+        }
+
+        // POST /api/ui-edit: one quick design edit for the page open in Safari on the iPad.
+        // Closed to this Mac as well: any local web page could otherwise spend tokens here.
+        if req.method == "POST" && req.path == "/api/ui-edit" && Self.isExternalRequest(req) {
+            return await Self.pageEditResponse(body: req.body)
         }
 
         // POST /api/live-activity/token (Register iOS ActivityKit APNs push-to-update token)

@@ -21,5 +21,6 @@ SessionSupervisorTests.run()
 QuestionIdentityTests.run()
 ProductNameTests.run()
 ChromeWindowListTests.run()
+PageEditTests.run()
 
 TestRunner.summarize()

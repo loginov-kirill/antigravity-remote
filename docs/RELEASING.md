@@ -14,6 +14,7 @@ tree ended up with the notch app stuck at build 1 while the phone was on build 2
 | `antigravity-watch/AntigravityRemote/Info.plist` | `CFBundleShortVersionString` | iPhone app |
 | `antigravity-watch/AntigravityWidgets/Info.plist` | `CFBundleShortVersionString` | Widgets and Live Activities |
 | `antigravity-watch/AntigravityShare/Info.plist` | `CFBundleShortVersionString` | Share extension |
+| `antigravity-watch/AntigravitySafari/Info.plist` | `CFBundleShortVersionString` | Safari page editor |
 | `antigravity-watch/AntigravityWatch/Info.plist` | `CFBundleShortVersionString` | Watch app |
 | `antigravity-watch/AntigravityWatchWidgets/Info.plist` | `CFBundleShortVersionString` | Watch complications |
 | `antigravity-hud/Info.plist` | `CFBundleShortVersionString`, `CFBundleVersion` | macOS notch app, built outside Xcode |

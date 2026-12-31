@@ -1,6 +1,6 @@
 #!/bin/bash
 # Cut a release of Agentwhistle in one command, instead of hand-editing
-# six Info.plist files and a pbxproj and hoping they agree.
+# seven Info.plist files and a pbxproj and hoping they agree.
 #
 #   ./scripts/agy-release.sh 1.1.0            dry run, prints the full diff
 #   CONFIRM=1 ./scripts/agy-release.sh 1.1.0  writes the files
@@ -8,11 +8,12 @@
 # What it touches, and nothing else:
 #   antigravity-watch/AntigravityWatch.xcodeproj/project.pbxproj
 #       MARKETING_VERSION and CURRENT_PROJECT_VERSION in both project-level
-#       build configurations. Every one of the five iOS and watchOS targets
+#       build configurations. Every one of the six iOS and watchOS targets
 #       inherits from there, which is why the targets have no copies of their
 #       own and must not grow any.
 #   antigravity-watch/{AntigravityRemote,AntigravityWidgets,AntigravityShare,
-#                      AntigravityWatch,AntigravityWatchWidgets}/Info.plist
+#                      AntigravitySafari,AntigravityWatch,
+#                      AntigravityWatchWidgets}/Info.plist
 #       CFBundleShortVersionString, which is a literal in each file.
 #       CFBundleVersion is $(CURRENT_PROJECT_VERSION) and is deliberately left
 #       alone: the pbxproj is the single source of the build number.
@@ -53,6 +54,7 @@ XCODE_PLISTS=(
   "antigravity-watch/AntigravityRemote/Info.plist"
   "antigravity-watch/AntigravityWidgets/Info.plist"
   "antigravity-watch/AntigravityShare/Info.plist"
+  "antigravity-watch/AntigravitySafari/Info.plist"
   "antigravity-watch/AntigravityWatch/Info.plist"
   "antigravity-watch/AntigravityWatchWidgets/Info.plist"
 )

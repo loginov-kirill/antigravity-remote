@@ -87,6 +87,19 @@
 		C80001502000000000000001 /* ScreenGrab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001500000000000000001 /* ScreenGrab.swift */; };
 		C80001602000000000000001 /* QuickPanelModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001600000000000000001 /* QuickPanelModel.swift */; };
 		C80001702000000000000001 /* QuickPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001700000000000000001 /* QuickPanelWindow.swift */; };
+		5AFA01000000000000000001 /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFA02000000000000000001 /* SafariWebExtensionHandler.swift */; };
+		5AFA01010000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
+		5AFA01020000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
+		5AFA01030000000000000001 /* BridgeEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000100000000000000001 /* BridgeEndpoint.swift */; };
+		5AFA01040000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
+		5AFA01050000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		5AFA01060000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
+		5AFA04000000000000000001 /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03000000000000000001 /* manifest.json */; };
+		5AFA04010000000000000001 /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03010000000000000001 /* background.js */; };
+		5AFA04020000000000000001 /* editor-core.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03020000000000000001 /* editor-core.js */; };
+		5AFA04030000000000000001 /* editor.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03030000000000000001 /* editor.js */; };
+		5AFA04040000000000000001 /* images in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03040000000000000001 /* images */; };
+		5AFA01630000000000000001 /* AntigravitySafari.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AFA02030000000000000001 /* AntigravitySafari.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -118,6 +131,13 @@
 			remoteGlobalIDString = FF0000050000000000000001;
 			remoteInfo = AntigravityWatchWidgets;
 		};
+		5AFA05000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5AFA06000000000000000001;
+			remoteInfo = AntigravitySafari;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -140,6 +160,7 @@
 			files = (
 				AA0000220000000000000001 /* AntigravityWidgets.appex in Embed Foundation Extensions */,
 				AA0000290000000000000001 /* AntigravityShare.appex in Embed Foundation Extensions */,
+				5AFA01630000000000000001 /* AntigravitySafari.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -223,6 +244,15 @@
 		C70001500000000000000001 /* ScreenGrab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenGrab.swift; sourceTree = "<group>"; };
 		C70001600000000000000001 /* QuickPanelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPanelModel.swift; sourceTree = "<group>"; };
 		C70001700000000000000001 /* QuickPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPanelWindow.swift; sourceTree = "<group>"; };
+		5AFA02000000000000000001 /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
+		5AFA02010000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5AFA02020000000000000001 /* AntigravitySafari.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravitySafari.entitlements; sourceTree = "<group>"; };
+		5AFA02030000000000000001 /* AntigravitySafari.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AntigravitySafari.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5AFA03000000000000000001 /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = manifest.json; sourceTree = "<group>"; };
+		5AFA03010000000000000001 /* background.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = background.js; sourceTree = "<group>"; };
+		5AFA03020000000000000001 /* editor-core.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "editor-core.js"; sourceTree = "<group>"; };
+		5AFA03030000000000000001 /* editor.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = editor.js; sourceTree = "<group>"; };
+		5AFA03040000000000000001 /* images */ = {isa = PBXFileReference; lastKnownFileType = folder; path = images; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -261,6 +291,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5AFA07000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -273,6 +310,7 @@
 				EE0000080000000000000001 /* AntigravityWatchWidgets */,
 				EE0000050000000000000001 /* AntigravityWidgets */,
 				EE0000070000000000000001 /* AntigravityShare */,
+				5AFA08000000000000000001 /* AntigravitySafari */,
 				EE0000030000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -350,6 +388,7 @@
 				CC0000010000000000000001 /* AntigravityWatch.app */,
 				CC0000030000000000000001 /* AntigravityWidgets.appex */,
 				CC0000040000000000000001 /* AntigravityShare.appex */,
+				5AFA02030000000000000001 /* AntigravitySafari.appex */,
 				CC0000050000000000000001 /* AntigravityWatchWidgets.appex */,
 			);
 			name = Products;
@@ -398,6 +437,29 @@
 			path = AntigravityWidgets;
 			sourceTree = "<group>";
 		};
+		5AFA08000000000000000001 /* AntigravitySafari */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA02000000000000000001 /* SafariWebExtensionHandler.swift */,
+				5AFA08010000000000000001 /* Resources */,
+				5AFA02010000000000000001 /* Info.plist */,
+				5AFA02020000000000000001 /* AntigravitySafari.entitlements */,
+			);
+			path = AntigravitySafari;
+			sourceTree = "<group>";
+		};
+		5AFA08010000000000000001 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				5AFA03000000000000000001 /* manifest.json */,
+				5AFA03010000000000000001 /* background.js */,
+				5AFA03020000000000000001 /* editor-core.js */,
+				5AFA03030000000000000001 /* editor.js */,
+				5AFA03040000000000000001 /* images */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -436,6 +498,7 @@
 				770000010000000000000001 /* PBXTargetDependency */,
 				770000020000000000000001 /* PBXTargetDependency */,
 				770000030000000000000001 /* PBXTargetDependency */,
+				5AFA05010000000000000001 /* PBXTargetDependency */,
 			);
 			name = AntigravityRemote;
 			productName = AntigravityRemote;
@@ -493,6 +556,23 @@
 			productReference = CC0000050000000000000001 /* AntigravityWatchWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		5AFA06000000000000000001 /* AntigravitySafari */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5AFA09000000000000000001 /* Build configuration list for PBXNativeTarget "AntigravitySafari" */;
+			buildPhases = (
+				5AFA07020000000000000001 /* Sources */,
+				5AFA07000000000000000001 /* Frameworks */,
+				5AFA07010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AntigravitySafari;
+			productName = AntigravitySafari;
+			productReference = 5AFA02030000000000000001 /* AntigravitySafari.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -522,6 +602,7 @@
 				FF0000050000000000000001 /* AntigravityWatchWidgets */,
 				FF0000030000000000000001 /* AntigravityWidgets */,
 				FF0000040000000000000001 /* AntigravityShare */,
+				5AFA06000000000000000001 /* AntigravitySafari */,
 			);
 		};
 /* End PBXProject section */
@@ -561,6 +642,18 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5AFA07010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5AFA04000000000000000001 /* manifest.json in Resources */,
+				5AFA04010000000000000001 /* background.js in Resources */,
+				5AFA04020000000000000001 /* editor-core.js in Resources */,
+				5AFA04030000000000000001 /* editor.js in Resources */,
+				5AFA04040000000000000001 /* images in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -676,6 +769,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5AFA07020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5AFA01000000000000000001 /* SafariWebExtensionHandler.swift in Sources */,
+				5AFA01010000000000000001 /* SharedBridgeStore.swift in Sources */,
+				5AFA01020000000000000001 /* QuestionApproval.swift in Sources */,
+				5AFA01030000000000000001 /* BridgeEndpoint.swift in Sources */,
+				5AFA01040000000000000001 /* BridgeRequestSignature.swift in Sources */,
+				5AFA01050000000000000001 /* SendDelivery.swift in Sources */,
+				5AFA01060000000000000001 /* ProductName.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -698,6 +805,11 @@
 			isa = PBXTargetDependency;
 			target = FF0000050000000000000001 /* AntigravityWatchWidgets */;
 			targetProxy = 550000040000000000000001 /* PBXContainerItemProxy */;
+		};
+		5AFA05010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5AFA06000000000000000001 /* AntigravitySafari */;
+			targetProxy = 5AFA05000000000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1004,6 +1116,60 @@
 			};
 			name = Release;
 		};
+		5AFA0A000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AntigravitySafari/AntigravitySafari.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravitySafari/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.Safari;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG SHARE_EXTENSION $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5AFA0A010000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AntigravitySafari/AntigravitySafari.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AntigravitySafari/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.solotounicorn.AntigravityRemote.Safari;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "SHARE_EXTENSION $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1057,6 +1223,15 @@
 			buildConfigurations = (
 				440000110000000000000001 /* Debug */,
 				440000120000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		5AFA09000000000000000001 /* Build configuration list for PBXNativeTarget "AntigravitySafari" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5AFA0A000000000000000001 /* Debug */,
+				5AFA0A010000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

@@ -1600,6 +1600,53 @@ public enum SharedBridgeAPI {
         return (false, nil, (obj["error"] as? String) ?? "Failed to create chat")
     }
 
+    /// Turns a recording into text without sending it to any chat.
+    public static func transcribe(audio: Data, lang: String) async -> [String: Any] {
+        var comps = URLComponents()
+        comps.path = "/api/chat/page-editor/voice"
+        comps.queryItems = [
+            URLQueryItem(name: "transcribeOnly", value: "1"),
+            URLQueryItem(name: "lang", value: lang)
+        ]
+        guard let pathAndQuery = comps.string,
+              let res = await performWithFailover(
+                pathAndQuery: pathAndQuery,
+                method: "POST",
+                contentType: "audio/mp4",
+                body: audio,
+                timeout: 24.0
+              ) else {
+            return ["ok": false, "error": "Cannot reach Mac"]
+        }
+        let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
+        if res.statusCode == 200, let text = obj["text"] as? String, !text.isEmpty { return ["ok": true, "text": text] }
+        return ["ok": false, "error": (obj["error"] as? String) ?? "Speech not recognized"]
+    }
+
+    /// One quick design edit for the page open in Safari. Runs on the Mac only, the cloud has no such route.
+    public static func editPage(payload: [String: Any]) async -> [String: Any] {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            return ["ok": false, "error": "Could not read this page"]
+        }
+        guard let res = await performWithFailover(
+            pathAndQuery: "/api/ui-edit",
+            method: "POST",
+            contentType: "application/json; charset=utf-8",
+            body: body,
+            timeout: 24.0
+        ) else {
+            return ["ok": false, "error": "Cannot reach Mac"]
+        }
+        let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
+        if res.statusCode == 200, (obj["ok"] as? Bool) == true { return obj }
+        if res.isCloud { return ["ok": false, "error": "Live edits need your Mac, wake it up and try again"] }
+        if res.statusCode == 404 {
+            return ["ok": false, "error": "Update and restart \(ProductName.notchApp) on your Mac"]
+        }
+        return ["ok": false, "error": (obj["error"] as? String) ?? "The edit failed"]
+    }
+
     public static func uploadFileToExistingChat(
         chatId: String,
         projectId: String,

@@ -42,6 +42,8 @@ jobs:
           for f in $(git ls-files '*.sh'); do bash -n "$f"; done
       - name: harness_doctor unit tests
         run: python3 -m unittest discover -s tests -p "test_*.py" -v
+      - name: Safari page editor tests
+        run: make test-page-editor
       - name: cloud-hetzner unit tests
         run: python3 -m unittest discover -s cloud-hetzner/tests -v
 

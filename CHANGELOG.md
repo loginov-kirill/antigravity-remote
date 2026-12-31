@@ -35,6 +35,14 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### iPhone
 
+- **Page editor in Safari.** A Safari extension that ships inside the app. Open your
+  site, circle an element with the Apple Pencil, say what to change and see it on the
+  page in a few seconds. Marks made while you talk land in the text as numbers. Every
+  change can be undone, one button shows the page as it was, and "Send to code" starts
+  a chat in the project that puts the approved changes into the source without
+  deploying them. Turn it on once: the puzzle button in Safari's
+  address bar, Manage Extensions. Where Safari's own dictation refuses to work, the Mac
+  writes the words down. Live edits need the Mac awake and an updated notch app.
 - **iPad: hardware keyboard.** Command-Return sends, Command-N opens a new chat and
   Command-F jumps to the search field, also from an open chat or with the list hidden.
   In a chat Return sends and Shift-Return starts a new line. In the new chat screen
