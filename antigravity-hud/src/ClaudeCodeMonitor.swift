@@ -1224,6 +1224,9 @@ final class ClaudeCodeMonitor: ObservableObject {
         return false
     }
 
+    /// Counts clicks that went to Pod first, so a slow answer never overrides a newer click.
+    private var openRequestCounter = 0
+
     func activateConversation(_ chat: ChatActivity) {
         let cid = Self.makeChatId(Self.rawSessionId(chat.id))
         locallySeenAt[cid] = Date()
@@ -1233,15 +1236,33 @@ final class ClaudeCodeMonitor: ObservableObject {
         } else if chat.id.hasPrefix("local_") {
             openSession(id: chat.id)
         } else {
-            // Open session in Terminal via `claude --resume <id>` or bring Claude Desktop forward
-            openInTerminalOrClaudeDesktop(rawSessionId: Self.rawSessionId(cid), cwd: chat.workspacePath)
+            // Pod owns these chats. Asking it takes a moment, so only the newest click may still
+            // open something when the answer arrives.
+            let rawId = Self.rawSessionId(cid)
+            let cwd = chat.workspacePath
+            openRequestCounter += 1
+            let request = openRequestCounter
+            Task { @MainActor [weak self] in
+                if await PodLink.open(claudeSessionId: rawId) { return }
+                guard let self, self.openRequestCounter == request else { return }
+                self.openInTerminalOrClaudeDesktop(rawSessionId: rawId, cwd: cwd)
+            }
         }
         scheduleRescan()
     }
 
+    /// The path from before Pod: bring Claude Desktop forward, else `claude --resume <id>` in Terminal.
     private func openInTerminalOrClaudeDesktop(rawSessionId: String, cwd: String?) {
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.claudeBundleId).first {
             app.activate()
+            return
+        }
+        // Resuming a session that is still being written gives its transcript a second writer.
+        let isLive = ClaudeCodeRuntime.shared.hasLiveProcess(rawSessionId: rawSessionId)
+            || PodLink.hasBusyProcess(claudeSessionId: rawSessionId)
+        guard PodLinkCore.target(podId: nil, hasHandler: false, isLive: isLive) == .legacy else {
+            NSSound.beep()
+            NSLog("[AGY] Not resuming Claude Code session %@ in Terminal: a live process still owns it", rawSessionId)
             return
         }
         guard let bin = ClaudeCodeRuntime.findClaudeExecutable() else { return }

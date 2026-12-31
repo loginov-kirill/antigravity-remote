@@ -35,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var isTerminating = false
     /// The last line written about the sessions, so the same counts are not logged again.
     private var loggedCounts: String?
+    /// A session link that started the app, kept until there is a window to show it in.
+    private var linkedSessionId: String?
 
     init(config: PodConfig, options: LaunchOptions, appVersion: String) {
         self.config = config
@@ -105,9 +107,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             windowController.selectSession(id)
         }
         bootstrap()
+        if let id = linkedSessionId {
+            linkedSessionId = nil
+            openSession(id)
+        }
         statusItem.logPlacement()
         hud.logPlacement()
         notifier?.logPermission()
+    }
+
+    /// `agentpod://session/<id>`, sent by the HUD. A link that starts the app arrives before
+    /// `applicationDidFinishLaunching`, when there is no window yet.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let id = urls.lazy.compactMap(DeepLink.sessionId(from:)).first else {
+            Log.info("Ignored a link that does not name a session")
+            return
+        }
+        if windowController == nil {
+            linkedSessionId = id
+        } else {
+            openSession(id)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -603,6 +603,15 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
         return box?.snapshot()
     }
 
+    /// True while a `claude` process this HUD supervises is attached to the session, even when it
+    /// sits idle between turns. `snapshot` alone also answers for sessions that already ended.
+    func hasLiveProcess(rawSessionId: String) -> Bool {
+        lock.lock()
+        let box = sessions[rawSessionId]
+        lock.unlock()
+        return box?.isProcessAlive ?? false
+    }
+
     func createAndSend(
         cwd: String,
         text: String,

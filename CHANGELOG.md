@@ -137,9 +137,19 @@ cloud. The phone also stops depending on the Mac being awake.
   modification time, a force-sent message no longer ends a turn with a
   fabricated error, and a chat stays attributed to you after a background task
   reports into it.
+- **A Claude Code chat opens in Pod.** Clicking one, or "open on Mac" from the
+  phone, shows it in the Pod window when Pod knows the chat. When Pod is not
+  running, is older than this change or does not have the chat, the click does
+  what it did before, with one exception: a session that is still working is
+  never resumed a second time in Terminal, because two processes writing one
+  transcript corrupt it. The Mac beeps instead. Setting the default
+  `openClaudeChatsInPodV1` to `false` turns the Pod step off.
 
 ### Desktop and phone cockpit (`agent-pod`)
 
+- **Other Mac apps can open a session.** Pod.app answers
+  `agentpod://session/<id>` links, also when the link is what starts it. A link
+  can only name a session to show, and anything malformed is dropped.
 - **One window for both runtimes.** The Pod cockpit moved into this repo under
   `agent-pod/`. Claude Code sessions and Antigravity conversations sit in the
   same sidebar, inbox and composer, with the same phases: working, waiting for
