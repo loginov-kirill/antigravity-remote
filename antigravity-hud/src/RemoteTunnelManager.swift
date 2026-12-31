@@ -5,7 +5,7 @@ import Network
 import Security
 
 /// Manages a zero-config Cloudflare Quick Tunnel (`cloudflared`) so the iPhone / Apple Watch
-/// app and Mobile Web Dashboard can connect securely to AntigravityHUD over the internet.
+/// app can connect securely to AntigravityHUD over the internet.
 @MainActor
 final class RemoteTunnelManager: ObservableObject {
     static let shared = RemoteTunnelManager()
@@ -260,24 +260,24 @@ final class RemoteTunnelManager: ObservableObject {
         return comps.string ?? ""
     }
 
-    /// Direct HTTPS URL with token for opening the built-in Mobile Web Dashboard in any browser.
-    var webDashboardURL: String? {
+    /// Pairing page (`PairingPage`) through the HTTPS tunnel, with the token it hands to the app.
+    private var tunnelPairingPageURL: String? {
         guard let url = state.publicURL else { return nil }
         return "\(url)/?token=\(authToken)"
     }
 
-    /// Same dashboard over plain Wi-Fi. This is what a phone can reach with the internet tunnel
+    /// Same page over plain Wi-Fi. This is what a phone can reach with the internet tunnel
     /// off, which is how a fresh install starts.
-    var lanDashboardURL: String? {
+    private var lanPairingPageURL: String? {
         guard WatchBridgeServer.shared.isRunning,
               let ip = WatchBridgeServer.localIPAddress() else { return nil }
         return "http://\(ip):\(WatchBridgeServer.shared.port)/?token=\(authToken)"
     }
 
-    /// Best dashboard URL to hand a phone camera: the HTTPS tunnel when it is up, because that
+    /// Best pairing page URL to hand a phone camera: the HTTPS tunnel when it is up, because that
     /// one also works on cellular, otherwise the LAN address.
-    var preferredDashboardURL: String? {
-        webDashboardURL ?? lanDashboardURL
+    var pairingPageURL: String? {
+        tunnelPairingPageURL ?? lanPairingPageURL
     }
 
     // MARK: - Lifecycle & Self-Healing

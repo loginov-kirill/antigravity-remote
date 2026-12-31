@@ -74,8 +74,8 @@ The phone sees the clients as status only:
 
 One Electron window cannot hold two Google sessions, so a single window with both accounts is not
 possible without patching Antigravity itself. What the HUD does instead is make the two windows
-behave like one surface: identical project and chat lists, shared sidebar power-ups (tags, done
-checkboxes, automation grouping are patched into every client's windows), and routing that keeps
+behave like one surface: identical project and chat lists, the same color labels in every client's
+windows, and routing that keeps
 each chat in the window it already lives in.
 
 ## Isolated-home profiles (fallback)

@@ -15,10 +15,8 @@ Native, ultra-lightweight macOS Mission Control (`Swift` + `SwiftUI` + `AppKit` 
 - **Local HTTP/SSE Bridge (`:17389`) & Self-Healing Cloudflare Quick Tunnel**:
   - Serves low-latency REST + Server-Sent Events (`/api/status`, `/api/events`, `/api/chat/{id}/messages`, `/api/chat/{id}/send`, `/api/chat/{id}/retry`, `/api/analytics`) with Bonjour (`_antigravity-hud._tcp`) LAN discovery.
   - Manages an automatic `cloudflared` HTTPS Quick Tunnel with `PreventUserIdleSystemSleep` assertions and AES-256-GCM (`HKDF-SHA256`) encrypted endpoint beacons (`ntfy.sh` + optional GitHub Gist) so paired iOS devices reconnect automatically when ephemeral tunnel URLs rotate.
-- **Desktop Antigravity Sidebar Enhancements (Optional)**:
-  - Per-conversation 7-color labels synced bidirectionally between Desktop and iOS (`LWW` timestamps).
-  - Automatic collapsible `Automations (N)` section for scheduled sidecar agents.
-  - Interactive list checkboxes (`1`, `2`, `3`...) for multi-selecting agent options, plus per-project last-used model & effort memory.
+- **Color Labels Inside Antigravity**:
+  - Per-conversation 7-color labels in Antigravity's sidebar and title bar, synced both ways with iOS, the Watch and Pod (`LWW` timestamps). They are drawn over DevTools, without rewriting Antigravity's code or files.
 - **Hands-Free Voice Summon ("Orbit")**:
   - Zero-idle-CPU global hotkey (`⌥ Space`) and native Apple Shortcuts / Vocal Shortcuts integration with CoreAudio built-in mic routing (preserving AirPods stereo A2DP) and phonetic project routing (`"in project <name> ..."`).
 

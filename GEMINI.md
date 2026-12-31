@@ -1,7 +1,7 @@
 # Project Rules — Antigravity Remote (`antigravity-hud` & `antigravity-watch`)
 
 ## 1. Strict English-Only UI & Codebase Policy
-All user-facing text, comments, docstrings, and documentation across every target in this repository (`antigravity-hud`, `AntigravityRemote`, `AntigravityWatch`, `AntigravityWidgets`, `AntigravityShare`, embedded mobile web dashboard, and shortcut scripts) MUST be written strictly in **English**.
+All user-facing text, comments, docstrings, and documentation across every target in this repository (`antigravity-hud`, `AntigravityRemote`, `AntigravityWatch`, `AntigravityWidgets`, `AntigravityShare`, embedded pairing page, and shortcut scripts) MUST be written strictly in **English**.
 
 ## 2. Zero Hardcoded Secrets, Team IDs, or Personal Identifiers
 - Never commit bearer tokens, GitHub Gist IDs, `ntfy.sh` private topics, Apple `DEVELOPMENT_TEAM` IDs, LAN IP addresses, or personal machine paths.

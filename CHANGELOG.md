@@ -45,7 +45,7 @@ cloud. The phone also stops depending on the Mac being awake.
   stripped out of the summary.
 - **In-chat triage.** Mark a chat done or put a colour label on it from a slim
   bar inside the chat, and the Done state now syncs last-writer-wins across
-  phone, watch, HUD and the desktop sidebar instead of being a local flag.
+  phone, watch and HUD instead of being a local flag.
 - **Dictation anywhere in the composer.** The mic stays available with text or
   files already staged, finishing a recording inserts the transcript for review
   instead of sending it, a second recording appends to the first, and a task
@@ -259,6 +259,15 @@ cloud. The phone also stops depending on the Mac being awake.
 - The automation scheduler inside the macOS HUD. It had imported a copy of every
   cockpit automation and ran it a second time, seconds apart from the original.
   Automations now live in the cockpit only.
+- The web dashboard built into the macOS HUD. The pairing link now opens a small
+  page with an "Open in the iPhone app" button, and Pod is the web cockpit. The
+  bridge no longer accepts its access key as a `?token=` query parameter.
+- Everything the HUD changed in Google Antigravity's own window except the seven
+  colour labels: the "See all" limit and inline link, compact rows, the hidden
+  top menu, the Automations group, list checkboxes, TL;DR highlighting and the
+  remembered model per project. The HUD no longer rewrites Antigravity's code,
+  so an Antigravity update can no longer send its window into a reload loop.
+  Windows changed by an earlier version are cleaned up with a single reload.
 - The separate **Today** tab on iPhone, added and then withdrawn during this
   cycle. Its useful half, the in-chat triage bar and the last-writer-wins Done
   state, stayed.

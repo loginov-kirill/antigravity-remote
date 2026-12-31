@@ -361,36 +361,6 @@ final class HUDSettings: ObservableObject {
         didSet { defaults.set(completionHoldSeconds, forKey: "completionHoldModeV2") }
     }
 
-    /// Max conversations shown per project in Antigravity sidebar before "See all (N)": 2, 3, 4, or 6 (default native)
-    @Published var sidebarMaxConvosPerProject: Int {
-        didSet { defaults.set(sidebarMaxConvosPerProject, forKey: "sidebarMaxConvosPerProject") }
-    }
-
-    /// Hide top navigation block in Antigravity sidebar (New Conversation, History, Automations, Customizations)
-    @Published var sidebarHideTopNav: Bool {
-        didSet { defaults.set(sidebarHideTopNav, forKey: "sidebarHideTopNav") }
-    }
-
-    /// Compact vertical row heights and spacing in Antigravity sidebar
-    @Published var sidebarCompactMode: Bool {
-        didSet { defaults.set(sidebarCompactMode, forKey: "sidebarCompactMode") }
-    }
-
-    /// Place "See all (N)" inline on the right side of the project header row
-    @Published var sidebarInlineSeeAll: Bool {
-        didSet { defaults.set(sidebarInlineSeeAll, forKey: "sidebarInlineSeeAll") }
-    }
-
-    /// Group automated sidecar / cron AI agent projects under a single collapsible "Automations" section in the sidebar
-    @Published var sidebarGroupAutomations: Bool {
-        didSet { defaults.set(sidebarGroupAutomations, forKey: "sidebarGroupAutomations") }
-    }
-
-    /// Show interactive multi-select checkboxes on list items inside Antigravity Desktop chat & artifacts
-    @Published var desktopListCheckboxes: Bool {
-        didSet { defaults.set(desktopListCheckboxes, forKey: "desktopListCheckboxes") }
-    }
-
     /// Prevent Mac from sleeping while any Antigravity agent is active or waiting
     @Published var preventSleepWhileActive: Bool {
         didSet { defaults.set(preventSleepWhileActive, forKey: "preventSleepWhileActive") }
@@ -602,29 +572,6 @@ final class HUDSettings: ObservableObject {
         if defaults.object(forKey: "completionHoldModeV2") == nil {
             defaults.set(-1, forKey: "completionHoldModeV2")
         }
-        if defaults.object(forKey: "sidebarMaxConvosPerProject") == nil {
-            defaults.set(2, forKey: "sidebarMaxConvosPerProject")
-        }
-        // All off on a fresh install. These rewrite Google Antigravity's own window over CDP, and
-        // someone who installed what they were told is a menu bar widget should not discover that
-        // their IDE lost its top navigation with nothing connecting cause to effect. Settings ->
-        // Sidebar turns them on. An existing install keeps whatever is already written here.
-        if defaults.object(forKey: "sidebarHideTopNav") == nil {
-            defaults.set(false, forKey: "sidebarHideTopNav")
-        }
-        if defaults.object(forKey: "sidebarCompactMode") == nil {
-            defaults.set(false, forKey: "sidebarCompactMode")
-        }
-        if defaults.object(forKey: "sidebarInlineSeeAll") == nil {
-            defaults.set(false, forKey: "sidebarInlineSeeAll")
-        }
-        if defaults.object(forKey: "sidebarGroupAutomations") == nil {
-            defaults.set(false, forKey: "sidebarGroupAutomations")
-        }
-        if defaults.object(forKey: "desktopListCheckboxes") == nil {
-            defaults.set(false, forKey: "desktopListCheckboxes")
-        }
-
         if defaults.object(forKey: "playWaitingSound") == nil {
             defaults.set(true, forKey: "playWaitingSound")
         }
@@ -724,12 +671,6 @@ final class HUDSettings: ObservableObject {
         self.waitingSoundName = defaults.string(forKey: "waitingSoundName") ?? "Ping"
         self.showBackgroundTasks = defaults.bool(forKey: "showBackgroundTasks")
         self.completionHoldSeconds = defaults.integer(forKey: "completionHoldModeV2")
-        self.sidebarMaxConvosPerProject = defaults.integer(forKey: "sidebarMaxConvosPerProject")
-        self.sidebarHideTopNav = defaults.bool(forKey: "sidebarHideTopNav")
-        self.sidebarCompactMode = defaults.bool(forKey: "sidebarCompactMode")
-        self.sidebarInlineSeeAll = defaults.bool(forKey: "sidebarInlineSeeAll")
-        self.sidebarGroupAutomations = defaults.bool(forKey: "sidebarGroupAutomations")
-        self.desktopListCheckboxes = defaults.bool(forKey: "desktopListCheckboxes")
         self.preventSleepWhileActive = defaults.bool(forKey: "preventSleepWhileActive")
         self.keepAwakeForRemoteAccess = defaults.bool(forKey: "keepAwakeForRemoteAccess")
         self.useWhisperTranscription = defaults.bool(forKey: "useWhisperTranscription")
