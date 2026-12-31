@@ -42,8 +42,16 @@ cloud. The phone also stops depending on the Mac being awake.
   its focus after sending. The on-screen keyboard and the iPhone work as before.
 - **iPad: drag and drop.** Photos and files dragged from Photos, Files or Safari onto an
   open chat or the new chat screen become attachments, with a highlight while they
-  hover. Links and selected text still land in the message field as text. Folders are
-  refused, and a file over 30 MB says so.
+  hover. Links and selected text can be dropped anywhere on the chat too, and go to the end
+  of the message. Folders are refused, and a file over 30 MB says so.
+- **iPad: extra large widget.** The Agents Dashboard has the widest iPad size with up to 8
+  chats in two columns. Chats that wait for an answer come first, then the ones at work.
+- **Widgets load again.** The rename had put the app name into a widget description in a
+  way iOS 27.2 refuses, so the whole set of widgets crashed. A test now guards those texts.
+- **Share sheet.** Existing chats can be searched, and all the ones the app knows are listed
+  instead of the first 8. A HEIC picture is converted to JPEG, which the agents can open, a
+  file that is too large or unreadable is named instead of silently left out, and up to 10
+  files go at once. The sheet is readable in light mode.
 - **iPad: rotation and a two-column layout.** The app turns with the iPad in all four
   orientations. The chat list stays on the left with the open chat next to it, and a
   button hides the list. Drag the border between them to resize the two. The width is remembered and a double tap resets it.

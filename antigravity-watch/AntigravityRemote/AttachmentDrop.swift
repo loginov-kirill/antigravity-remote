@@ -32,13 +32,13 @@ private struct AttachmentDropModifier: ViewModifier {
         content
             .overlay {
                 if let target {
-                    // For files it has to take the hit: a text field underneath would swallow a dropped
-                    // text file and paste its contents. Links and text pass through, so over the field
-                    // they still land at the cursor. The tap is a way out should the system miss an exit.
+                    // It has to take the hit: a text field underneath would swallow a dropped text file
+                    // and paste its contents, or put a link into the middle of a word, and this drop
+                    // area would never hear that the drag is over. The tap is a way out should the
+                    // system miss an exit.
                     AttachmentDropHighlight(accent: accent, target: target)
                         .contentShape(Rectangle())
                         .onTapGesture { self.target = nil }
-                        .allowsHitTesting(target == .attachment)
                         .transition(.opacity)
                 }
             }
