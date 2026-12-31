@@ -70,6 +70,8 @@ async function main(): Promise<void> {
   // The daemon only ever binds loopback. Other addresses are opt-in forwarders.
   await app.listen({ port: config.port, host: '127.0.0.1' });
   await ctx.network.start();
+  // The open port proves that no other daemon writes to this data directory.
+  void db.transcripts.repairStored();
 
   log.info(`Pod ${config.version} listening on http://127.0.0.1:${config.port}`);
   log.info(`Open paired: http://127.0.0.1:${config.port}/#token=<see "pod pair">`);
@@ -87,9 +89,11 @@ async function main(): Promise<void> {
         log.warn(`stop ${mod.name} failed`, err);
       }
     }
+    // Before anything that could hang, and again for whatever the last requests wrote.
+    await db.close();
     await ctx.network.stop();
-    db.flush();
     await app.close();
+    await db.close();
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
