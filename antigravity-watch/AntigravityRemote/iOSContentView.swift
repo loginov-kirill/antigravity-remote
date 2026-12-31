@@ -167,7 +167,7 @@ private func agyHighlightedSnippet(_ text: String, query: String) -> Text {
     return out
 }
 
-private func makeDownsampledThumbnail(from data: Data, maxPixelSize: Int = 180) -> UIImage? {
+func makeDownsampledThumbnail(from data: Data, maxPixelSize: Int = 180) -> UIImage? {
     let options: [CFString: Any] = [
         kCGImageSourceShouldCache: false
     ]
@@ -203,16 +203,33 @@ private func preparePickedPhotoAttachment(
         return (nil, "Could not load photo #\(index + 1): \(error.localizedDescription)")
     }
 
-    let contentType = item.supportedContentTypes.first
+    return await prepareMediaAttachment(data: rawData, contentType: item.supportedContentTypes.first, index: index)
+}
+
+let attachmentByteLimit = 30 * 1024 * 1024
+
+/// Shared by the photo picker and drag and drop: converts what the agents cannot open and shrinks
+/// large photos. `suggestedName` is nil for the picker, which has no names to offer.
+func prepareMediaAttachment(
+    data rawData: Data,
+    contentType: UTType?,
+    index: Int,
+    suggestedName: String? = nil
+) async -> (attachment: PendingAttachment?, error: String?) {
+    func fileName(_ fallback: String, _ ext: String) -> String {
+        guard let suggestedName else { return "\(fallback).\(ext)" }
+        return DroppedFileName.make(suggested: suggestedName, fileExtension: ext, fallback: fallback)
+    }
+
     let rawExt = (contentType?.preferredFilenameExtension ?? "jpg").lowercased()
     let isVideo = contentType?.conforms(to: .movie) == true || contentType?.conforms(to: .video) == true
     let ts = Int(Date().timeIntervalSince1970)
 
     if isVideo {
-        if rawData.count > 30 * 1024 * 1024 {
+        if rawData.count > attachmentByteLimit {
             return (nil, "Video #\(index + 1) exceeds 30 MB")
         }
-        let name = "video_\(ts)_\(index + 1).\(rawExt)"
+        let name = fileName("video_\(ts)_\(index + 1)", rawExt)
         let thumb = await Task.detached(priority: .userInitiated) {
             makeDownsampledThumbnail(from: rawData, maxPixelSize: 180)
         }.value
@@ -249,11 +266,11 @@ private func preparePickedPhotoAttachment(
         return (rawData, normalizedExt, thumb)
     }.value
 
-    if processed.data.count > 30 * 1024 * 1024 {
+    if processed.data.count > attachmentByteLimit {
         return (nil, "Photo #\(index + 1) exceeds 30 MB")
     }
 
-    let name = "photo_\(ts)_\(index + 1).\(processed.ext)"
+    let name = fileName("photo_\(ts)_\(index + 1)", processed.ext)
     return (PendingAttachment(name: name, data: processed.data, thumbnail: processed.thumb), nil)
 }
 
@@ -2388,6 +2405,12 @@ struct iOSContentView: View {
                     handlePendingGoHome()
                 }
             }
+            .focusedSceneValue(\.newChatAction, KeyboardAction(id: "new-chat") {
+                openNewChatFromKeyboard()
+            })
+            .focusedSceneValue(\.searchAction, KeyboardAction(id: "search-\(usesSplitLayout)", isEnabled: !client.showInstantNewChat) {
+                openSearchFromKeyboard()
+            })
             .onChange(of: client.pendingOpenLivePreviews) { _, shouldOpen in
                 if shouldOpen {
                     client.pendingOpenLivePreviews = false
@@ -2548,6 +2571,34 @@ struct iOSContentView: View {
             }
         }
         client.openNewChatInstantly()
+    }
+
+    private func openNewChatFromKeyboard() {
+        guard TabletKeyboard.modalDepth == 0 else { return }
+        isProjectLauncherOpen = false
+        if showSearch { closeSearch() }
+        client.openNewChatInstantly()
+    }
+
+    private func openSearchFromKeyboard() {
+        guard TabletKeyboard.modalDepth == 0 else { return }
+        isProjectLauncherOpen = false
+        // The search field lives above the chat list. Next to an open chat the list only has to be
+        // visible, in the one-column layout the chat has to step aside first.
+        let isListCovered = usesSplitLayout ? isTabletSidebarHidden : !navPath.isEmpty
+        if usesSplitLayout {
+            withAnimation(.easeInOut(duration: 0.22)) { isTabletSidebarHidden = false }
+        } else if isListCovered {
+            dismissKeyboard()
+            navPath = []
+        }
+        withAnimation(.easeOut(duration: 0.15)) {
+            showSearch = true
+        }
+        // A field cannot take focus while it is still sliding into view.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isListCovered ? 0.55 : 0.05)) {
+            if showSearch { isSearchFocused = true }
+        }
     }
 
     private func applyDeepLinkNavRoute(chatId: String) {
@@ -4357,9 +4408,28 @@ struct iOSNewChatSheet: View {
             }
     }
 
+    private var newChatWithTabletInput: some View {
+        newChatWithPickers
+            .acceptsAttachmentDrop(
+                accent: engineAccent,
+                onAttachment: { attachment in
+                    pendingAttachments.append(attachment)
+                    errorText = nil
+                },
+                onError: { message in
+                    errorText = message
+                }
+            )
+            .newChatSendAction(isEnabled: canSubmit && !isCreating) {
+                // The instant variant is part of the main screen, the other one is a sheet itself.
+                guard TabletKeyboard.modalDepth == (isInstantLaunch ? 0 : 1) else { return }
+                Task { await submitNewChat() }
+            }
+    }
+
     var body: some View {
         NavigationStack {
-            newChatWithPickers
+            newChatWithTabletInput
         }
         .alert("Microphone Access Required", isPresented: $showMicPermissionAlert) {
             Button("Open Settings") {
@@ -4658,6 +4728,14 @@ struct iOSNewChatSheet: View {
             .foregroundStyle(AGYTheme.textPrimary)
             .lineLimit(4...10)
             .focused($isInputFocused)
+            .onSubmit {
+                guard TabletKeyboard.consumeHandledReturn() else { return }
+                // The field drops its focus on its own, a moment after `onSubmit`.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    if !isCreating { isInputFocused = true }
+                }
+            }
+            .hardwareReturnInsertsLineBreak(into: $promptText, plainReturnSends: false)
             .padding(12)
             .background(AGYTheme.surface)
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(AGYTheme.border, lineWidth: 1))
@@ -5602,8 +5680,27 @@ struct iOSChatDetailView: View {
             }
     }
 
-    private var chatBodyWithSheets: some View {
+    private var chatBodyWithTabletInput: some View {
         chatBodyWithPickers
+            .acceptsAttachmentDrop(
+                accent: AGYTheme.accent,
+                onAttachment: { attachment in
+                    pendingAttachments.append(attachment)
+                    statusBanner = nil
+                },
+                onError: { message in
+                    bannerIsError = true
+                    statusBanner = message
+                }
+            )
+            .focusedSceneValue(\.chatSendAction, KeyboardAction(id: chat.id, isEnabled: canSend && !isSending) {
+                guard TabletKeyboard.modalDepth == 0 else { return }
+                triggerSendFromUI()
+            })
+    }
+
+    private var chatBodyWithSheets: some View {
+        chatBodyWithTabletInput
             .sheet(isPresented: $showArtifactsDiffSheet, onDismiss: {
                 artifactsSheetTargetChatId = nil
                 artifactsSheetInitialName = nil
@@ -6723,8 +6820,13 @@ struct iOSChatDetailView: View {
                 .focused($isComposerFocused)
                 .submitLabel(.send)
                 .onSubmit {
-                    triggerSendFromUI()
+                    if TabletKeyboard.consumeHandledReturn() {
+                        restoreComposerFocus()
+                    } else {
+                        triggerSendFromUI()
+                    }
                 }
+                .hardwareReturnInsertsLineBreak(into: $draftText, plainReturnSends: true)
 
             HStack(spacing: 8) {
                 composerAttachMenu
@@ -8466,6 +8568,13 @@ struct iOSChatDetailView: View {
         }
     }
 
+    /// A submitted field drops its focus on its own, a moment after `onSubmit`.
+    private func restoreComposerFocus() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            isComposerFocused = true
+        }
+    }
+
     private func triggerSendFromUI(forceSend: Bool = false) {
         let rawTrimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let capturedAttachments = pendingAttachments
@@ -8488,7 +8597,10 @@ struct iOSChatDetailView: View {
             forceSend: forceSend
         ) else { return }
 
-        isComposerFocused = false
+        // With a physical keyboard the next message starts right away, without reaching for the screen.
+        let sentDraft = draftText
+        let keepsFocus = TabletKeyboard.isHardwareKeyboardAttached
+        if !keepsFocus { isComposerFocused = false }
         selectedSlashCommand = nil
         selectedListItems.removeAll()
         selectingMessageIds.removeAll()
@@ -8498,8 +8610,10 @@ struct iOSChatDetailView: View {
         statusBanner = nil
         beginOptimisticThinking()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            if !self.isComposerFocused { self.draftText = "" }
+            // A field that kept its focus may already hold the start of the next message.
+            if !self.isComposerFocused || (keepsFocus && self.draftText == sentDraft) { self.draftText = "" }
         }
+        if keepsFocus { restoreComposerFocus() }
 
         Task {
             let ok = await client.sendOutboxMessage(id: outboxId)

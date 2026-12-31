@@ -671,3 +671,15 @@
   - A bridge answer of 504 makes the phone try its next route with the same `Idempotency-Key`. A send that may have arrived is therefore answered with 500 plus `mayHaveArrived`, and the ledger replays it.
   - `URLSessionWebSocketTask` drops the connection on a frame above 1 MB by default, and Pod's first frame carries its whole state. Raise `maximumMessageSize` on every new client.
   - Pod refuses bodies with unknown fields. `tests/fixtures/pod_request_bodies.json` is checked by both suites, and `make -C antigravity-hud pod-e2e` runs the real client against a second daemon.
+
+## 65. Hardware Return, Menu Commands And File Drops On iPad (`TabletKeyboardCommands.swift`, `AttachmentDrop.swift`)
+- **Symptoms:** Shift-Return sent the message instead of starting a line. The field lost its focus after Command-Return. Command-Return did nothing in the new chat sheet. A text file dropped on the message field was pasted as text and left the drop highlight on screen.
+- **Root causes:**
+  1. For a vertical `TextField` the text system delivers its own Return 100 to 200 ms after `onKeyPress`, even when the press returned `.handled`. That echo runs `onSubmit` and drops the focus. A "\n" put in through `insertText` or `replace` submits as well.
+  2. `focusedSceneValue` set inside a `.sheet` did not reach `Commands`.
+  3. A text field has its own drop interaction and wins over an `onDrop` on its container.
+- **Rules for Future Changes:**
+  - Insert a line break through the text binding, note the key press, and let `onSubmit` skip its echo (`consumeHandledReturn`).
+  - Menu commands reach screens that a sheet covers. Every keyboard action checks `TabletKeyboard.modalDepth` first.
+  - The drop highlight has to take hits and sit inside the `onDrop` area. Outside of it the drag leaves the area and the highlight flickers.
+  - `XCUIElement.typeKey` did not deliver Return or Delete to the iPad simulator. Test those keys with real HID events or on a device.

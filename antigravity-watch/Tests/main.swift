@@ -18,5 +18,6 @@ ApprovalTests.run()
 ProductNameTests.run()
 TabletSplitWidthTests.run()
 ProjectLaunchPresetTests.run()
+DroppedFileNameTests.run()
 
 TestRunner.summarize()

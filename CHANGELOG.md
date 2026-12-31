@@ -35,6 +35,15 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### iPhone
 
+- **iPad: hardware keyboard.** Command-Return sends, Command-N opens a new chat and
+  Command-F jumps to the search field, also from an open chat or with the list hidden.
+  In a chat Return sends and Shift-Return starts a new line. In the new chat screen
+  Return starts a new line and Command-Return creates the chat. The message field keeps
+  its focus after sending. The on-screen keyboard and the iPhone work as before.
+- **iPad: drag and drop.** Photos and files dragged from Photos, Files or Safari onto an
+  open chat or the new chat screen become attachments, with a highlight while they
+  hover. Links and selected text still land in the message field as text. Folders are
+  refused, and a file over 30 MB says so.
 - **iPad: rotation and a two-column layout.** The app turns with the iPad in all four
   orientations. The chat list stays on the left with the open chat next to it, and a
   button hides the list. Drag the border between them to resize the two. The width is

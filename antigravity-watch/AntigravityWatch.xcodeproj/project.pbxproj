@@ -58,6 +58,9 @@
 		C80000305000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
 		C80000402000000000000001 /* PairingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000400000000000000001 /* PairingLink.swift */; };
 		C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000500000000000000001 /* ServerSnapshotOrder.swift */; };
+		C80000802000000000000001 /* TabletKeyboardCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000800000000000000001 /* TabletKeyboardCommands.swift */; };
+		C80000902000000000000001 /* AttachmentDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000900000000000000001 /* AttachmentDrop.swift */; };
+		C80000A02000000000000001 /* DroppedFileName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000A00000000000000001 /* DroppedFileName.swift */; };
 		C80000602000000000000001 /* PairingConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000600000000000000001 /* PairingConfirmation.swift */; };
 		AA0000400000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
 		AA0000410000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
@@ -191,6 +194,9 @@
 		C70000C00000000000000001 /* TabletSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSplitView.swift; sourceTree = "<group>"; };
 		C70000B00000000000000001 /* TabletSplitWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSplitWidth.swift; sourceTree = "<group>"; };
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
+		C70000800000000000000001 /* TabletKeyboardCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletKeyboardCommands.swift; sourceTree = "<group>"; };
+		C70000900000000000000001 /* AttachmentDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentDrop.swift; sourceTree = "<group>"; };
+		C70000A00000000000000001 /* DroppedFileName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroppedFileName.swift; sourceTree = "<group>"; };
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
 		C70000D00000000000000001 /* ProjectLaunchPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLaunchPreset.swift; sourceTree = "<group>"; };
@@ -267,6 +273,7 @@
 				C7A0B0100000000000000001 /* OutboxDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
 				C70000D00000000000000001 /* ProjectLaunchPreset.swift */,
+				C70000A00000000000000001 /* DroppedFileName.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
 				C70000B00000000000000001 /* TabletSplitWidth.swift */,
 				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
@@ -329,6 +336,8 @@
 				BB0000110000000000000001 /* AntigravityRemoteApp.swift */,
 				BB0000130000000000000001 /* iOSBridgeClient.swift */,
 				C70000600000000000000001 /* PairingConfirmation.swift */,
+				C70000900000000000000001 /* AttachmentDrop.swift */,
+				C70000800000000000000001 /* TabletKeyboardCommands.swift */,
 				BB0000140000000000000001 /* iOSContentView.swift */,
 				C70000C00000000000000001 /* TabletSplitView.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
@@ -573,6 +582,9 @@
 				C80000402000000000000001 /* PairingLink.swift in Sources */,
 				C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */,
 				C80000602000000000000001 /* PairingConfirmation.swift in Sources */,
+				C80000A02000000000000001 /* DroppedFileName.swift in Sources */,
+				C80000902000000000000001 /* AttachmentDrop.swift in Sources */,
+				C80000802000000000000001 /* TabletKeyboardCommands.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

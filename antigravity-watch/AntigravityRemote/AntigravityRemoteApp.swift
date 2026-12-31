@@ -81,6 +81,7 @@ struct AntigravityRemoteApp: App {
         SharedCrashBreadcrumbRecorder.install()
         iOSBridgeClient.shared.installNotificationCenterDelegate()
         iOSBridgeClient.shared.registerBackgroundTasks()
+        TabletKeyboard.startWatchingForKeyboard()
         if #available(iOS 17.0, *) {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {
                 AntigravityShortcutsProvider.updateAppShortcutParameters()
@@ -126,6 +127,11 @@ struct AntigravityRemoteApp: App {
                         break
                     }
                 }
+        }
+        .commands {
+            if TabletKeyboard.isTablet {
+                TabletKeyboardCommands()
+            }
         }
     }
 
