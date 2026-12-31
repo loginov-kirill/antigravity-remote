@@ -256,6 +256,9 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### Removed
 
+- The automation scheduler inside the macOS HUD. It had imported a copy of every
+  cockpit automation and ran it a second time, seconds apart from the original.
+  Automations now live in the cockpit only.
 - The separate **Today** tab on iPhone, added and then withdrawn during this
   cycle. Its useful half, the in-chat triage bar and the last-writer-wins Done
   state, stayed.
