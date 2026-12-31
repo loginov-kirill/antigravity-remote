@@ -13,8 +13,8 @@ struct AntigravityWatchWidgetsBundle: WidgetBundle {
 
 @available(watchOS 10.0, *)
 struct WatchCycleStatusChatIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Status Chat on iPhone"
-    static var description = IntentDescription("Opens and cycles running, waiting, or completed chats on iPhone directly from Apple Watch.")
+    static var title: LocalizedStringResource = "Open Status Chat on Phone"
+    static var description = IntentDescription("Opens and cycles running, waiting, or completed chats on your phone directly from the watch face.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 
@@ -68,8 +68,8 @@ struct WatchCycleStatusChatIntent: AppIntent {
 
 @available(watchOS 10.0, *)
 struct WatchOpenFocusedChatIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Focused Chat on iPhone"
-    static var description = IntentDescription("Opens the currently highlighted chat on iPhone.")
+    static var title: LocalizedStringResource = "Open Focused Chat on Phone"
+    static var description = IntentDescription("Opens the currently highlighted chat on your phone.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 

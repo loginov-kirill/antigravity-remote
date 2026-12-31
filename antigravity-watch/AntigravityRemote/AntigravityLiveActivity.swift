@@ -144,8 +144,8 @@ public enum AntigravityLiveActivityStateBuilder {
 
 @available(iOS 17.0, *)
 struct CycleStatusChatLiveActivityIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Open Status Chat on iPhone"
-    static var description = IntentDescription("Opens and cycles running, waiting, or completed chats on iPhone directly from the status counter.")
+    static var title: LocalizedStringResource = "Open Status Chat"
+    static var description = IntentDescription("Opens and cycles running, waiting, or completed chats directly from the status counter.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 
@@ -209,8 +209,8 @@ struct CycleStatusChatLiveActivityIntent: LiveActivityIntent {
 
 @available(iOS 17.0, *)
 struct OpenFocusedChatLiveActivityIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Open Focused Chat on iPhone"
-    static var description = IntentDescription("Opens the currently highlighted chat on iPhone.")
+    static var title: LocalizedStringResource = "Open Focused Chat"
+    static var description = IntentDescription("Opens the currently highlighted chat.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 

@@ -159,7 +159,7 @@ struct OpenSpecificChatIntent: AppIntent {
 @available(iOS 17.0, *)
 struct CheckAgentsStatusIntent: AppIntent {
     static var title: LocalizedStringResource = "Antigravity Agents Status"
-    static var description = IntentDescription("Checks active agents on your Mac and reports their status.")
+    static var description = IntentDescription("Checks your active agents and reports their status.")
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -456,7 +456,7 @@ private struct QuickProjectPickerSnippetView: View {
 @available(iOS 17.0, *)
 struct StopActiveAgentIntent: AppIntent {
     static var title: LocalizedStringResource = "Stop Antigravity Agent"
-    static var description = IntentDescription("Stops the current generation of an active agent on your Mac.")
+    static var description = IntentDescription("Stops the current generation of an active agent.")
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -621,7 +621,7 @@ struct StartWalkAndTalkIntent: AppIntent {
 @available(iOS 17.0, *)
 struct SmartActionButtonIntent: AppIntent {
     static var title: LocalizedStringResource = "Smart Action Button Router"
-    static var description = IntentDescription("Context-aware iPhone Action Button router: opens an agent waiting for your input, resumes an active Walk & Talk session, or opens the instant New Chat composer.")
+    static var description = IntentDescription("Context-aware Action Button router: opens an agent waiting for your input, resumes an active Walk & Talk session, or opens the instant New Chat composer.")
     static var openAppWhenRun: Bool = true
 
     @MainActor

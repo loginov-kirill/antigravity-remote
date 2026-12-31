@@ -28,7 +28,7 @@ private func syncLiveActivitiesFromWidget(snapshot: SharedWidgetSnapshot?) async
 @available(iOS 17.0, *)
 struct RefreshWidgetsIntent: AppIntent {
     static var title: LocalizedStringResource = "Refresh Antigravity Status"
-    static var description = IntentDescription("Fetches the latest agent status and model quotas from your Mac.")
+    static var description = IntentDescription("Fetches the latest agent status and model quotas.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 
@@ -44,7 +44,7 @@ struct RefreshWidgetsIntent: AppIntent {
 @available(iOS 17.0, *)
 struct RefreshQuotasWidgetIntent: AppIntent {
     static var title: LocalizedStringResource = "Refresh Model Quotas"
-    static var description = IntentDescription("Refreshes your Antigravity model quotas from Mac.")
+    static var description = IntentDescription("Refreshes your Antigravity model quotas.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
 
