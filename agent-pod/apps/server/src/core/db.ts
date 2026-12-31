@@ -109,9 +109,15 @@ export class Db {
     return this.settingsValue;
   }
 
-  /** Write everything that is still pending. Called on shutdown. */
+  /** Write pending state and settings. */
   flush(): void {
     this.stateFile.flush();
     this.settingsFile.flush();
+  }
+
+  /** Flush, and wait until the transcripts are on disk too. Safe to call more than once. */
+  async close(): Promise<void> {
+    this.flush();
+    await this.transcripts.close();
   }
 }

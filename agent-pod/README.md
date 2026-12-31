@@ -267,6 +267,12 @@ worktrees. Claude Code keeps its own conversation files under `~/.claude` as usu
 deletes them. Pod sends nothing anywhere except what Claude Code itself sends to Anthropic, the
 optional webhook you configure, and the push notifications you subscribe a phone to.
 
+Versions before January 2027 could write a transcript file out of order. The daemon sorts such files
+once, in the background after it starts, and keeps every original untouched in
+`~/.agent-pod/transcripts-backup`, one file per repaired session. Pod never deletes these backups, not
+even when you delete the session. Keep the folder for 30 days after the repair. If your older chats
+look right by then, delete the whole folder by hand.
+
 Dictation is the one part that leaves the machine without Claude Code: the microphone button uses
 the browser's speech recognition, so Safari and Chrome hand that audio to Apple's or Google's
 service, the same one the on-screen keyboard's microphone uses. Nothing is recorded by Pod, and the

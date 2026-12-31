@@ -67,8 +67,8 @@ export async function createTestApp(modules: PodModule[] = [], overrides: Partia
     },
     async close() {
       for (const mod of [...modules].reverse()) await mod.stop?.(ctx);
-      db.flush();
       await app.close();
+      await db.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };

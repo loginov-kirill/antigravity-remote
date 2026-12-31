@@ -100,12 +100,9 @@ describe('search across conversations', () => {
     app = t;
     const session = addSession(t, 'Chat', 1);
     t.ctx.db.transcripts.append(session.id, user('a', 'needle'));
+    // From here on every read goes to disk, so the line has to be there first.
+    await t.ctx.db.transcripts.flush(session.id);
     t.ctx.db.transcripts.evict(session.id);
-    // The store writes in the background: from here on every read goes to disk, so wait for the line to land.
-    const deadline = Date.now() + 3000;
-    while (t.ctx.db.transcripts.read(session.id).length === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
     expect(fs.existsSync(path.join(t.dataDir, 'transcripts', `${session.id}.jsonl`))).toBe(true);
     expect((await t.call<SearchResponse>('GET', '/api/search?q=needle')).body.hits).toHaveLength(1);
     expect(t.ctx.db.transcripts.read(session.id)).toHaveLength(1);
