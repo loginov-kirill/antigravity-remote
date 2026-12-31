@@ -40,6 +40,24 @@
 		AA0000330000000000000001 /* AntigravityWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000320000000000000001 /* AntigravityWatchWidgets.swift */; };
 		AA0000340000000000000001 /* SharedBridgeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000001 /* SharedBridgeStore.swift */; };
 		AA0000350000000000000001 /* AntigravityWatchWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC0000050000000000000001 /* AntigravityWatchWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C80000101000000000000001 /* BridgeEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000100000000000000001 /* BridgeEndpoint.swift */; };
+		C80000102000000000000001 /* BridgeEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000100000000000000001 /* BridgeEndpoint.swift */; };
+		C80000103000000000000001 /* BridgeEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000100000000000000001 /* BridgeEndpoint.swift */; };
+		C80000104000000000000001 /* BridgeEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000100000000000000001 /* BridgeEndpoint.swift */; };
+		C80000105000000000000001 /* BridgeEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000100000000000000001 /* BridgeEndpoint.swift */; };
+		C80000201000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
+		C80000202000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
+		C80000203000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
+		C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
+		C80000205000000000000001 /* BridgeRequestSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000200000000000000001 /* BridgeRequestSignature.swift */; };
+		C80000301000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		C80000302000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		C80000303000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		C80000304000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		C80000305000000000000001 /* SendDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000300000000000000001 /* SendDelivery.swift */; };
+		C80000402000000000000001 /* PairingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000400000000000000001 /* PairingLink.swift */; };
+		C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000500000000000000001 /* ServerSnapshotOrder.swift */; };
+		C80000602000000000000001 /* PairingConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000600000000000000001 /* PairingConfirmation.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -149,6 +167,12 @@
 		BB0000340000000000000001 /* AntigravityWatchWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityWatchWidgets.entitlements; sourceTree = "<group>"; };
 		BB0000350000000000000001 /* AntigravityWatch.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AntigravityWatch.entitlements; sourceTree = "<group>"; };
 		CC0000050000000000000001 /* AntigravityWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AntigravityWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C70000100000000000000001 /* BridgeEndpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeEndpoint.swift; sourceTree = "<group>"; };
+		C70000200000000000000001 /* BridgeRequestSignature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeRequestSignature.swift; sourceTree = "<group>"; };
+		C70000300000000000000001 /* SendDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendDelivery.swift; sourceTree = "<group>"; };
+		C70000400000000000000001 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
+		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
+		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -207,8 +231,21 @@
 			isa = PBXGroup;
 			children = (
 				BB0000220000000000000001 /* SharedBridgeStore.swift */,
+				EE0000090000000000000001 /* Logic */,
 			);
 			path = Shared;
+			sourceTree = "<group>";
+		};
+		EE0000090000000000000001 /* Logic */ = {
+			isa = PBXGroup;
+			children = (
+				C70000100000000000000001 /* BridgeEndpoint.swift */,
+				C70000200000000000000001 /* BridgeRequestSignature.swift */,
+				C70000300000000000000001 /* SendDelivery.swift */,
+				C70000400000000000000001 /* PairingLink.swift */,
+				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
+			);
+			path = Logic;
 			sourceTree = "<group>";
 		};
 		EE0000070000000000000001 /* AntigravityShare */ = {
@@ -264,6 +301,7 @@
 			children = (
 				BB0000110000000000000001 /* AntigravityRemoteApp.swift */,
 				BB0000130000000000000001 /* iOSBridgeClient.swift */,
+				C70000600000000000000001 /* PairingConfirmation.swift */,
 				BB0000140000000000000001 /* iOSContentView.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
@@ -470,6 +508,9 @@
 				AA0000050000000000000001 /* ChatDetailView.swift in Sources */,
 				AA0000060000000000000001 /* SettingsView.swift in Sources */,
 				AA0000080000000000000001 /* VoiceRecorder.swift in Sources */,
+				C80000101000000000000001 /* BridgeEndpoint.swift in Sources */,
+				C80000201000000000000001 /* BridgeRequestSignature.swift in Sources */,
+				C80000301000000000000001 /* SendDelivery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -488,6 +529,12 @@
 				AA0000170000000000000001 /* AntigravityLiveActivity.swift in Sources */,
 				AA0000180000000000000001 /* AntigravityIntents.swift in Sources */,
 				AA0000190000000000000001 /* iOSVoiceRecorder.swift in Sources */,
+				C80000102000000000000001 /* BridgeEndpoint.swift in Sources */,
+				C80000202000000000000001 /* BridgeRequestSignature.swift in Sources */,
+				C80000302000000000000001 /* SendDelivery.swift in Sources */,
+				C80000402000000000000001 /* PairingLink.swift in Sources */,
+				C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */,
+				C80000602000000000000001 /* PairingConfirmation.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -499,6 +546,9 @@
 				AA0000200000000000000001 /* AntigravityLiveActivityWidget.swift in Sources */,
 				AA0000260000000000000001 /* AntigravityHomeWidgets.swift in Sources */,
 				AA0000210000000000000001 /* AntigravityLiveActivity.swift in Sources */,
+				C80000103000000000000001 /* BridgeEndpoint.swift in Sources */,
+				C80000203000000000000001 /* BridgeRequestSignature.swift in Sources */,
+				C80000303000000000000001 /* SendDelivery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -508,6 +558,9 @@
 			files = (
 				AA0000280000000000000001 /* SharedBridgeStore.swift in Sources */,
 				AA0000270000000000000001 /* ShareViewController.swift in Sources */,
+				C80000104000000000000001 /* BridgeEndpoint.swift in Sources */,
+				C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */,
+				C80000304000000000000001 /* SendDelivery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -517,6 +570,9 @@
 			files = (
 				AA0000340000000000000001 /* SharedBridgeStore.swift in Sources */,
 				AA0000330000000000000001 /* AntigravityWatchWidgets.swift in Sources */,
+				C80000105000000000000001 /* BridgeEndpoint.swift in Sources */,
+				C80000205000000000000001 /* BridgeRequestSignature.swift in Sources */,
+				C80000305000000000000001 /* SendDelivery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

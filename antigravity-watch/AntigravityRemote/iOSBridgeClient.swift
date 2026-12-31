@@ -97,9 +97,11 @@ struct OutboxMessage: Codable, Identifiable, Equatable {
     var status: Status
     var lastError: String?
     let forceSend: Bool
+    /// Set when the last attempt may have arrived there without an answer. A retry stays with it.
+    var unconfirmedRuntime: BridgeRuntime?
 
     enum CodingKeys: String, CodingKey {
-        case id, chatId, projectId, text, attachments, createdAt, status, lastError, forceSend
+        case id, chatId, projectId, text, attachments, createdAt, status, lastError, forceSend, unconfirmedRuntime
     }
 
     init(
@@ -135,6 +137,7 @@ struct OutboxMessage: Codable, Identifiable, Equatable {
         self.status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .failed
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         self.forceSend = try c.decodeIfPresent(Bool.self, forKey: .forceSend) ?? false
+        self.unconfirmedRuntime = try c.decodeIfPresent(BridgeRuntime.self, forKey: .unconfirmedRuntime)
     }
 }
 
@@ -666,8 +669,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var locallyStoppedChatIds: [String: Date] = [:]
     private var pendingReadSyncChatIds: Set<String> = []
     private var inFlightReadSyncChatIds: Set<String> = []
-    private var lastAppliedServerTimestamp: Date?
-    private var lastAppliedServerSeq: Int64?
+    private var snapshotOrder = ServerSnapshotOrder()
     private var locallyArchivedAt: [String: Date] = [:]
     private var locallyRestoredChats: [String: (chat: WatchChatItem, at: Date)] = [:]
     private var locallyPinnedOverrides: [String: (pinned: Bool, at: Date)] = [:]
@@ -728,6 +730,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private var recentEndpointFailures: [String: Date] = [:]
     private var statusETagByBase: [String: String] = [:]
     private var consecutiveRefreshFailures: Int = 0
+    private let sendMemory = SendActionMemory()
+    /// Holds the Watch and widget sync back until a whole pairing change is in place, so they never
+    /// see a new host together with the previous token.
+    private var isApplyingPairing = false
+    private let pairingConfirmation = PairingConfirmationPresenter()
 
     private let lanSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -1317,14 +1324,6 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         return abs == cloud || abs.hasPrefix("\(cloud)/") || abs.hasPrefix("\(cloud)?")
     }
 
-    private static func isEncryptedOrLoopbackOrMeshURL(_ url: URL) -> Bool {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "https" { return true }
-        let host = url.host?.lowercased() ?? ""
-        if host == "127.0.0.1" || host == "localhost" || host == "::1" { return true }
-        return SharedBridgeCredentials.isTailscaleMeshEndpoint(url.absoluteString)
-    }
-
     private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -1333,30 +1332,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         if let timeout {
             req.timeoutInterval = timeout
         }
-        let tok = isCloudEndpointURL(url)
-            ? effectiveCloudAuthToken
-            : authToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tok.isEmpty {
-            if Self.isEncryptedOrLoopbackOrMeshURL(url) {
-                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            } else {
-                // Plaintext Wi-Fi LAN (`http://192.168.x.x:17389`): sign with HMAC-SHA256 instead of sending
-                // the raw master token in cleartext over potentially shared/public Wi-Fi networks.
-                let tsStr = String(Int64(Date().timeIntervalSince1970))
-                let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
-                let rawPath = url.path.isEmpty ? "/" : url.path
-                let canonicalPath = rawPath.removingPercentEncoding ?? rawPath
-                let msg = "agy-v1:\(method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
-                let mac = HMAC<SHA256>.authenticationCode(
-                    for: Data(msg.utf8),
-                    using: SymmetricKey(data: Data(tok.utf8))
-                )
-                let sigHex = mac.map { String(format: "%02x", $0) }.joined()
-                req.setValue(tsStr, forHTTPHeaderField: "X-Bridge-Ts")
-                req.setValue(String(nonce), forHTTPHeaderField: "X-Bridge-Nonce")
-                req.setValue(sigHex, forHTTPHeaderField: "X-Bridge-Sig")
-            }
-        }
+        let tok = isCloudEndpointURL(url) ? effectiveCloudAuthToken : authToken
+        // Plaintext Wi-Fi LAN gets an HMAC signature instead of the master token.
+        BridgeRequestSignature.authorize(&req, token: tok)
         return req
     }
 
@@ -1367,8 +1345,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     private func resetRuntimeScopedSyncCaches(newRuntimeIsCloud: Bool) {
         guard activeRuntimeIsCloud != newRuntimeIsCloud else { return }
         activeRuntimeIsCloud = newRuntimeIsCloud
-        lastAppliedServerSeq = nil
-        lastAppliedServerTimestamp = nil
+        snapshotOrder.reset()
         hasInitializedPhoneOpenSeq = false
         lastObservedPhoneOpenSeq = 0
         recentChatsNextOffset = 0
@@ -1398,9 +1375,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         Task { await self.refreshStatus() }
     }
 
+    private func runtime(of base: String) -> BridgeRuntime {
+        base == cloudBaseURLString ? .cloud : .mac
+    }
+
     /// Executes a write/launch request (`POST /api/chat/new`, `/send`, `/voice`, `/upload`, etc.) against the active
     /// primary Mac endpoint first, and if the MacBook just went to sleep or turned off (`URLError` or `502/503/504/530`),
     /// transparently fails over to the 24/7 Cloud Fallback runtime on the spot without dropping the user's prompt.
+    /// A message that may have reached the Mac never goes to the Cloud as well, see `SendAction`.
     private func performActionWithCloudFailover(
         pathAndQuery: String,
         method: String = "POST",
@@ -1408,87 +1390,86 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         body: Data? = nil,
         timeout: TimeInterval = 15.0,
         allowCloudFallback: Bool = true,
-        isUpload: Bool = false
+        isUpload: Bool = false,
+        action explicitAction: SendAction? = nil
     ) async -> (data: Data, http: HTTPURLResponse, usedCloud: Bool)? {
-        let cloud = cloudBaseURLString
+        // `nil` for requests that are safe to repeat anywhere, such as picking a model.
+        let action = explicitAction ?? sendMemory.action(pathAndQuery: pathAndQuery, body: body)
+        defer { if let action { sendMemory.settle(action) } }
 
-        // 1. If already running on Cloud Fallback or pinned to Cloud, send straight to Cloud (0ms wait on sleeping Mac)
-        if (cloudFallbackMode == .preferCloud || activeTransport == .cloudFallback),
-           isCloudFallbackAllowed, !cloud.isEmpty,
-           let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
-            var req = makeRequest(url: cloudURL, method: method, timeout: timeout)
+        func hop(_ base: String, runtime: BridgeRuntime, timeout: TimeInterval, session: URLSession, connect: TimeInterval? = nil) -> SendHop? {
+            guard !base.isEmpty, let url = URL(string: "\(base)\(pathAndQuery)") else { return nil }
+            var req = makeRequest(url: url, method: method, timeout: timeout)
             if let contentType {
                 req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
             req.httpBody = body
-            let targetSess = isUpload ? uploadSession : session
-            if let (data, resp) = try? await targetSess.data(for: req),
-               let http = resp as? HTTPURLResponse {
-                return (data, http, true)
+            return SendHop(request: req, runtime: runtime, session: session, connectDeadline: connect)
+        }
+
+        let cloud = cloudBaseURLString
+        let mainSession = isUpload ? uploadSession : session
+        let cloudHop = isCloudFallbackAllowed
+            ? hop(cloud, runtime: .cloud, timeout: timeout, session: mainSession)
+            : nil
+
+        // 1. If already running on Cloud Fallback or pinned to Cloud, send straight to Cloud (0ms wait on sleeping Mac)
+        if cloudFallbackMode == .preferCloud || activeTransport == .cloudFallback,
+           let cloudHop, action?.mayTry(.cloud) != false {
+            let report = await SendDelivery.run([cloudHop], action: action)
+            if let answer = report.answer ?? action?.unconfirmedAnswer {
+                return (answer.data, answer.http, true)
             }
             return nil
         }
 
-        // Build ordered Mac candidates (proven active endpoint first, skipping Tailscale when iPhone VPN is off)
+        // 2. Mac candidates (proven active endpoint first, skipping Tailscale when iPhone VPN is off), then Cloud
         let macBases = orderedMacCandidateBases()
         let lan = lanBaseURLString
         let mesh = effectiveTailscaleBaseURLString
         let remote = remoteBaseURLString
+        let canFallbackToCloud = allowCloudFallback && cloudHop != nil
+        var hops: [SendHop] = []
+        var hopBases: [String] = []
 
-        let canFallbackToCloud = allowCloudFallback && isCloudFallbackAllowed && !cloud.isEmpty
-
-        for macBase in macBases {
-            guard let url = URL(string: "\(macBase)\(pathAndQuery)") else { continue }
+        for (index, macBase) in macBases.enumerated() {
             let isLAN = ((macBase == lan || macBase == mesh) && macBase != remote)
-            let hasOtherFallback = (macBases.count > 1 || canFallbackToCloud)
-            // Use fast fail-over on unproven LAN/Tailscale so uploads & sends never stall 25s on a dead local IP,
-            // while giving the proven endpoint or HTTPS tunnel generous time for multi-MB photo uploads.
-            let perAttemptTimeout: TimeInterval = isUpload
-                ? ((isLAN && hasOtherFallback && macBase != baseURLString) ? min(timeout, 6.0) : (isLAN ? min(timeout, 25.0) : timeout))
-                : (isLAN ? min(timeout, 2.5) : (canFallbackToCloud ? min(timeout, 7.5) : timeout))
-            var req = makeRequest(url: url, method: method, timeout: perAttemptTimeout)
-            if let contentType {
-                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            let hasNextMac = index < macBases.count - 1
+            let budget: SendBudget
+            if action != nil || isUpload {
+                budget = SendBudget.forSend(
+                    timeout: timeout,
+                    isLAN: isLAN,
+                    isUpload: isUpload,
+                    hasNextMacRoute: hasNextMac,
+                    hasNextRoute: hasNextMac || canFallbackToCloud
+                )
+            } else {
+                budget = SendBudget(answer: isLAN ? min(timeout, 2.5) : (canFallbackToCloud ? min(timeout, 7.5) : timeout), connect: nil)
             }
-            req.httpBody = body
-            let activeSess = isUpload
-                ? uploadSession
-                : ((isLAN && hasOtherFallback) ? lanSession : session)
-
-            do {
-                let (data, resp) = try await activeSess.data(for: req)
-                guard let http = resp as? HTTPURLResponse else { continue }
-                if Self.isGatewayOrMacSleepingStatus(http.statusCode) {
-                    // Cloudflare tunnel edge returned 502/503/530 -> Mac origin is asleep/offline; try next or Cloud
-                    markEndpointFailed(macBase)
-                    continue
-                }
-                markEndpointHealthy(macBase)
-                return (data, http, false)
-            } catch {
-                markEndpointFailed(macBase)
-                continue
+            if let next = hop(macBase, runtime: .mac, timeout: budget.answer, session: mainSession, connect: budget.connect) {
+                hops.append(next)
+                hopBases.append(macBase)
             }
         }
+        if canFallbackToCloud, let cloudHop { hops.append(cloudHop) }
 
-        // 3. MacBook is asleep or offline -> transparently fail over to 24/7 Cloud Fallback Runtime!
-        if canFallbackToCloud, let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
-            var req = makeRequest(url: cloudURL, method: method, timeout: timeout)
-            if let contentType {
-                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            }
-            req.httpBody = body
-            let targetSess = isUpload ? uploadSession : session
-            if let (data, resp) = try? await targetSess.data(for: req),
-               let http = resp as? HTTPURLResponse {
-                if (200..<300).contains(http.statusCode) {
-                    promoteToCloudFallbackAfterDirectAction()
-                }
-                return (data, http, true)
-            }
+        let report = await SendDelivery.run(hops, action: action)
+        for failed in report.failedHops where failed < hopBases.count {
+            markEndpointFailed(hopBases[failed])
         }
-
-        return nil
+        guard let index = report.answeredHop, let answer = report.answer else {
+            return action?.unconfirmedAnswer.map { ($0.data, $0.http, false) }
+        }
+        if index < hopBases.count {
+            markEndpointHealthy(hopBases[index])
+            return (answer.data, answer.http, false)
+        }
+        // 3. MacBook is asleep or offline -> the 24/7 Cloud Fallback Runtime took it
+        if (200..<300).contains(answer.http.statusCode) {
+            promoteToCloudFallbackAfterDirectAction()
+        }
+        return (answer.data, answer.http, true)
     }
 
     // MARK: - QR & Deep-Link Pairing
@@ -1564,6 +1545,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     func notifySceneDidBecomeActive() {
+        pairingConfirmation.showIfWaiting()
         sceneActivationTick &+= 1
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["agy-watch-open-active"])
         guard let pending = pendingDeepLinkChatId, !pending.isEmpty else { return }
@@ -1643,213 +1625,127 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 return true
             }
         }
-        let result = applyPairingString(url.absoluteString)
-        return result.ok
+        return applyPairingString(url.absoluteString, origin: .external).ok
     }
 
     /// Validates whether a scanned QR code or pasted string is an Antigravity pairing payload
     /// (prevents accidentally scanning unrelated QR codes such as `https://accounts.google.com/...`).
     static func isValidPairingString(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else {
-            return false
-        }
-
-        if let comps = URLComponents(string: trimmed), let scheme = comps.scheme?.lowercased() {
-            if scheme == "antigravity-remote" {
-                let host = comps.host?.lowercased() ?? ""
-                if host == "pair" {
-                    let items = comps.queryItems ?? []
-                    let hasEndpoint = items.contains {
-                        ($0.name == "url" || $0.name == "lan" || $0.name == "mesh" || $0.name == "cloud" || $0.name == "cloudUrl")
-                            && !($0.value ?? "").isEmpty
-                    }
-                    return hasEndpoint
-                }
-                return false
-            }
-
-            if scheme == "https" || scheme == "http" {
-                let items = comps.queryItems ?? []
-                let hasToken = items.contains { $0.name == "token" && !($0.value ?? "").isEmpty }
-                let hasCloudRole = items.contains { ($0.name == "role" || $0.name == "mode") && ($0.value ?? "").lowercased().contains("cloud") }
-                if hasToken || hasCloudRole { return true }
-
-                let host = (comps.host ?? "").lowercased()
-                if host.hasSuffix(".trycloudflare.com")
-                    || host.hasSuffix(".ts.net")
-                    || host.hasSuffix(".local")
-                    || host == "127.0.0.1"
-                    || host == "localhost"
-                    || host.hasPrefix("192.168.")
-                    || host.hasPrefix("10.")
-                    || comps.port == 17389 {
-                    return true
-                }
-                return false
-            }
-
-            return false
-        }
-
-        // Raw host:port fallback (e.g. 192.168.1.100:17389 or mac.local:17389)
-        let parts = trimmed.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        if parts.count == 2,
-           !parts[0].isEmpty,
-           !parts[0].contains("/"),
-           let port = Int(parts[1]),
-           (1...65535).contains(port) {
-            return true
-        }
-        return false
+        PairingLink(raw) != nil
     }
 
-    func applyPairingString(_ raw: String) -> (ok: Bool, message: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return (false, "Empty QR code")
-        }
+    private var pairingState: PairingState {
+        PairingState(
+            remoteURL: remoteURL,
+            hostAddress: hostAddress,
+            tailscaleAddress: tailscaleAddress,
+            cloudFallbackURL: cloudFallbackURL,
+            rendezvousGistId: rendezvousGistId,
+            authToken: authToken,
+            cloudAuthToken: cloudAuthToken
+        )
+    }
 
-        if let comps = URLComponents(string: trimmed) {
-            // 1. Custom scheme: antigravity-remote://pair?url=...&lan=...&token=...&cloud=...&name=...
-            if comps.scheme?.lowercased() == "antigravity-remote" {
-                let items = comps.queryItems ?? []
-                let dict = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
-                let isCloudOnlyPair = (dict["role"] ?? dict["mode"] ?? "").lowercased().contains("cloud")
-
-                var appliedAny = false
-                if isCloudOnlyPair {
-                    if let urlStr = dict["url"], !urlStr.isEmpty {
-                        self.cloudFallbackURL = normalizedBaseURL(from: urlStr, defaultHTTPS: true)
-                        appliedAny = true
-                    }
-                    if let tokenStr = dict["token"], !tokenStr.isEmpty {
-                        if self.authToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            self.authToken = tokenStr
-                        } else if tokenStr != self.authToken {
-                            self.cloudAuthToken = tokenStr
-                        }
-                    }
-                } else {
-                    if let urlStr = dict["url"], !urlStr.isEmpty {
-                        self.remoteURL = normalizedBaseURL(from: urlStr)
-                        self.activeTransport = .internet
-                        appliedAny = true
-                    }
-                    if let lanStr = dict["lan"], !lanStr.isEmpty {
-                        self.hostAddress = lanStr
-                        if !appliedAny { self.activeTransport = .lan }
-                        appliedAny = true
-                    }
-                    if let meshStr = dict["mesh"], !meshStr.isEmpty {
-                        self.tailscaleAddress = normalizedBaseURL(from: meshStr)
-                        appliedAny = true
-                    }
-                    if let tokenStr = dict["token"], !tokenStr.isEmpty {
-                        self.authToken = tokenStr
-                    }
-                    if let nameStr = dict["name"], !nameStr.isEmpty {
-                        self.hostName = nameStr
-                    }
-                }
-                let rawCloudParam = (dict["cloud"]?.isEmpty == false) ? dict["cloud"] : dict["cloudUrl"]
-                if let cloudStr = rawCloudParam, !cloudStr.isEmpty {
-                    self.cloudFallbackURL = normalizedBaseURL(from: cloudStr, defaultHTTPS: true)
-                    appliedAny = true
-                }
-                if let gistStr = dict["gist"], !gistStr.isEmpty {
-                    self.rendezvousGistId = gistStr
-                }
-
-                if appliedAny {
-                    self.connectionGeneration &+= 1
-                    self.lastAppliedServerTimestamp = nil
-                    self.lastAppliedServerSeq = nil
-                    let expectedGen = self.connectionGeneration
-                    self.lastError = nil
-                    self.restartSSEStream()
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    self.pairingNotice = "Connecting to \(self.hostName)..."
-                    Task {
-                        await self.refreshStatus()
-                        if !self.isConnected && self.connectionGeneration == expectedGen {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
-                            if self.connectionGeneration == expectedGen {
-                                await self.refreshStatus()
-                            }
-                        }
-                        guard self.connectionGeneration == expectedGen else { return }
-                        if self.isConnected {
-                            self.restartSSEStream()
-                            self.requestNotificationPermissionAfterPairing()
-                            self.pairingNotice = "Connected (\(self.activeTransport.label))"
-                            try? await Task.sleep(nanoseconds: 2_500_000_000)
-                            if self.connectionGeneration == expectedGen {
-                                self.pairingNotice = nil
-                            }
-                        } else {
-                            self.pairingNotice = self.lastError ?? "Connection failed"
-                            try? await Task.sleep(nanoseconds: 4_000_000_000)
-                            if self.connectionGeneration == expectedGen {
-                                self.pairingNotice = nil
-                            }
-                        }
-                    }
-                    return (true, "QR code accepted")
-                }
-            }
-
-            // 2. Direct HTTPS link: https://xxx.trycloudflare.com/?token=SECRET
-            if comps.scheme?.lowercased() == "https" || comps.scheme?.lowercased() == "http" {
-                guard Self.isValidPairingString(trimmed) else {
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
-                    return (false, "Not an Antigravity QR code. Open Antigravity HUD on the Mac and use Connect iPhone.")
-                }
-
-                let items = comps.queryItems ?? []
-                let dict = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
-                var cleanComps = comps
-                cleanComps.query = nil
-                cleanComps.path = ""
-                let base = normalizedBaseURL(from: cleanComps.string ?? trimmed)
-
-                if comps.scheme?.lowercased() == "https" {
-                    self.remoteURL = base
-                    self.activeTransport = .internet
-                } else {
-                    self.hostAddress = base
-                    self.activeTransport = .lan
-                }
-                if let tokenStr = dict["token"], !tokenStr.isEmpty {
-                    self.authToken = tokenStr
-                }
-
-                self.connectionGeneration &+= 1
-                self.lastAppliedServerTimestamp = nil
-                self.lastAppliedServerSeq = nil
-                self.lastError = nil
-                self.restartSSEStream()
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                Task { await self.refreshStatus() }
-                return (true, "Address saved")
-            }
-        }
-
-        // 3. Raw IP:port fallback
-        guard Self.isValidPairingString(trimmed) else {
+    /// `PairingPolicy` decides what the text may change. A link from outside the app that points
+    /// somewhere new waits for a tap on the confirmation.
+    func applyPairingString(_ raw: String, origin: PairingOrigin) -> (ok: Bool, message: String) {
+        guard let link = PairingLink(raw) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return (false, "Not an Antigravity QR code. Open Antigravity HUD on the Mac and use Connect iPhone.")
         }
+        switch PairingPolicy.decide(link, origin: origin, current: pairingState) {
+        case .reject(let message):
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showPairingNotice(message)
+            return (false, message)
+        case .confirm(let plan):
+            pairingConfirmation.present(plan) { [weak self] in
+                self?.confirmPairing(link, shown: plan)
+            }
+            return (true, "Waiting for your confirmation")
+        case .apply(let plan):
+            applyPairingPlan(plan)
+            return (true, link.form == .pairingCode ? "QR code accepted" : "Address saved")
+        }
+    }
 
-        self.connectionGeneration &+= 1
-        self.lastAppliedServerTimestamp = nil
-        self.lastAppliedServerSeq = nil
-        self.hostAddress = trimmed
-        self.activeTransport = .lan
-        self.lastError = nil
-        self.restartSSEStream()
-        Task { await self.refreshStatus() }
-        return (true, "Address saved")
+    /// The stored credentials may have changed while the question was on screen, so decide again.
+    private func confirmPairing(_ link: PairingLink, shown: PairingPlan) {
+        switch PairingPolicy.decide(link, origin: .external, current: pairingState) {
+        case .confirm(let plan) where plan == shown:
+            applyPairingPlan(plan)
+        case .apply(let plan):
+            applyPairingPlan(plan)
+        case .confirm(let plan):
+            pairingConfirmation.present(plan) { [weak self] in
+                self?.confirmPairing(link, shown: plan)
+            }
+        case .reject(let message):
+            showPairingNotice(message)
+        }
+    }
+
+    private func showPairingNotice(_ message: String) {
+        pairingNotice = message
+        Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if self.pairingNotice == message { self.pairingNotice = nil }
+        }
+    }
+
+    private func applyPairingPlan(_ plan: PairingPlan) {
+        isApplyingPairing = true
+        let next = plan.state
+        authToken = next.authToken
+        cloudAuthToken = next.cloudAuthToken
+        remoteURL = next.remoteURL
+        hostAddress = next.hostAddress
+        tailscaleAddress = next.tailscaleAddress
+        cloudFallbackURL = next.cloudFallbackURL
+        rendezvousGistId = next.rendezvousGistId
+        if let prefersInternet = plan.prefersInternet {
+            activeTransport = prefersInternet ? .internet : .lan
+        }
+        if let name = plan.hostName { hostName = name }
+        isApplyingPairing = false
+        syncSettingsToWatch()
+        syncCredentialsToSharedStore()
+        reconnectAfterPairing()
+    }
+
+    private func reconnectAfterPairing() {
+        connectionGeneration &+= 1
+        snapshotOrder.reset()
+        let expectedGen = connectionGeneration
+        lastError = nil
+        restartSSEStream()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        pairingNotice = "Connecting to \(hostName)..."
+        Task {
+            await self.refreshStatus()
+            if !self.isConnected && self.connectionGeneration == expectedGen {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if self.connectionGeneration == expectedGen {
+                    await self.refreshStatus()
+                }
+            }
+            guard self.connectionGeneration == expectedGen else { return }
+            if self.isConnected {
+                self.restartSSEStream()
+                self.requestNotificationPermissionAfterPairing()
+                self.pairingNotice = "Connected (\(self.activeTransport.label))"
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if self.connectionGeneration == expectedGen {
+                    self.pairingNotice = nil
+                }
+            } else {
+                self.pairingNotice = self.lastError ?? "Connection failed"
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if self.connectionGeneration == expectedGen {
+                    self.pairingNotice = nil
+                }
+            }
+        }
     }
 
     // MARK: - Mac Localhost Preview Tunnel (Open localhost:PORT links from iPhone over Internet)
@@ -2200,6 +2096,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     // MARK: - Shared Store Sync (Widgets & Share Extension)
 
     func syncCredentialsToSharedStore() {
+        guard !isApplyingPairing else { return }
         let creds = SharedBridgeCredentials(
             hostAddress: hostAddress,
             tailscaleAddress: tailscaleAddress,
@@ -2663,41 +2560,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     private func shouldAcceptServerSnapshot(seq: Int64?, rawTimestamp: String) -> Bool {
-        let incomingTime = Self.parseServerTimestamp(rawTimestamp)
-
-        // If the Mac server restarted, seq resets to 1 while incomingTime jumps ahead.
-        if let incomingTime, let lastTime = lastAppliedServerTimestamp,
-           incomingTime.timeIntervalSince(lastTime) >= 1.0 {
-            lastAppliedServerTimestamp = incomingTime
-            if let seq { lastAppliedServerSeq = seq }
-            return true
-        }
-
-        if let seq, let lastSeq = lastAppliedServerSeq {
-            if seq < lastSeq {
-                return false
-            }
-            lastAppliedServerSeq = seq
-            if let incomingTime {
-                if let lastTime = lastAppliedServerTimestamp {
-                    lastAppliedServerTimestamp = max(lastTime, incomingTime)
-                } else {
-                    lastAppliedServerTimestamp = incomingTime
-                }
-            }
-            return true
-        }
-
-        if let incomingTime {
-            if let lastTime = lastAppliedServerTimestamp, incomingTime < lastTime.addingTimeInterval(-0.05) {
-                return false
-            }
-            lastAppliedServerTimestamp = incomingTime
-        }
-        if let seq {
-            lastAppliedServerSeq = seq
-        }
-        return true
+        snapshotOrder.accept(seq: seq, timestamp: Self.parseServerTimestamp(rawTimestamp))
     }
 
     private static func insertChronologically(_ item: WatchChatItem, into list: [WatchChatItem]) -> [WatchChatItem] {
@@ -6385,9 +6248,14 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             }
         }
 
+        // If the app dies during the attempt, this is where the message may have arrived.
+        setOutboxRuntime(id: id, msg.unconfirmedRuntime ?? (isUsingCloudFallback ? .cloud : .mac))
+
         if !msg.attachments.isEmpty {
             var allOK = true
             var lastErr: String?
+            var runtime = msg.unconfirmedRuntime
+            var isUnconfirmed = runtime != nil
             for (index, ref) in msg.attachments.enumerated() {
                 guard let data = loadAttachmentData(for: ref), !data.isEmpty else {
                     allOK = false
@@ -6395,6 +6263,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     break
                 }
                 let isLast = (index == msg.attachments.count - 1)
+                let action = SendAction(key: "\(msg.id.uuidString).\(index)", onlyRuntime: runtime, isUnconfirmed: isUnconfirmed)
                 let res = await uploadFile(
                     chatId: msg.chatId,
                     projectId: msg.projectId,
@@ -6402,8 +6271,12 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                     filename: ref.name,
                     caption: isLast ? msg.text : "",
                     autoSend: isLast,
-                    forceSend: isLast ? msg.forceSend : false
+                    forceSend: isLast ? msg.forceSend : false,
+                    action: action
                 )
+                // The files of one message are staged on one runtime.
+                runtime = action.answeredBy ?? action.onlyRuntime
+                isUnconfirmed = action.isUnconfirmed
                 if !res.ok {
                     allOK = false
                     lastErr = res.error
@@ -6414,24 +6287,39 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 removeOutboxMessage(id: id, cleanupFiles: true)
                 return true
             } else {
+                setOutboxRuntime(id: id, isUnconfirmed ? runtime : nil)
                 markOutboxFailed(id: id, error: lastErr ?? "File upload failed")
                 return false
             }
         } else {
+            let action = SendAction(
+                key: msg.id.uuidString,
+                onlyRuntime: msg.unconfirmedRuntime,
+                isUnconfirmed: msg.unconfirmedRuntime != nil
+            )
             let res = await sendMessage(
                 chatId: msg.chatId,
                 projectId: msg.projectId,
                 text: msg.text,
-                forceSend: msg.forceSend ? true : nil
+                forceSend: msg.forceSend ? true : nil,
+                action: action
             )
             if res.ok {
                 removeOutboxMessage(id: id, cleanupFiles: true)
                 return true
             } else {
+                setOutboxRuntime(id: id, action.isUnconfirmed ? action.onlyRuntime : nil)
                 markOutboxFailed(id: id, error: res.error ?? "Failed to send")
                 return false
             }
         }
+    }
+
+    private func setOutboxRuntime(id: UUID, _ runtime: BridgeRuntime?) {
+        guard let idx = outboxMessages.firstIndex(where: { $0.id == id }),
+              outboxMessages[idx].unconfirmedRuntime != runtime else { return }
+        outboxMessages[idx].unconfirmedRuntime = runtime
+        persistOutboxToDisk()
     }
 
     private func markOutboxFailed(id: UUID, error: String) {
@@ -6829,7 +6717,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         projectId: String,
         text: String,
         model: String? = nil,
-        forceSend: Bool? = nil
+        forceSend: Bool? = nil,
+        action: SendAction? = nil
     ) async -> (ok: Bool, error: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (false, "Empty message") }
@@ -6855,7 +6744,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             contentType: "application/json; charset=utf-8",
             body: bodyData,
             timeout: 15.0,
-            allowCloudFallback: true
+            allowCloudFallback: true,
+            action: action
         ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return (false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
@@ -7053,14 +6943,17 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             : projectId
         let bodyData = try? JSONSerialization.data(withJSONObject: ["projectId": resolvedProjectId])
 
+        let path = "/api/chat/\(chatId)/retry"
+        let action = sendMemory.action(pathAndQuery: path, body: bodyData)
+        defer { if let action { sendMemory.settle(action) } }
         for base in candidates {
-            guard let url = URL(string: "\(base)/api/chat/\(chatId)/retry") else { continue }
+            guard let url = URL(string: "\(base)\(path)") else { continue }
             var req = makeRequest(url: url, method: "POST", timeout: 12.0)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = bodyData
 
-            if let (data, response) = try? await session.data(for: req),
-               let http = response as? HTTPURLResponse {
+            let hop = SendHop(request: req, runtime: runtime(of: base), session: session)
+            if let (data, http) = await SendDelivery.run([hop], action: action).answer {
                 let decoded = try? JSONDecoder().decode(SendResponse.self, from: data)
                 if http.statusCode == 200, decoded?.ok == true {
                     if var cached = chatStreamsMemoryCache[chatId] {
@@ -7100,6 +6993,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
 
         UINotificationFeedbackGenerator().notificationOccurred(.error)
+        if action?.isUnconfirmed == true {
+            return (false, "The retry may have started already. Check the chat before trying again.")
+        }
         return (false, "Failed to retry — check connection to Mac")
     }
 
@@ -7234,6 +7130,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             candidates = readSyncCandidateBaseURLs()
         }
 
+        let action = method == "POST" ? sendMemory.action(pathAndQuery: path, body: body) : nil
+        defer { if let action { sendMemory.settle(action) } }
+
         for base in candidates where !base.isEmpty {
             var comps = URLComponents(string: "\(base)\(path)")
             if !queryItems.isEmpty {
@@ -7247,16 +7146,11 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             req.httpBody = body
 
             let activeSession = (body != nil) ? uploadSession : session
-            do {
-                let (data, response) = try await activeSession.data(for: req)
-                if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-                    return data
-                }
-                if let http = response as? HTTPURLResponse, http.statusCode == 422 {
-                    return data
-                }
-            } catch {
-                continue
+            let hop = SendHop(request: req, runtime: runtime(of: base), session: activeSession)
+            if let (data, http) = await SendDelivery.run([hop], action: action).answer,
+               // A turn the server answered with an error is over, so it is not repeated elsewhere.
+               (200..<300).contains(http.statusCode) || http.statusCode == 422 || (action != nil && http.statusCode >= 500) {
+                return data
             }
         }
 
@@ -7274,15 +7168,15 @@ final class iOSBridgeClient: NSObject, ObservableObject {
                 }
                 req.httpBody = body
                 let retrySession = (body != nil) ? uploadSession : session
-                if let (data, response) = try? await retrySession.data(for: req),
-                   let http = response as? HTTPURLResponse,
+                let hop = SendHop(request: req, runtime: .mac, session: retrySession)
+                if let (data, http) = await SendDelivery.run([hop], action: action).answer,
                    ((200..<300).contains(http.statusCode) || http.statusCode == 422) {
                     return data
                 }
             }
         }
 
-        return nil
+        return action?.unconfirmedAnswer?.data
     }
 
     func fetchArtifacts(chatId: String) async -> [ChatArtifactItem] {
@@ -7436,7 +7330,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         caption: String = "",
         autoSend: Bool = true,
         model: String? = nil,
-        forceSend: Bool = false
+        forceSend: Bool = false,
+        action: SendAction? = nil
     ) async -> (ok: Bool, error: String?) {
         guard !fileData.isEmpty else { return (false, "Empty file") }
         var comps = URLComponents()
@@ -7468,7 +7363,8 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             body: fileData,
             timeout: 45.0,
             allowCloudFallback: true,
-            isUpload: true
+            isUpload: true,
+            action: action
         ) else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return (false, isCloudFallbackAllowed ? "Cannot reach Mac or Cloud runtime" : "Cannot reach Mac")
@@ -7876,6 +7772,7 @@ final class iOSBridgeClient: NSObject, ObservableObject {
     }
 
     private func syncSettingsToWatch() {
+        guard !isApplyingPairing else { return }
         guard WCSession.isSupported() else { return }
         let wc = WCSession.default
         guard wc.activationState == .activated, wc.isPaired, wc.isWatchAppInstalled else { return }

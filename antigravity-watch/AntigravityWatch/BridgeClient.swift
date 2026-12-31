@@ -106,6 +106,8 @@ final class BridgeClient: NSObject, ObservableObject {
     private var locallySeenCompletedAt: [String: Date] = [:]
     private var hasCompletedFirstPoll = false
 
+    private let sendMemory = SendActionMemory()
+
     private let lanSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 2.5
@@ -211,14 +213,6 @@ final class BridgeClient: NSObject, ObservableObject {
         return isCloudFallbackAllowed ? cloudBaseURLString : ""
     }
 
-    private static func isEncryptedOrLoopbackOrMeshURL(_ url: URL) -> Bool {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "https" { return true }
-        let host = url.host?.lowercased() ?? ""
-        if host == "127.0.0.1" || host == "localhost" || host == "::1" { return true }
-        return SharedBridgeCredentials.isTailscaleMeshEndpoint(url.absoluteString)
-    }
-
     private func makeRequest(url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -231,25 +225,7 @@ final class BridgeClient: NSObject, ObservableObject {
         let overrideCloudTok = cloudAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let macTok = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let tok = isCloudURL ? (overrideCloudTok.isEmpty ? macTok : overrideCloudTok) : macTok
-        if !tok.isEmpty {
-            if Self.isEncryptedOrLoopbackOrMeshURL(url) {
-                req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-            } else {
-                let tsStr = String(Int64(Date().timeIntervalSince1970))
-                let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
-                let rawPath = url.path.isEmpty ? "/" : url.path
-                let canonicalPath = rawPath.removingPercentEncoding ?? rawPath
-                let msg = "agy-v1:\(method.uppercased()):\(canonicalPath):\(tsStr):\(nonce)"
-                let mac = HMAC<SHA256>.authenticationCode(
-                    for: Data(msg.utf8),
-                    using: SymmetricKey(data: Data(tok.utf8))
-                )
-                let sigHex = mac.map { String(format: "%02x", $0) }.joined()
-                req.setValue(tsStr, forHTTPHeaderField: "X-Bridge-Ts")
-                req.setValue(String(nonce), forHTTPHeaderField: "X-Bridge-Nonce")
-                req.setValue(sigHex, forHTTPHeaderField: "X-Bridge-Sig")
-            }
-        }
+        BridgeRequestSignature.authorize(&req, token: tok)
         return req
     }
 
@@ -710,19 +686,24 @@ final class BridgeClient: NSObject, ObservableObject {
         timeout: TimeInterval = 15.0,
         isUpload: Bool = false
     ) async -> (data: Data, http: HTTPURLResponse, usedCloud: Bool)? {
-        let cloud = cloudBaseURLString
-        if (cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback),
-           isCloudFallbackAllowed, !cloud.isEmpty,
-           let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
-            var req = makeRequest(url: cloudURL, method: "POST", timeout: timeout)
+        let action = sendMemory.action(pathAndQuery: pathAndQuery, body: body)
+        defer { if let action { sendMemory.settle(action) } }
+        let mainSession = isUpload ? uploadSession : session
+
+        func hop(_ base: String, runtime: BridgeRuntime, timeout: TimeInterval, connect: TimeInterval? = nil) -> SendHop? {
+            guard !base.isEmpty, let url = URL(string: "\(base)\(pathAndQuery)") else { return nil }
+            var req = makeRequest(url: url, method: "POST", timeout: timeout)
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             req.httpBody = body
-            let targetSess = isUpload ? uploadSession : session
-            if let (data, resp) = try? await targetSess.data(for: req),
-               let http = resp as? HTTPURLResponse {
-                return (data, http, true)
-            }
-            return nil
+            return SendHop(request: req, runtime: runtime, session: mainSession, connectDeadline: connect)
+        }
+
+        let cloud = cloudBaseURLString
+        let cloudHop = isCloudFallbackAllowed ? hop(cloud, runtime: .cloud, timeout: timeout) : nil
+        if cloudFallbackModeRaw == "preferCloud" || isUsingCloudFallback,
+           let cloudHop, action?.mayTry(.cloud) != false {
+            let report = await SendDelivery.run([cloudHop], action: action)
+            return (report.answer ?? action?.unconfirmedAnswer).map { ($0.data, $0.http, true) }
         }
 
         var macBases: [String] = []
@@ -733,45 +714,33 @@ final class BridgeClient: NSObject, ObservableObject {
         let lan = lanBaseURLString
         if !lan.isEmpty && !macBases.contains(lan) { macBases.append(lan) }
 
-        let hasOtherFallback = (macBases.count > 1 || isCloudFallbackAllowed)
-        for macBase in macBases {
-            guard let url = URL(string: "\(macBase)\(pathAndQuery)") else { continue }
-            let isLAN = (macBase == lan && macBase != remote)
-            let perAttemptTimeout: TimeInterval = isUpload
-                ? ((isLAN && hasOtherFallback && macBase != primary) ? min(timeout, 6.0) : (isLAN ? min(timeout, 22.0) : timeout))
-                : (isLAN ? min(timeout, 3.0) : (isCloudFallbackAllowed ? min(timeout, 6.0) : timeout))
-            var req = makeRequest(url: url, method: "POST", timeout: perAttemptTimeout)
-            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            req.httpBody = body
-            let activeSess = isUpload
-                ? uploadSession
-                : ((isLAN && hasOtherFallback) ? lanSession : session)
-            if let (data, resp) = try? await activeSess.data(for: req),
-               let http = resp as? HTTPURLResponse {
-                if http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504 || http.statusCode == 530 {
-                    continue
-                }
-                return (data, http, false)
+        var hops: [SendHop] = []
+        for (index, macBase) in macBases.enumerated() {
+            let hasNextMac = index < macBases.count - 1
+            let budget = SendBudget.forSend(
+                timeout: timeout,
+                isLAN: macBase == lan && macBase != remote,
+                isUpload: isUpload,
+                hasNextMacRoute: hasNextMac,
+                hasNextRoute: hasNextMac || cloudHop != nil
+            )
+            if let next = hop(macBase, runtime: .mac, timeout: budget.answer, connect: budget.connect) {
+                hops.append(next)
             }
         }
+        if let cloudHop { hops.append(cloudHop) }
 
-        if isCloudFallbackAllowed, !cloud.isEmpty,
-           let cloudURL = URL(string: "\(cloud)\(pathAndQuery)") {
-            var req = makeRequest(url: cloudURL, method: "POST", timeout: timeout)
-            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            req.httpBody = body
-            let targetSess = isUpload ? uploadSession : session
-            if let (data, resp) = try? await targetSess.data(for: req),
-               let http = resp as? HTTPURLResponse {
-                if (200..<300).contains(http.statusCode) {
-                    self.isUsingCloudFallback = true
-                    self.isUsingInternet = true
-                    self.isConnected = true
-                }
-                return (data, http, true)
-            }
+        let report = await SendDelivery.run(hops, action: action)
+        guard let index = report.answeredHop, let answer = report.answer else {
+            return action?.unconfirmedAnswer.map { ($0.data, $0.http, false) }
         }
-        return nil
+        let usedCloud = hops[index].runtime == .cloud
+        if usedCloud, (200..<300).contains(answer.http.statusCode) {
+            self.isUsingCloudFallback = true
+            self.isUsingInternet = true
+            self.isConnected = true
+        }
+        return (answer.data, answer.http, usedCloud)
     }
 
     func sendMessage(chatId: String, projectId: String, text: String, forceSend: Bool? = nil) async -> (ok: Bool, error: String?) {

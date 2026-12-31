@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift test-apps doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -58,6 +58,26 @@ test-cloud-sync:
 # (transcript parsing, status derivation, TL;DR extraction, LWW sync, feed composition).
 test-swift:
 	$(MAKE) -C antigravity-hud test
+
+# The same kind of runner for the iPhone and Watch apps: plain swiftc, no Xcode test target, seconds.
+# Everything in Shared/Logic may import Foundation and CryptoKit only. To add a suite, drop
+# Tests/<Name>Tests.swift in and add one line to Tests/main.swift.
+APP_TEST_DIR := antigravity-watch
+APP_TEST_SRCS = $(wildcard $(APP_TEST_DIR)/Shared/Logic/*.swift) $(APP_TEST_DIR)/AntigravityWatch/Models.swift $(wildcard $(APP_TEST_DIR)/Tests/*.swift)
+APP_TEST_BIN := $(APP_TEST_DIR)/build/agy-app-logic-tests
+ifneq ($(XCODE_APP),)
+APP_TEST_SWIFTC := $(XCODE_APP)/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -sdk $(XCODE_APP)/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+else
+APP_TEST_SWIFTC := swiftc
+endif
+
+$(APP_TEST_BIN): $(APP_TEST_SRCS)
+	@mkdir -p $(dir $@)
+	SDKROOT= $(APP_TEST_SWIFTC) -swift-version 5 -target arm64-apple-macosx14.0 $(APP_TEST_SRCS) -o $@
+
+# The signature vectors live with the HUD suite, both sides have to agree on them.
+test-apps: $(APP_TEST_BIN)
+	@AGY_TEST_FIXTURES="$(CURDIR)/antigravity-hud/tests/fixtures" $(APP_TEST_BIN)
 
 # Everything the ubuntu CI job runs, so a local pass means the same thing.
 test-python:
