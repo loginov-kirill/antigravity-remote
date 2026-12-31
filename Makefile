@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -103,6 +103,10 @@ phone-watch:
 
 phone-ota:
 	./scripts/agy-phone-install.sh ota
+
+# The default way to ship: carries the Watch app, and the phone updates itself.
+phone-testflight:
+	./scripts/agy-phone-install.sh testflight
 
 # The web cockpit in agent-pod/: one window that runs Claude Code sessions
 # through the Agent SDK and drives Antigravity conversations in the desktop

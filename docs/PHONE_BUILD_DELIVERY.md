@@ -54,6 +54,24 @@ One prerequisite: **HTTPS certificates must be enabled for the tailnet** at
 served from a self-signed origin, and `tailscale cert` refuses to issue until
 the toggle is on. `status` reports `tailscale HTTPS: off` until then.
 
+## TestFlight: the default, and the only path that carries the Watch app
+
+`make phone-testflight` archives the committed HEAD and uploads it with the
+account signed in to Xcode. Internal testers get every build, and with
+**Automatic Updates** on in the TestFlight app the phone installs it by itself.
+
+Tiers 1 to 3 are development-signed, so the Watch app inside them only installs
+on a watch that is registered in the development profile. When it is not, a
+direct install can take the Watch app and its widget away. Use those tiers for
+debugging on the phone, then ship through TestFlight.
+
+- **The build number is chosen by Xcode** at upload time, the next free one.
+- **"Upload succeeded" is not the verdict.** Apple processes the build
+  afterwards and can still reject it. Read the final state on the TestFlight
+  page in App Store Connect.
+- **App Intent titles and descriptions must not name an Apple device** (error
+  90626). The command checks this before it builds.
+
 ## Pinning, and why it matters
 
 Every session in this checkout builds into the same DerivedData folder. A
@@ -71,6 +89,7 @@ DerivedData.
 | Command | What it does |
 | --- | --- |
 | `make phone-status` | What each tier can do right now, and what is blocking the rest |
+| `make phone-testflight` | Archive the committed HEAD and upload it to TestFlight, Watch app included |
 | `make phone-ship` | Build, pin, install over the live transport, otherwise wait for the phone |
 | `make phone-watch` | Poll for the phone and install the latest pin the moment it appears |
 | `make phone-ota` | Package the latest pin and serve the install link over Tailscale HTTPS |

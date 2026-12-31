@@ -8,6 +8,8 @@
 #   watch    poll until the phone appears, then install the pinned build
 #   ota      package the pinned build and serve it over Tailscale HTTPS so the
 #            phone can install it from any network, including cellular
+#   testflight  archive the committed HEAD and upload it to TestFlight, the only
+#            path that also carries the Watch app and its widget
 #
 # Transport notes that drive the design:
 #   - CoreDevice (devicectl) reaches the phone over USB or over the local
@@ -325,6 +327,86 @@ cmd_ota_stop() {
   fi
 }
 
+# ------------------------------------------------------------------ TestFlight
+
+# App Store Connect rejects a build during processing (error 90626) when App
+# Intent text names an Apple device, and by then xcodebuild has already printed
+# "Upload succeeded". Catch it before spending an upload on it.
+check_intent_text() {
+  local hits
+  hits="$(grep -rn -i -E '(IntentDescription\(|static var title: LocalizedStringResource = ).*(iphone|ipad|apple|[^a-z]mac[^a-z])' \
+    "$1/antigravity-watch" --include='*.swift')"
+  [ -z "$hits" ] && return 0
+  log "App Intent text must not name an Apple device (error 90626):"
+  printf '%s\n' "$hits" >&2
+  return 1
+}
+
+cmd_testflight() {
+  local work head xcconfig=() attempt uploaded=no
+  head="$(git -C "$REPO_ROOT" rev-parse --short HEAD)" || die "not a git checkout"
+  if [ -n "$(git -C "$REPO_ROOT" status --porcelain -- antigravity-watch)" ]; then
+    log "note: uncommitted changes in antigravity-watch are left out, shipping $head"
+  fi
+  work="$(mktemp -d -t agytf)" || die "no temp folder"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'" EXIT
+
+  # Build an exported copy of HEAD: other sessions edit this checkout, and their
+  # unfinished work must not reach the phone.
+  mkdir -p "$work/src"
+  git -C "$REPO_ROOT" archive "$head" antigravity-watch | tar -x -C "$work/src" || die "could not export $head"
+  check_intent_text "$work/src" || exit 1
+  if [ -f "$REPO_ROOT/antigravity-watch/LocalSigning.xcconfig" ]; then
+    xcconfig=(-xcconfig "$REPO_ROOT/antigravity-watch/LocalSigning.xcconfig")
+  fi
+
+  log "archiving $head"
+  xcodebuild archive \
+    -project "$work/src/antigravity-watch/AntigravityWatch.xcodeproj" \
+    -scheme "$SCHEME" \
+    -configuration Release \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath "$work/dd" \
+    -archivePath "$work/app.xcarchive" \
+    "${xcconfig[@]}" > "$work/archive.log" 2>&1 \
+    || { grep 'error:' "$work/archive.log" | head -10 >&2; die "archive failed"; }
+  [ -d "$work/app.xcarchive/Products/Applications/$APP_NAME/Watch" ] || die "the archive has no Watch app"
+
+  # Xcode picks the next free build number itself, so a routine upload needs no
+  # version bump commit.
+  cat > "$work/upload.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key><string>app-store-connect</string>
+  <key>destination</key><string>upload</string>
+  <key>signingStyle</key><string>automatic</string>
+  <key>manageAppVersionAndBuildNumber</key><true/>
+</dict>
+</plist>
+PLIST
+
+  for attempt in 1 2 3; do
+    log "uploading to TestFlight, attempt $attempt"
+    if xcodebuild -exportArchive \
+      -archivePath "$work/app.xcarchive" \
+      -exportOptionsPlist "$work/upload.plist" \
+      -exportPath "$work/out" \
+      -allowProvisioningUpdates > "$work/upload.log" 2>&1; then
+      uploaded=yes
+      break
+    fi
+    grep 'error:' "$work/upload.log" | head -10 >&2
+    # Apple's signing service times out now and then. Anything else is real.
+    grep -q 'timed out' "$work/upload.log" || break
+  done
+  [ "$uploaded" = yes ] || die "upload failed"
+  log "uploaded $head. Apple still has to process it and can reject it at that point,"
+  log "so check the final state on the TestFlight page in App Store Connect."
+}
+
 # ---------------------------------------------------------------- notification
 
 notify() {
@@ -406,6 +488,7 @@ case "${1:-status}" in
   watch)    shift; cmd_watch "${1:-}" ;;
   ota)      shift; cmd_ota "${1:-}" ;;
   ota-stop) cmd_ota_stop ;;
+  testflight) cmd_testflight ;;
   ship)     pin="$(cmd_build | tail -1)"; cmd_install "$pin" || cmd_watch "$pin" ;;
-  *)        sed -n '2,30p' "$0"; exit 64 ;;
+  *)        sed -n '2,32p' "$0"; exit 64 ;;
 esac

@@ -16,3 +16,8 @@ All user-facing text, comments, docstrings, and documentation across every targe
 - This repository is public. The rules above cover tokens, IDs and home paths, and those have held. Prose is the gap: a description can expose as much as a secret.
 - Never commit anything that names or describes where the owner lives or is moving to, his finances, taxes, health, fitness, contact network, job search, prices, vendor accounts, personal projects, scheduled personal jobs, or any other person by name. The private board registry lives in `cloud-hetzner/hq-hub/`, which is untracked on purpose; keep it there and sync it to the server from the local copy.
 - Never commit a device UDID, a Tailscale address, a tailnet or machine name, or a hostname that points at a personal machine. Use an environment placeholder and an untracked local file, the way `scripts/agy-phone-install.sh` reads `~/.config/agy/phone.env`.
+
+## 5. Phone & Watch Builds Ship Through TestFlight
+- After a finished and pushed change under `antigravity-watch/`, run `make phone-testflight` once, at the end of the task. The owner's phone installs it by itself through TestFlight Automatic Updates.
+- Do not finish with a direct install (`phone-ship`, `phone-watch`, `phone-ota`): it can remove the Watch app and its widget. Use those only for debugging on the phone, and follow up with a TestFlight upload.
+- Confirm the build finished processing in App Store Connect before reporting it as delivered. An accepted upload can still be rejected.
