@@ -46,8 +46,8 @@ cloud. The phone also stops depending on the Mac being awake.
   refused, and a file over 30 MB says so.
 - **iPad: rotation and a two-column layout.** The app turns with the iPad in all four
   orientations. The chat list stays on the left with the open chat next to it, and a
-  button hides the list. Drag the border between them to resize the two. The width is
-  remembered, a double tap resets it, and pulling the border far left hides the list.
+  button hides the list. Drag the border between them from edge to edge to resize
+  the two. The width is remembered and a double tap resets it.
   A narrow iPad window falls back to the phone layout. The iPhone stays portrait.
 - **iPad: start a chat from any screen.** A panel with your projects slides in from the
   right edge, by a swipe or by the folder button at the top. A tap on a project opens a

@@ -6013,6 +6013,8 @@ struct iOSChatDetailView: View {
                         .font(.system(size: 10, weight: .semibold))
                     Text("Label")
                         .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
             .foregroundStyle(liveChat.resolvedColorTag != nil ? AGYTheme.textPrimary : AGYTheme.textSecondary)
@@ -6057,6 +6059,8 @@ struct iOSChatDetailView: View {
                     .font(.system(size: 11.5, weight: .bold))
                 Text("Done")
                     .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize()
             }
             .foregroundStyle(isChatDone ? Color.black : Color.green)
             .padding(.horizontal, 9)
