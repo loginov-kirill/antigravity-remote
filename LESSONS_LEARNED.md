@@ -701,5 +701,6 @@
   2. Every row above the fingers changes its height, and the scroll offset stays the same.
 - **Rules for Future Changes:**
   - In a list row the date, the badges and the buttons use `keepsWidth()`, every other text has a line limit. A text without one makes the row taller as the list gets narrower.
+  - The list never slides out past the left edge and is never covered. The border stops at `minSidebar`, where the start of the titles, the dates and the buttons are all in view.
   - Text in the chat list uses `listFont`, otherwise it ignores the pinch. A new kind of row needs `holdsPlaceInPinch()`.
   - `XCUIElement.pinch` puts its fingers at the edges of the element. On the whole list one of them lands on the divider and drags it. Pinch a single row in tests.

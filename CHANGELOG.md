@@ -46,10 +46,9 @@ cloud. The phone also stops depending on the Mac being awake.
   refused, and a file over 30 MB says so.
 - **iPad: rotation and a two-column layout.** The app turns with the iPad in all four
   orientations. The chat list stays on the left with the open chat next to it, and a
-  button hides the list. Drag the border between them from edge to edge to resize
-  the two. The width is remembered and a double tap resets it.
+  button hides the list. Drag the border between them to resize the two. The width is remembered and a double tap resets it.
   In a narrow list the titles get shorter while the dates and buttons stay, and the rows
-  do not get taller.
+  do not get taller. The border stops where all of that still fits.
   A narrow iPad window falls back to the phone layout. The iPhone stays portrait.
 - **iPad: files and changes next to the chat.** The files and the diff open in a column on
   the right that can be resized like the list, stays open between chats and reloads when

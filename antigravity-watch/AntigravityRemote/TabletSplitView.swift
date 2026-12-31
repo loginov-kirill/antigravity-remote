@@ -36,7 +36,6 @@ struct TabletSplitView<Sidebar: View, Detail: View>: View {
         GeometryReader { geo in
             let container = geo.size.width
             let width = TabletSplitWidth.sidebar(chosen: stored.chosen, drag: drag ?? 0, container: container)
-            let listLayout = TabletSplitWidth.sidebarLayout(visible: width)
             let resting = TabletSplitWidth.sidebar(chosen: stored.chosen, container: container)
             // How much of the list is in view. A swipe from the edge pulls a hidden one out.
             let shown = isSidebarHidden ? TabletSplitWidth.revealed(drag: pull, sidebar: width) : width
@@ -46,11 +45,10 @@ struct TabletSplitView<Sidebar: View, Detail: View>: View {
                 AGYTheme.bg.ignoresSafeArea()
 
                 // The list stays mounted while hidden, so it keeps its scroll position and search.
-                // Its right edge stays at the border, that is where the dates and buttons are.
                 sidebar
-                    .environment(\.tabletListWidth, listLayout)
-                    .frame(width: listLayout)
-                    .offset(x: shown > 0 ? shown - listLayout : -(listLayout + geo.safeAreaInsets.leading))
+                    .environment(\.tabletListWidth, width)
+                    .frame(width: width)
+                    .offset(x: shown > 0 ? shown - width : -(width + geo.safeAreaInsets.leading))
                     .allowsHitTesting(!isSidebarHidden)
                     .accessibilityHidden(isSidebarHidden)
 
@@ -156,8 +154,8 @@ struct TabletFilesSplitView<Main: View, Files: View>: View {
             let container = geo.size.width
             let isShown = isFilesOpen && TabletSplitWidth.fitsFiles(container: container)
             let chosen = stored.chosen ?? TabletSplitWidth.defaultFiles(container: container)
-            let resting = TabletSplitWidth.sidebar(chosen: chosen, container: container)
-            let width = TabletSplitWidth.sidebar(chosen: chosen, drag: -(drag ?? 0), container: container)
+            let resting = TabletSplitWidth.files(chosen: chosen, container: container)
+            let width = TabletSplitWidth.files(chosen: chosen, drag: -(drag ?? 0), container: container)
             let settled = drag == nil ? width : (pausedWidth ?? resting)
             ZStack(alignment: .leading) {
                 main
@@ -181,7 +179,7 @@ struct TabletFilesSplitView<Main: View, Files: View>: View {
                         reach: TabletPaneDividerMetrics.filesReach,
                         onReset: { save(nil) },
                         onAdjust: { step in
-                            save(TabletSplitWidth.sidebar(chosen: width, drag: step, container: container))
+                            save(TabletSplitWidth.files(chosen: width, drag: step, container: container))
                         }
                     )
                     .accessibilityIdentifier("tablet-files-divider")
@@ -209,7 +207,7 @@ struct TabletFilesSplitView<Main: View, Files: View>: View {
             .onEnded { value in
                 let moved = -value.translation.width
                 guard abs(moved) >= 1 else { return }
-                stored.save(TabletSplitWidth.sidebar(chosen: chosen, drag: moved, container: container))
+                stored.save(TabletSplitWidth.files(chosen: chosen, drag: moved, container: container))
             }
     }
 }

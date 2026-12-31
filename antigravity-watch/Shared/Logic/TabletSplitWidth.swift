@@ -1,13 +1,13 @@
 import CoreGraphics
 
-/// Width rules for the iPad split. The divider goes from one edge of the window to the other and
-/// stays where it is dropped.
+/// Width rules for the iPad split. The divider stays where it is dropped. On the left it stops where
+/// the list still fits, on the right it goes up to the edge of the window.
 enum TabletSplitWidth {
-    /// What stays visible of either pane at the far ends, so the divider can always be grabbed back.
+    /// What stays visible of a covered pane, so the divider can always be grabbed back.
     static let edgeMargin: CGFloat = 44
-    /// Below these widths a pane stops reflowing, because its header and buttons no longer fit. The
-    /// list then slides out to the left, so its dates and buttons stay in view. The chat is covered.
-    static let minSidebarLayout: CGFloat = 220
+    /// The narrowest list that shows the start of every title and all dates and buttons.
+    static let minSidebar: CGFloat = 220
+    /// Below this width the chat stops reflowing and is covered, because its header no longer fits.
     static let minDetailLayout: CGFloat = 360
 
     static func defaultSidebar(container: CGFloat) -> CGFloat {
@@ -18,11 +18,6 @@ enum TabletSplitWidth {
     /// A width saved in landscape is only narrowed for portrait here, never overwritten.
     static func sidebar(chosen: CGFloat?, drag: CGFloat = 0, container: CGFloat) -> CGFloat {
         clamp((chosen.map { clamp($0, container) } ?? defaultSidebar(container: container)) + drag, container)
-    }
-
-    /// The width the list is laid out at, which can be more than what is visible of it.
-    static func sidebarLayout(visible: CGFloat) -> CGFloat {
-        max(minSidebarLayout, visible)
     }
 
     /// Whether the list has to save space: tighter header, one line where a row normally has two.
@@ -51,6 +46,11 @@ enum TabletSplitWidth {
         min(520, max(minFilesLayout, container * 0.45))
     }
 
+    /// How much of the files column is in view. Unlike the list it can be covered up to the edge.
+    static func files(chosen: CGFloat, drag: CGFloat = 0, container: CGFloat) -> CGFloat {
+        clamp(clamp(chosen, container, least: edgeMargin) + drag, container, least: edgeMargin)
+    }
+
     static func filesLayout(visible: CGFloat) -> CGFloat {
         max(minFilesLayout, visible)
     }
@@ -72,7 +72,7 @@ enum TabletSplitWidth {
         drag > 24 && max(drag, predicted) > sidebar * 0.4
     }
 
-    private static func clamp(_ width: CGFloat, _ container: CGFloat) -> CGFloat {
-        min(max(edgeMargin, container - edgeMargin), max(edgeMargin, width))
+    private static func clamp(_ width: CGFloat, _ container: CGFloat, least: CGFloat = minSidebar) -> CGFloat {
+        min(max(least, container - edgeMargin), max(least, width))
     }
 }
