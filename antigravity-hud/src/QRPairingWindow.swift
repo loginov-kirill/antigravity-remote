@@ -37,18 +37,18 @@ final class QRPairingWindowController {
     }
 }
 
-/// What the QR code encodes. The deep link needs the iOS app installed, the dashboard URL opens
-/// in any mobile browser, so the two cannot share one code.
+/// What the QR code encodes. The phone camera needs a web address, which opens a page with an
+/// "Open in the iPhone app" button. The scanner inside the app takes the deep link directly.
 private enum QRPayloadMode: String, CaseIterable, Identifiable {
-    case webDashboard
+    case phoneCamera
     case iosApp
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .webDashboard: return "Web dashboard"
-        case .iosApp: return "iOS app"
+        case .phoneCamera: return "Phone camera"
+        case .iosApp: return "In the iOS app"
         }
     }
 }
@@ -60,7 +60,7 @@ private struct QRPairingView: View {
     /// there is no App Store build, so a camera scan on any other phone lands on "no app can open
     /// this address". A Mac the iOS app has already registered with is the one case where the
     /// deep link is the better opening bet.
-    @State private var mode: QRPayloadMode = WatchBridgeServer.hasPairedIOSApp() ? .iosApp : .webDashboard
+    @State private var mode: QRPayloadMode = WatchBridgeServer.hasPairedIOSApp() ? .iosApp : .phoneCamera
     /// The bridge publishes its listening state from its own queue and nothing observable, so the
     /// window polls it while it is open.
     @State private var bridgeRunning = WatchBridgeServer.shared.isRunning
@@ -68,8 +68,8 @@ private struct QRPairingView: View {
 
     private var qrPayload: String? {
         switch mode {
-        case .webDashboard:
-            return tunnel.preferredDashboardURL
+        case .phoneCamera:
+            return tunnel.pairingPageURL
         case .iosApp:
             let uri = tunnel.pairingURI
             return uri.isEmpty ? nil : uri
@@ -93,7 +93,7 @@ private struct QRPairingView: View {
                         .font(.headline)
                         .foregroundStyle(.white)
                 }
-                Text("Open the dashboard in any phone browser, or pair the iOS app")
+                Text("Pair the iPhone app with this Mac")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -165,7 +165,7 @@ private struct QRPairingView: View {
                             .foregroundStyle(.secondary)
                     }
                     if !tunnel.isTunnelEnabled {
-                        Text("The internet tunnel is off, so the dashboard works on this Wi-Fi only.")
+                        Text("The internet tunnel is off, so pairing works on this Wi-Fi only.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -240,11 +240,11 @@ private struct QRPairingView: View {
                     guard let payload = qrPayload else { return }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(payload, forType: .string)
-                    showCopied(mode == .webDashboard ? "Dashboard link copied" : "iPhone pairing code copied")
+                    showCopied(mode == .phoneCamera ? "Pairing link copied" : "iPhone pairing code copied")
                 } label: {
                     Label(
-                        mode == .webDashboard ? "Copy Dashboard Link" : "Copy iOS Code",
-                        systemImage: mode == .webDashboard ? "link" : "iphone"
+                        mode == .phoneCamera ? "Copy Pairing Link" : "Copy iOS Code",
+                        systemImage: mode == .phoneCamera ? "link" : "iphone"
                     )
                     .font(.caption.weight(.medium))
                     .frame(maxWidth: .infinity)
@@ -282,11 +282,11 @@ private struct QRPairingView: View {
 
     private var qrCaption: String {
         switch mode {
-        case .webDashboard:
+        case .phoneCamera:
             if tunnel.state.isRunning {
-                return "Scan with your phone camera to open the dashboard in your browser. Works on cellular too."
+                return "Scan with your phone camera, then tap Open in the iPhone app. Works on cellular too."
             }
-            return "Scan with your phone camera to open the dashboard in your browser, on this Wi-Fi."
+            return "Scan with your phone camera on this Wi-Fi, then tap Open in the iPhone app."
         case .iosApp:
             return "Scan from inside the AntigravityRemote app. A phone camera cannot open this link."
         }
