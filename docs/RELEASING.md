@@ -50,6 +50,11 @@ Both workflows have to be green for the commit you are about to tag:
   commits touched only docs or the cockpit, the newest run belongs to an older
   commit. Start one for the exact commit with `gh workflow run apple.yml`.
 
+A local green build does not prove the macOS jobs are green: the hosted runners
+carry an older Swift toolchain than a current Mac, so type-inference and
+concurrency diagnostics that pass locally can still fail there. Always read the
+run, never assume it.
+
 ### 3. Dry run the bump
 
 ```bash
