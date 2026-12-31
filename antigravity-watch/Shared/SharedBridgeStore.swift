@@ -313,6 +313,8 @@ public struct SharedChatSummary: Codable, Identifiable, Equatable, Hashable, Sen
     public let stepCount: Int
     public let activeSubagents: Int
     public let pendingQuestionText: String?
+    /// Set only when one tap may answer the question shown in this row (see `QuestionApproval`).
+    public let approveQuestionId: String?
 
     public var isWaiting: Bool { phase == "waitingForUser" }
     public var isRunning: Bool { phase == "running" }
@@ -322,6 +324,7 @@ public struct SharedChatSummary: Codable, Identifiable, Equatable, Hashable, Sen
 
     enum CodingKeys: String, CodingKey {
         case id, title, projectName, projectId, phase, currentAction, stepCount, activeSubagents, pendingQuestionText
+        case approveQuestionId
     }
 
     public init(
@@ -333,7 +336,8 @@ public struct SharedChatSummary: Codable, Identifiable, Equatable, Hashable, Sen
         currentAction: String,
         stepCount: Int,
         activeSubagents: Int = 0,
-        pendingQuestionText: String? = nil
+        pendingQuestionText: String? = nil,
+        question: QuestionApproval.ShownQuestion? = nil
     ) {
         self.id = id
         self.title = title
@@ -344,6 +348,7 @@ public struct SharedChatSummary: Codable, Identifiable, Equatable, Hashable, Sen
         self.stepCount = stepCount
         self.activeSubagents = activeSubagents
         self.pendingQuestionText = pendingQuestionText
+        self.approveQuestionId = question?.approveQuestionId
     }
 
     public init(from decoder: Decoder) throws {
@@ -357,6 +362,7 @@ public struct SharedChatSummary: Codable, Identifiable, Equatable, Hashable, Sen
         self.stepCount = try c.decodeIfPresent(Int.self, forKey: .stepCount) ?? 0
         self.activeSubagents = try c.decodeIfPresent(Int.self, forKey: .activeSubagents) ?? 0
         self.pendingQuestionText = try c.decodeIfPresent(String.self, forKey: .pendingQuestionText)
+        self.approveQuestionId = try c.decodeIfPresent(String.self, forKey: .approveQuestionId)
     }
 }
 
@@ -591,7 +597,8 @@ public struct SharedWidgetSnapshot: Codable, Equatable, Sendable {
                 phase: "waitingForUser",
                 currentAction: "Ready to deploy changes?",
                 stepCount: 12,
-                pendingQuestionText: "Ready to deploy changes?"
+                pendingQuestionText: "Ready to deploy changes?",
+                question: .init(questionId: "preview", options: ["Yes", "No"], isSingleChoice: true)
             ),
             SharedChatSummary(
                 id: "preview-2",
@@ -867,7 +874,7 @@ public enum SharedBridgeStore {
 
     public static func statusCountsSignature(for snapshot: SharedWidgetSnapshot) -> String {
         let top = snapshot.activeChats.first
-        return "\(snapshot.isConnected)|\(snapshot.isCloudFallback)|\(snapshot.effectiveRunningCount)|\(snapshot.effectiveWaitingCount)|\(snapshot.effectiveCompletedCount)|\(top?.id ?? ""):\(top?.phase ?? "")"
+        return "\(snapshot.isConnected)|\(snapshot.isCloudFallback)|\(snapshot.effectiveRunningCount)|\(snapshot.effectiveWaitingCount)|\(snapshot.effectiveCompletedCount)|\(top?.id ?? ""):\(top?.phase ?? ""):\(top?.approveQuestionId ?? "")"
     }
 
     public static func encodeWatchSyncJSONString(snapshot: SharedWidgetSnapshot, source: String) -> String? {
@@ -1414,7 +1421,8 @@ public enum SharedBridgeAPI {
                     currentAction: resolvedAction,
                     stepCount: (item["stepCount"] as? Int) ?? 0,
                     activeSubagents: (item["activeSubagents"] as? Int) ?? 0,
-                    pendingQuestionText: item["pendingQuestionText"] as? String
+                    pendingQuestionText: item["pendingQuestionText"] as? String,
+                    question: QuestionApproval.ShownQuestion(userInfo: item)
                 )
             }
         }
@@ -1496,41 +1504,49 @@ public enum SharedBridgeAPI {
 
     // MARK: - Interactive Widget Actions
 
+    /// Answers go out exactly once. `performWithFailover` repeats a request on the next address, which
+    /// is fine for a status read and wrong for an approval, so it only picks a live address here.
     public static func approveOrAnswerQuestion(
         chatId: String,
         projectId: String,
-        optionIndices: [Int] = [0],
-        writeIn: String = "",
+        questionId: String,
+        optionIndices: [Int] = [QuestionApproval.approveOptionIndex],
         action: String = "submit"
-    ) async -> (ok: Bool, error: String?) {
+    ) async -> QuestionApproval.Outcome {
+        let creds = SharedBridgeStore.loadCredentials()
+        let shownOnCloud = creds.cloudFallbackMode == .preferCloud
+            || SharedBridgeStore.loadSnapshot()?.isCloudFallback == true
+        guard let live = await performWithFailover(pathAndQuery: "/api/ping", fastWidgetBudget: true),
+              live.statusCode == 200 else { return .unreachable }
+        guard live.isCloud == shownOnCloud else { return .otherRuntime }
+
         let payload: [String: Any] = [
             "projectId": projectId,
             "action": action,
+            "questionId": questionId,
             "answers": [[
                 "optionIndices": optionIndices,
-                "writeIn": writeIn,
+                "writeIn": "",
                 "skip": action == "skip"
             ]]
         ]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload),
-              let res = await performWithFailover(
-                pathAndQuery: "/api/chat/\(chatId)/answer",
-                method: "POST",
-                contentType: "application/json; charset=utf-8",
-                body: body,
-                timeout: 12.0
-              ) else {
-            return (false, "Cannot reach Mac")
+        guard let url = URL(string: "\(live.usedBase)/api/chat/\(chatId)/answer") else { return .unreachable }
+        let token = live.isCloud ? creds.effectiveCloudAuthToken : SharedBridgeStore.loadCredentials().authToken
+        var req = makeRequest(url: url, method: "POST", authToken: token, timeout: 12.0)
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        do {
+            let (data, resp) = try await remoteSession.data(for: req)
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            return QuestionApproval.outcome(
+                statusCode: (resp as? HTTPURLResponse)?.statusCode ?? 0,
+                ok: (obj["ok"] as? Bool) == true,
+                code: obj["code"] as? String,
+                error: obj["error"] as? String
+            )
+        } catch {
+            return QuestionApproval.outcome(forTransportError: error)
         }
-        let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
-        if res.statusCode == 200 && (obj["ok"] as? Bool) == true {
-            return (true, nil)
-        }
-        // Fallback: if question modal wasn't active, send "Yes, continue"
-        if action == "submit" && writeIn.isEmpty {
-            return await sendMessage(chatId: chatId, projectId: projectId, text: "Yes, continue")
-        }
-        return (false, (obj["error"] as? String) ?? "Failed to submit answer")
     }
 
     public static func stopChat(chatId: String, projectId: String) async -> (ok: Bool, error: String?) {

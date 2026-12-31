@@ -7252,11 +7252,11 @@ struct iOSChatDetailView: View {
             chatId: liveChat.id,
             projectId: liveChat.projectId,
             answers: payload,
-            action: "submit"
+            questionId: pendingQuestions.first?.questionId
         )
 
         isSubmittingAnswer = false
-        if res.ok {
+        if res.isAccepted {
             bannerIsError = false
             statusBanner = "✓ Answer sent to agent"
             pendingQuestions = []
@@ -7267,7 +7267,8 @@ struct iOSChatDetailView: View {
             await loadMessages(forceFresh: true)
         } else {
             bannerIsError = true
-            statusBanner = res.error ?? "Failed to send answer"
+            statusBanner = QuestionApproval.message(for: res, action: .answer)
+            await loadMessages(forceFresh: true)
         }
     }
 
@@ -7278,10 +7279,11 @@ struct iOSChatDetailView: View {
             chatId: liveChat.id,
             projectId: liveChat.projectId,
             answers: [],
-            action: "skip"
+            action: "skip",
+            questionId: pendingQuestions.first?.questionId
         )
         isSubmittingAnswer = false
-        if res.ok {
+        if res.isAccepted {
             bannerIsError = false
             statusBanner = "✓ Question skipped"
             pendingQuestions = []
@@ -7292,7 +7294,8 @@ struct iOSChatDetailView: View {
             await loadMessages(forceFresh: true)
         } else {
             bannerIsError = true
-            statusBanner = res.error ?? "Failed to skip"
+            statusBanner = QuestionApproval.message(for: res, action: .skip)
+            await loadMessages(forceFresh: true)
         }
     }
 
@@ -7894,8 +7897,11 @@ struct iOSChatDetailView: View {
             }
             let incoming = stream.pendingQuestions ?? []
             if incoming != self.pendingQuestions {
+                // Options ticked for the previous question must not carry over to the next one.
+                let shownId = self.pendingQuestions.first?.questionId
+                let isAnotherQuestion = shownId != nil && !incoming.isEmpty && incoming.first?.questionId != shownId
                 self.pendingQuestions = incoming
-                if incoming.isEmpty && !self.liveChat.isWaiting {
+                if isAnotherQuestion || (incoming.isEmpty && !self.liveChat.isWaiting) {
                     self.selectedOptionsByQ = [:]
                     self.writeInByQ = [:]
                 }

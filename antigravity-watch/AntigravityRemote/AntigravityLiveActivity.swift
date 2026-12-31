@@ -21,6 +21,8 @@ public struct AntigravityActivityAttributes: ActivityAttributes {
         public var activeSubagents: Int
         public var focusedCategoryIndex: Int
         public var focusedCategoryTotal: Int
+        /// Set only when one tap may answer the question on screen (see `QuestionApproval`).
+        public var approveQuestionId: String?
 
         public init(
             activeCount: Int,
@@ -36,7 +38,8 @@ public struct AntigravityActivityAttributes: ActivityAttributes {
             stepCount: Int,
             activeSubagents: Int = 0,
             focusedCategoryIndex: Int = 1,
-            focusedCategoryTotal: Int = 1
+            focusedCategoryTotal: Int = 1,
+            approveQuestionId: String? = nil
         ) {
             self.activeCount = activeCount
             self.runningCount = runningCount ?? max(0, activeCount - waitingCount)
@@ -52,13 +55,14 @@ public struct AntigravityActivityAttributes: ActivityAttributes {
             self.activeSubagents = activeSubagents
             self.focusedCategoryIndex = focusedCategoryIndex
             self.focusedCategoryTotal = focusedCategoryTotal
+            self.approveQuestionId = approveQuestionId
         }
 
         private enum CodingKeys: String, CodingKey {
             case activeCount, runningCount, waitingCount, completedCount
             case primaryChatId, primaryProjectId, primaryProject, primaryTitle
             case currentAction, phase, stepCount, activeSubagents
-            case focusedCategoryIndex, focusedCategoryTotal
+            case focusedCategoryIndex, focusedCategoryTotal, approveQuestionId
         }
 
         public init(from decoder: Decoder) throws {
@@ -79,6 +83,7 @@ public struct AntigravityActivityAttributes: ActivityAttributes {
             self.activeSubagents = try c.decodeIfPresent(Int.self, forKey: .activeSubagents) ?? 0
             self.focusedCategoryIndex = try c.decodeIfPresent(Int.self, forKey: .focusedCategoryIndex) ?? 1
             self.focusedCategoryTotal = try c.decodeIfPresent(Int.self, forKey: .focusedCategoryTotal) ?? 1
+            self.approveQuestionId = try c.decodeIfPresent(String.self, forKey: .approveQuestionId)
         }
     }
 
@@ -135,7 +140,8 @@ public enum AntigravityLiveActivityStateBuilder {
             stepCount: primary.stepCount,
             activeSubagents: primary.activeSubagents,
             focusedCategoryIndex: resolved.index,
-            focusedCategoryTotal: resolved.total
+            focusedCategoryTotal: resolved.total,
+            approveQuestionId: primary.isWaiting ? primary.approveQuestionId : nil
         )
     }
 }
@@ -346,7 +352,8 @@ final class LiveActivityManager {
             stepCount: primary.stepCount,
             activeSubagents: primary.activeSubagents,
             focusedCategoryIndex: catIndex,
-            focusedCategoryTotal: catTotal
+            focusedCategoryTotal: catTotal,
+            approveQuestionId: primary.isWaiting ? primary.shownQuestion.approveQuestionId : nil
         )
 
         let staleInterval: TimeInterval = (runningChats.isEmpty && waitingChats.isEmpty) ? 300 : 120

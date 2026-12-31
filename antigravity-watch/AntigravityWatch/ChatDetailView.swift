@@ -535,8 +535,11 @@ struct ChatDetailView: View {
             self.queuedMessages = stream.queuedMessages ?? []
             let incoming = stream.pendingQuestions ?? []
             if incoming != self.pendingQuestions {
+                // Options ticked for the previous question must not carry over to the next one.
+                let shownId = self.pendingQuestions.first?.questionId
+                let isAnotherQuestion = shownId != nil && incoming.first?.questionId != shownId
                 self.pendingQuestions = incoming
-                if incoming.isEmpty {
+                if incoming.isEmpty || isAnotherQuestion {
                     self.selectedOptionsByQ = [:]
                 }
             }
@@ -617,7 +620,8 @@ struct ChatDetailView: View {
                         Button {
                             if isSingleTapMode {
                                 selectedOptionsByQ[q.index] = [optIdx]
-                                Task { await submitWatchAnswers() }
+                                let tapped = pendingQuestions
+                                Task { await submitWatchAnswers(for: tapped) }
                             } else {
                                 var set = selectedOptionsByQ[q.index] ?? []
                                 if q.isMultiSelect {
@@ -658,7 +662,8 @@ struct ChatDetailView: View {
 
             if !isSingleTapMode {
                 Button {
-                    Task { await submitWatchAnswers() }
+                    let shown = pendingQuestions
+                    Task { await submitWatchAnswers(for: shown) }
                 } label: {
                     HStack(spacing: 4) {
                         if isSubmittingAnswer {
@@ -695,12 +700,12 @@ struct ChatDetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private func submitWatchAnswers() async {
-        guard !pendingQuestions.isEmpty else { return }
+    private func submitWatchAnswers(for questions: [PendingQuestion]) async {
+        guard !questions.isEmpty else { return }
         isSubmittingAnswer = true
         feedbackBanner = nil
 
-        let payload: [QuestionAnswerPayload] = pendingQuestions.map { q in
+        let payload: [QuestionAnswerPayload] = questions.map { q in
             let indices = Array((selectedOptionsByQ[q.index] ?? []).sorted())
             return QuestionAnswerPayload(optionIndices: indices, writeIn: "", skip: indices.isEmpty)
         }
@@ -709,10 +714,10 @@ struct ChatDetailView: View {
             chatId: liveChat.id,
             projectId: liveChat.projectId,
             answers: payload,
-            action: "submit"
+            questionId: questions.first?.questionId
         )
         isSubmittingAnswer = false
-        if res.ok {
+        if res.isAccepted {
             feedbackIsError = false
             feedbackBanner = "✓ Answer sent"
             pendingQuestions = []
@@ -723,7 +728,8 @@ struct ChatDetailView: View {
             await client.refreshStatus()
         } else {
             feedbackIsError = true
-            feedbackBanner = res.error ?? "Send failed"
+            feedbackBanner = QuestionApproval.message(for: res, action: .answer)
+            await loadMessages()
         }
     }
 
@@ -734,10 +740,11 @@ struct ChatDetailView: View {
             chatId: liveChat.id,
             projectId: liveChat.projectId,
             answers: [],
-            action: "skip"
+            action: "skip",
+            questionId: pendingQuestions.first?.questionId
         )
         isSubmittingAnswer = false
-        if res.ok {
+        if res.isAccepted {
             feedbackIsError = false
             feedbackBanner = "✓ Skipped"
             pendingQuestions = []
@@ -748,7 +755,8 @@ struct ChatDetailView: View {
             await client.refreshStatus()
         } else {
             feedbackIsError = true
-            feedbackBanner = res.error ?? "Error"
+            feedbackBanner = QuestionApproval.message(for: res, action: .skip)
+            await loadMessages()
         }
     }
 

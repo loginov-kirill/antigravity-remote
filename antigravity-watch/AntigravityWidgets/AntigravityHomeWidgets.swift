@@ -2,6 +2,7 @@ import WidgetKit
 import SwiftUI
 import AppIntents
 import ActivityKit
+import UserNotifications
 
 // MARK: - Live Activity Sync Helper (for Interactive Widget & Dynamic Island Buttons)
 
@@ -68,31 +69,75 @@ struct ApproveWidgetChatIntent: AppIntent {
     @Parameter(title: "Project ID")
     var projectId: String
 
+    /// Empty for a button drawn by an app version that did not know about question ids.
+    @Parameter(title: "Question ID", default: "")
+    var questionId: String
+
     init() {
         self.chatId = ""
         self.projectId = ""
+        self.questionId = ""
     }
 
-    init(chatId: String, projectId: String) {
+    init(chatId: String, projectId: String, questionId: String) {
         self.chatId = chatId
         self.projectId = projectId
+        self.questionId = questionId
+    }
+
+    init(chat: SharedChatSummary) {
+        self.init(chatId: chat.id, projectId: chat.projectId, questionId: chat.approveQuestionId ?? "")
     }
 
     func perform() async throws -> some IntentResult {
         guard !chatId.isEmpty else { return .result() }
-        _ = await SharedBridgeAPI.approveOrAnswerQuestion(
-            chatId: chatId,
-            projectId: projectId,
-            optionIndices: [0],
-            writeIn: "",
-            action: "submit"
-        )
+        if let questionId = QuestionApproval.cleanId(questionId) {
+            let outcome = await SharedBridgeAPI.approveOrAnswerQuestion(
+                chatId: chatId,
+                projectId: projectId,
+                questionId: questionId
+            )
+            if let message = QuestionApproval.message(for: outcome, action: .approve) {
+                await notifyNotApproved(message)
+            }
+        } else {
+            await notifyNotApproved(QuestionApproval.openChatMessage)
+        }
         try? await Task.sleep(nanoseconds: 500_000_000)
         let snap = await SharedBridgeAPI.fetchStatusAndSaveSnapshot()
         await syncLiveActivitiesFromWidget(snapshot: snap)
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
+
+    /// A widget button cannot open the app or show an alert, so the reason arrives as a local
+    /// notification that leads to the chat.
+    private func notifyNotApproved(_ message: String) async {
+        let content = UNMutableNotificationContent()
+        content.title = "Not approved"
+        content.body = message
+        content.sound = .default
+        content.targetContentIdentifier = chatId
+        content.userInfo = [
+            "chatId": chatId,
+            "projectId": projectId,
+            "deepLink": makeWidgetChatDeepLinkURL(chatId: chatId, projectId: projectId).absoluteString,
+            "type": "answer-failed"
+        ]
+        let request = UNNotificationRequest(identifier: "agy-answer-\(chatId)", content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+}
+
+/// Where a waiting chat leads when one tap cannot answer its question.
+private func widgetAnswerURL(_ chat: SharedChatSummary) -> URL {
+    makeWidgetChatDeepLinkURL(
+        chatId: chat.id,
+        title: chat.title,
+        projectName: chat.projectName,
+        projectId: chat.projectId,
+        phase: chat.phase
+    )
 }
 
 @available(iOS 17.0, *)
@@ -349,8 +394,18 @@ private struct AntigravityDashboardWidgetView: View {
                 }
                 Spacer(minLength: 0)
 
-                if primary.isWaiting {
-                    Button(intent: ApproveWidgetChatIntent(chatId: primary.id, projectId: primary.projectId)) {
+                if primary.isWaiting, primary.approveQuestionId == nil {
+                    Link(destination: widgetAnswerURL(primary)) {
+                        Label("Answer", systemImage: "arrow.uturn.left")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(WidgetTheme.orange)
+                            .clipShape(Capsule())
+                    }
+                } else if primary.isWaiting {
+                    Button(intent: ApproveWidgetChatIntent(chat: primary)) {
                         Label("Approve", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.black)
@@ -659,8 +714,18 @@ private struct AntigravityDashboardWidgetView: View {
                 .contentShape(Rectangle())
             }
 
-            if chat.isWaiting {
-                Button(intent: ApproveWidgetChatIntent(chatId: chat.id, projectId: chat.projectId)) {
+            if chat.isWaiting, chat.approveQuestionId == nil {
+                Link(destination: widgetAnswerURL(chat)) {
+                    Text("Answer")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(WidgetTheme.orange)
+                        .clipShape(Capsule())
+                }
+            } else if chat.isWaiting {
+                Button(intent: ApproveWidgetChatIntent(chat: chat)) {
                     HStack(spacing: 3) {
                         Image(systemName: "checkmark")
                             .font(.system(size: 9.5, weight: .bold))
