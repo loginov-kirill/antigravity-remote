@@ -37,7 +37,7 @@
 
 ## 3. Transparent iPhone -> Cloud Auto-Fallback Architecture (`antigravity-remote`)
 
-`AntigravityRemote` (iOS), `AntigravityWatch` (watchOS), `AntigravityWidgets`, `AntigravityShare`, and the embedded Mobile Web Dashboard implement automatic primary-to-cloud failover with automatic Mac wake preemption:
+`AntigravityRemote` (iOS), `AntigravityWatch` (watchOS), `AntigravityWidgets`, and `AntigravityShare` implement automatic primary-to-cloud failover with automatic Mac wake preemption:
 
 ```text
 iPhone / Apple Watch / Share Sheet / Widgets
