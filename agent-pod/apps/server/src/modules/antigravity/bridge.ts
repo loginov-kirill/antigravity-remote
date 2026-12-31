@@ -390,7 +390,29 @@ const SUBMIT_QUESTION = (isLast: boolean, isMulti: boolean, headerBefore: string
   return 'auto_advanced';
 })()`;
 
-const CURRENT_CONVERSATION = `(() => { const m = window.location.pathname.match(/^\\/c\\/([^\\/]+)/); return m ? m[1] : ''; })()`;
+/**
+ * Where a new conversation stands. The app empties the composer the moment it
+ * takes a message and puts the text back when the start fails, so an enabled
+ * send button on the start page means nothing is in flight.
+ */
+const NEW_CONVERSATION_STATE = `(() => {
+  const m = window.location.pathname.match(/^\\/c\\/([^\\/]+)/);
+  const send = document.querySelector('[data-testid="send-button"]');
+  const toast = document.querySelector('[data-testid="toast-notification"][data-notification-tag="start-conversation-error"]')
+    || document.querySelector('[data-testid="toast-notification"][data-notification-tag="send-intent-validation-error"]');
+  return {
+    id: m ? m[1] : '',
+    unsent: !m && !!send && !send.disabled,
+    problem: toast ? (toast.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200) : ''
+  };
+})()`;
+
+const CLICK_SEND = `(() => {
+  const btn = document.querySelector('[data-testid="send-button"]');
+  if (!btn || btn.disabled || /^\\/c\\//.test(window.location.pathname)) return false;
+  btn.click();
+  return true;
+})()`;
 
 const MODEL_MENU_OPEN = `(() => {
   const btn = document.querySelector('[data-testid="model-selector-trigger"]');
@@ -461,6 +483,58 @@ const CLICK_BASE_MODEL = (base: string, full: string) => `(() => {
   }
   return false;
 })()`;
+
+// ---------------------------------------------------------------------------
+// Starting a conversation
+// ---------------------------------------------------------------------------
+
+export interface NewConversationState {
+  /** Id of the conversation the window shows, empty on the start page. */
+  id: string;
+  /** The message still sits in the composer, ready to send. */
+  unsent: boolean;
+  /** What the app's own notice says went wrong, if one is up. */
+  problem: string;
+}
+
+const START_POLL_MS = 200;
+const START_POLLS = 60;
+/** Polls in a row the message must sit unsent before it is sent again. */
+const UNSENT_POLLS = 5;
+const MAX_RESENDS = 2;
+
+/**
+ * Wait until the app has opened the conversation just submitted. The app can
+ * drop the first Enter, or show the conversation for a moment and take it back
+ * when the start fails. Either way the message ends up in the composer again,
+ * and only then is it sent once more, so it can never start twice.
+ */
+export async function awaitNewConversation(
+  read: () => Promise<NewConversationState>,
+  resend: () => Promise<unknown>,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<string> {
+  let seen = '';
+  let unsentFor = 0;
+  let resends = 0;
+  let problem = '';
+  for (let poll = 0; poll < START_POLLS; poll++) {
+    await wait(START_POLL_MS);
+    const state = await read();
+    if (state.problem) problem = state.problem;
+    // Two polls in a row: a start that fails at once shows the id only briefly.
+    if (state.id && state.id === seen) return state.id;
+    seen = state.id;
+    unsentFor = state.unsent ? unsentFor + 1 : 0;
+    if (unsentFor < UNSENT_POLLS) continue;
+    if (resends === MAX_RESENDS) break;
+    resends++;
+    unsentFor = 0;
+    log.warn(`Antigravity left the first message unsent, sending it again (${resends} of ${MAX_RESENDS})`);
+    await resend();
+  }
+  throw new Error(problem || 'Antigravity did not open the new conversation');
+}
 
 // ---------------------------------------------------------------------------
 // The bridge
@@ -708,12 +782,10 @@ export class CdpBridge implements AntigravityBridge {
       await this.attach(session, opts.attachments);
       await this.typePrompt(session, opts.text);
       await this.submit(session, opts.text, null);
-      for (let attempt = 0; attempt < 15; attempt++) {
-        await sleep(200);
-        const id = await session.evaluate<string>(CURRENT_CONVERSATION);
-        if (id) return id;
-      }
-      throw new Error('Antigravity did not open the new conversation');
+      return awaitNewConversation(
+        () => session.evaluate<NewConversationState>(NEW_CONVERSATION_STATE),
+        () => session.evaluate<boolean>(CLICK_SEND),
+      );
     });
   }
 
