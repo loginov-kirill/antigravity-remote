@@ -8666,7 +8666,7 @@ final class AntigravityMonitor: ObservableObject {
             projectId: projectId,
             session: session
         )
-        guard !windowTargets.isEmpty else { return .init(ok: false, error: "Antigravity DevTools port not found — is Antigravity running?") }
+        guard !windowTargets.isEmpty else { return .init(ok: false, error: "Antigravity DevTools port not found. Is Antigravity running?") }
 
         for window in windowTargets {
             let wsUrl = window.wsURL
