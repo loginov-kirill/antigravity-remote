@@ -619,3 +619,13 @@
   - Resolve `brain/<id>` (transcripts, artifacts, and `/brain/` -> `/vault/brain/` media paths) and `conversations/<id>.db` across live store roots first and `<root>/vault` second (`contentDataDirs` / `_content_roots` / `transcriptFiles` + `StepStore`), ignoring non-absolute `app_data_dir` column tokens such as `"antigravity"`.
   - Never return an empty stream merely because `transcript.jsonl` is absent: hydrate unflushed `USER_INPUT` (`step_type = 14`, protobuf field `19.2` / `19.3.1` + `5.1.1`) and `ERROR_MESSAGE` (`step_type = 17`) rows directly from `conversations/<id>.db` (`immutable=1` when no pending WAL), and fall back to `conversations_fts` (`chunk_index >= 0`) for pre-vault pruned threads.
   - Whenever an idle conversation (`!isRunningNow`, no pending questions or queued messages, `>= 15s` elapsed since prompt timestamp/mtime so fresh sends never flicker) ends on a `user` message with zero planner steps and no `ERROR_MESSAGE`, surface an actionable `"Turn stopped before answering"` `agentError` card (`ErrorCard` in Pod) so 1-tap `Retry` and cross-engine handoff are always available.
+
+## 60. Approve Must Answer Only the Question That Was Shown (`QuestionApproval.swift`, `DerivationCore.swift`, `WatchBridgeServer.swift`, `agy_linux_bridge.py`)
+- **Symptoms:** Tapping Approve on a stale notification, widget or Live Activity could answer a newer question the person had never seen. When the question was already gone, the clients sent "Yes, continue" as a chat message, so a late tap started new work. A timeout could be repeated on the next address and answer twice.
+- **Root cause:** Answer requests named only the chat, option 0 was assumed to mean yes, and every failure went down the same path as "no dialog is open".
+- **Rules for Future Changes:**
+  - Every surface that shows a question keeps its `questionId` from the moment it is drawn and sends it back with the answer. Clients treat the id as opaque. The bridges answer HTTP 409 with a `code` when it is no longer the pending question, before touching the agent.
+  - Never turn a failed approval into a chat message. Say what happened and lead to the chat.
+  - One tap approves only a single-choice question whose first option is affirmative (`QuestionApproval.approve`). Everything else opens the chat.
+  - Send an answer exactly once. Find a live address with `GET /api/ping` first, then make one `POST`. A timeout after that claims neither success nor failure.
+  - New surfaces that can answer (voice, Shortcuts, Walk-and-Talk) must carry the id too.
