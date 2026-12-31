@@ -121,9 +121,9 @@ cloud. The phone also stops depending on the Mac being awake.
   instead of draining. A running agent or a live Walk and Talk session resets
   the window.
 - **One cockpit for Mac and cloud agents.** Local and 24/7 cloud conversations
-  appear and are controlled in the same list, next to a quota gauge that
-  reports the remaining 5 hour and weekly pools, the burn rate per hour and the
-  projected runway.
+  appear and are controlled in the same list.
+- **"Open Cockpit".** One menu item and one drawer button bring Pod forward: the
+  app when it is installed, else its page in the browser.
 - Tailscale mesh addresses are published in the pairing beacon and in the
   status payload and preferred over the public tunnel, and a Tailscale
   `100.64/10` address is no longer mistaken for the LAN IP.
@@ -269,6 +269,10 @@ cloud. The phone also stops depending on the Mac being awake.
 - The automation scheduler inside the macOS HUD. It had imported a copy of every
   cockpit automation and ran it a second time, seconds apart from the original.
   Automations now live in the cockpit only.
+- HUD screens that the cockpit covers: the new-chat form in the drawer, the quota
+  bar with its model switcher, and the Account and Analytics tabs in Settings.
+  The phone keeps its own account, quota and analytics screens, and the HUD still
+  collects the data behind them. Starting a chat by voice is unchanged.
 - The separate **Today** tab on iPhone, added and then withdrawn during this
   cycle. Its useful half, the in-chat triage bar and the last-writer-wins Done
   state, stayed.

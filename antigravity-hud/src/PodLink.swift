@@ -135,3 +135,22 @@ enum PodLink {
         }
     }
 }
+
+// MARK: - Opening The Cockpit
+
+extension PodLink {
+    /// Brings Pod forward: the app when it is installed, else its page in the browser.
+    @MainActor
+    static func openCockpit() {
+        let workspace = NSWorkspace.shared
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: PodLinkCore.bundleId).first?.bundleURL
+        guard let app = running ?? workspace.urlForApplication(withBundleIdentifier: PodLinkCore.bundleId) else {
+            if let page = URL(string: PodLinkCore.origin) { workspace.open(page) }
+            return
+        }
+        workspace.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard error != nil, let page = URL(string: PodLinkCore.origin) else { return }
+            NSWorkspace.shared.open(page)
+        }
+    }
+}

@@ -511,11 +511,6 @@ final class HUDSettings: ObservableObject {
         didSet { defaults.set(hudFleetScope.rawValue, forKey: "hudFleetScopeV1") }
     }
 
-    /// Show the quiet model quota remaining & burn-rate bar at the top of the expanded HUD drawer
-    @Published var showQuotaBarInHUD: Bool {
-        didSet { defaults.set(showQuotaBarInHUD, forKey: "hudShowQuotaBarV1") }
-    }
-
     /// Unified engine filter inside the HUD drawer ("all", "antigravity", or "claude_code")
     @Published var hudEngineFilter: HUDEngineFilter {
         didSet { defaults.set(hudEngineFilter.rawValue, forKey: "hudEngineFilterV1") }
@@ -703,9 +698,6 @@ final class HUDSettings: ObservableObject {
         if defaults.string(forKey: "hudFleetScopeV1") == nil {
             defaults.set(HUDFleetScope.all.rawValue, forKey: "hudFleetScopeV1")
         }
-        if defaults.object(forKey: "hudShowQuotaBarV1") == nil {
-            defaults.set(true, forKey: "hudShowQuotaBarV1")
-        }
 
         self.isHUDVisible = defaults.bool(forKey: "isHUDVisible")
         let rawDock = defaults.string(forKey: "hudDockPositionV1") ?? HUDDockPosition.top.rawValue
@@ -757,7 +749,6 @@ final class HUDSettings: ObservableObject {
         self.agentProvider = HUDAgentProvider(rawValue: defaults.string(forKey: "hudAgentProviderV1") ?? "") ?? .antigravity
         let rawScope = defaults.string(forKey: "hudFleetScopeV1") ?? HUDFleetScope.all.rawValue
         self.hudFleetScope = HUDFleetScope(rawValue: rawScope) ?? .all
-        self.showQuotaBarInHUD = defaults.bool(forKey: "hudShowQuotaBarV1")
         let rawEngineFilter = defaults.string(forKey: "hudEngineFilterV1") ?? HUDEngineFilter.all.rawValue
         self.hudEngineFilter = HUDEngineFilter(rawValue: rawEngineFilter) ?? .all
         self.claudeSelectedModel = defaults.string(forKey: "claudeSelectedModelV1") ?? "default"

@@ -132,7 +132,6 @@ struct HUDRootView: View {
     @ObservedObject var voice = VoiceWakeManager.shared
     @ObservedObject var cloudMonitor = CloudFleetMonitor.shared
     @ObservedObject var claudeMonitor = ClaudeCodeMonitor.shared
-    @ObservedObject var quotaMonitor = QuotaBurnMonitor.shared
     @ObservedObject var crashMonitor = CrashReportMonitor.shared
     var onLayoutChanged: () -> Void
     var onRequestKeyboardFocus: () -> Void
@@ -142,26 +141,13 @@ struct HUDRootView: View {
 
     private let collapsedMaxItems = 3
 
-    @State private var isNewChatOpen = false
     @State private var isPortsDrawerOpen = false
-    @State private var isQuotaDrawerOpen = false
-    @State private var newChatTargetRuntime: ChatRuntimeSource = .mac
     @State private var autoExpandCardId: String? = nil
     @State private var activeInlineCardIds: Set<String> = []
     @State private var isExpandButtonHovered = false
     @State private var cardsNaturalHeight: CGFloat = 0
     @State private var copiedPortURL: Int? = nil
-    @State private var availableProjects: [(id: String, name: String)] = []
-    @State private var selectedProjectId: String = ""
-    @State private var newChatPrompt: String = ""
-    @State private var isCreatingChat = false
-    @State private var newChatError: String? = nil
     @State private var lastStatusCycleId: String? = nil
-    @FocusState private var isNewChatFieldFocused: Bool
-
-    private var isClaudeMode: Bool {
-        settings.agentProvider == .claudeCode
-    }
 
     private var isCloudActiveInUI: Bool {
         settings.showCloudAgentsInHUD && cloudMonitor.isConfigured
@@ -262,7 +248,7 @@ struct HUDRootView: View {
     }
 
     private var hasAnyInlineActivity: Bool {
-        isNewChatOpen || isPortsDrawerOpen || isQuotaDrawerOpen || !activeInlineCardIds.isEmpty
+        isPortsDrawerOpen || !activeInlineCardIds.isEmpty
     }
 
     var body: some View {
@@ -291,7 +277,6 @@ struct HUDRootView: View {
         }
         .onChange(of: isDrawerExpanded) { _, expanded in
             if expanded {
-                Task { await quotaMonitor.refreshIfNeeded(maxAge: 35) }
                 if isCloudActiveInUI {
                     let stale = cloudMonitor.lastSyncedAt.map { Date().timeIntervalSince($0) > 25 } ?? true
                     if stale {
@@ -299,9 +284,7 @@ struct HUDRootView: View {
                     }
                 }
             } else if hasAnyInlineActivity {
-                isNewChatOpen = false
                 isPortsDrawerOpen = false
-                isQuotaDrawerOpen = false
                 activeInlineCardIds.removeAll()
                 onComposingStateChanged(false)
             }
@@ -309,9 +292,7 @@ struct HUDRootView: View {
         }
         .onChange(of: settings.isCollapsedToPill) { _, collapsed in
             if collapsed && hasAnyInlineActivity {
-                isNewChatOpen = false
                 isPortsDrawerOpen = false
-                isQuotaDrawerOpen = false
                 activeInlineCardIds.removeAll()
                 onComposingStateChanged(false)
             }
@@ -324,15 +305,7 @@ struct HUDRootView: View {
         .onChange(of: settings.hudFleetScope) { _, _ in
             DispatchQueue.main.async { onLayoutChanged() }
         }
-        .onChange(of: isNewChatOpen) { _, _ in
-            onComposingStateChanged(hasAnyInlineActivity)
-            DispatchQueue.main.async { onLayoutChanged() }
-        }
         .onChange(of: isPortsDrawerOpen) { _, _ in
-            onComposingStateChanged(hasAnyInlineActivity)
-            DispatchQueue.main.async { onLayoutChanged() }
-        }
-        .onChange(of: isQuotaDrawerOpen) { _, _ in
             onComposingStateChanged(hasAnyInlineActivity)
             DispatchQueue.main.async { onLayoutChanged() }
         }
@@ -343,7 +316,7 @@ struct HUDRootView: View {
         let pruned = activeInlineCardIds.intersection(validIds)
         if pruned != activeInlineCardIds {
             activeInlineCardIds = pruned
-            onComposingStateChanged(isNewChatOpen || isPortsDrawerOpen || isQuotaDrawerOpen || !pruned.isEmpty)
+            onComposingStateChanged(isPortsDrawerOpen || !pruned.isEmpty)
         }
     }
 
@@ -575,12 +548,6 @@ struct HUDRootView: View {
             })?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height ?? 840
 
         var reserved: CGFloat = 128
-        if isNewChatOpen {
-            reserved += 86
-        }
-        if isQuotaDrawerOpen {
-            reserved += 170
-        }
         if isPortsDrawerOpen {
             let portRows = max(1, min(6, portsMonitor.devPorts.count))
             reserved += min(210, CGFloat(portRows) * 34 + 42)
@@ -720,19 +687,8 @@ struct HUDRootView: View {
                 quietCrashMarkerBar(crash: crash)
             }
 
-            if settings.showQuotaBarInHUD, let primaryBucket = quotaMonitor.primaryBucket {
-                quietQuotaHeaderBar(bucket: primaryBucket)
-                if isQuotaDrawerOpen {
-                    quotaDetailDrawer
-                }
-            }
-
             if isCloudActiveInUI {
                 fleetScopeBar
-            }
-
-            if isNewChatOpen {
-                quickNewChatDrawer
             }
 
             if isPortsDrawerOpen {
@@ -740,7 +696,7 @@ struct HUDRootView: View {
             }
 
             if listToRender.isEmpty {
-                if !isNewChatOpen && !isPortsDrawerOpen && !isQuotaDrawerOpen {
+                if !isPortsDrawerOpen {
                     idlePlaceholder
                 }
             } else {
@@ -879,245 +835,6 @@ struct HUDRootView: View {
         return lines.joined(separator: "\n")
     }
 
-    // MARK: - Quiet Model Quota & Burn-Rate Bar
-
-    private func quietQuotaHeaderBar(bucket: QuotaBucketSnapshot) -> some View {
-        let isElevated = bucket.severity != .calm
-        let accent = bucket.severity.accentColor
-
-        return Button {
-            let opening = !isQuotaDrawerOpen
-            withAnimation(.easeOut(duration: 0.15)) {
-                isQuotaDrawerOpen = opening
-            }
-            if opening {
-                Task { await quotaMonitor.refreshNow(forceAccountRefresh: true) }
-            }
-        } label: {
-            VStack(spacing: 3) {
-                HStack(spacing: 5) {
-                    if isElevated {
-                        Image(systemName: bucket.severity == .critical ? "flame.fill" : "bolt.fill")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(accent)
-                    }
-
-                    Text(bucket.shortHeaderTitle)
-                        .font(.system(size: 9.5, weight: isElevated ? .semibold : .medium, design: .rounded))
-                        .foregroundStyle(isElevated ? .white.opacity(0.92) : .white.opacity(0.50))
-                        .lineLimit(1)
-
-                    if !bucket.resetCountdownShort.isEmpty {
-                        Text("↻ \(bucket.resetCountdownShort)")
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundStyle(isElevated ? .white.opacity(0.68) : .white.opacity(0.36))
-                            .lineLimit(1)
-                    }
-
-                    if let paceText = bucket.paceBadgeText {
-                        Text(paceText)
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(accent.opacity(0.16))
-                            .clipShape(Capsule())
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 3)
-
-                    if let altHint = quotaMonitor.secondaryPoolHint, isElevated {
-                        Text(altHint)
-                            .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color(red: 0.56, green: 0.80, blue: 1.0).opacity(0.88))
-                            .lineLimit(1)
-                    }
-
-                    Text("\(bucket.remainingPercent)%")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isElevated ? accent : .white.opacity(0.62))
-
-                    Image(systemName: isQuotaDrawerOpen ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.36))
-                }
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(isElevated ? 0.11 : 0.07))
-                        Capsule()
-                            .fill(isElevated ? accent.opacity(0.92) : accent.opacity(0.52))
-                            .frame(width: max(3, geo.size.width * CGFloat(bucket.remainingFraction)))
-                    }
-                }
-                .frame(height: isElevated ? 3.5 : 2.5)
-            }
-            .padding(.horizontal, isElevated ? 6.5 : 3)
-            .padding(.vertical, isElevated ? 4.5 : 2)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isElevated ? accent.opacity(0.10) : Color.white.opacity(isQuotaDrawerOpen ? 0.05 : 0.0))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(isElevated ? accent.opacity(0.32) : Color.clear, lineWidth: 0.8)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Model quota remaining & burn pace — click to inspect pools or switch active model")
-    }
-
-    private var quotaDetailDrawer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: "gauge.with.dots.needle.67percent")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.48, green: 0.76, blue: 1.0))
-                Text(quotaMonitor.currentModelLabel.isEmpty ? "Quota & Burn Pace" : quotaMonitor.currentModelLabel)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(1)
-                Spacer()
-                Button {
-                    Task { await quotaMonitor.refreshNow(forceAccountRefresh: true) }
-                } label: {
-                    if quotaMonitor.isRefreshing {
-                        OrbitalSpinner(size: 9)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.6))
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("Refresh live model quotas")
-
-                Button {
-                    SettingsWindowController.shared.show(tab: .account)
-                } label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-                .buttonStyle(.plain)
-                .help("Open full Account & Quotas tab")
-            }
-
-            ForEach(quotaMonitor.pools) { pool in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text(pool.name)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(pool.isCurrentModelPool ? .white.opacity(0.90) : .white.opacity(0.62))
-                        if pool.isCurrentModelPool {
-                            Text("ACTIVE")
-                                .font(.system(size: 7.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color(red: 0.48, green: 0.78, blue: 1.0))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 0.5)
-                                .background(Color(red: 0.35, green: 0.68, blue: 1.0).opacity(0.18))
-                                .clipShape(Capsule())
-                        }
-                        Spacer()
-                    }
-
-                    ForEach(pool.buckets) { b in
-                        VStack(spacing: 2) {
-                            HStack(spacing: 4) {
-                                Text(b.windowLabel)
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.62))
-                                if let rate = b.burnPercentPerHour, rate >= 0.4 {
-                                    Text(String(format: "~%.0f%%/h", rate))
-                                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(b.severity == .calm ? .white.opacity(0.42) : b.severity.accentColor)
-                                }
-                                Spacer()
-                                if !b.resetCountdownShort.isEmpty {
-                                    Text("resets \(b.resetCountdownShort)")
-                                        .font(.system(size: 8.5, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.44))
-                                }
-                                Text("\(b.remainingPercent)%")
-                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(b.severity.accentColor)
-                                    .frame(minWidth: 28, alignment: .trailing)
-                            }
-
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.white.opacity(0.08))
-                                    Capsule()
-                                        .fill(b.severity.accentColor.opacity(0.88))
-                                        .frame(width: max(3, geo.size.width * CGFloat(b.remainingFraction)))
-                                }
-                            }
-                            .frame(height: 3.5)
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4.5)
-                .background(Color.black.opacity(0.24))
-                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-            }
-
-            // 1-Click Quick Model Switcher for shifting heavy waves
-            VStack(alignment: .leading, spacing: 3.5) {
-                Text("Switch Desktop Model")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.46))
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(QuotaBurnMonitor.quickSwitchPresets) { preset in
-                            let isCurrent = Self.matchesModelLabel(current: quotaMonitor.currentModelLabel, target: preset.fullModelName)
-                            let isBusy = quotaMonitor.isSwitchingModel == preset.id
-                            Button {
-                                Task { await quotaMonitor.quickSwitchModel(preset) }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    if isBusy {
-                                        OrbitalSpinner(size: 8)
-                                    }
-                                    Text(preset.shortLabel)
-                                        .font(.system(size: 9, weight: isCurrent ? .bold : .medium, design: .rounded))
-                                }
-                                .foregroundStyle(isCurrent ? Color(red: 0.56, green: 0.84, blue: 1.0) : .white.opacity(0.75))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(
-                                    isCurrent
-                                        ? Color(red: 0.35, green: 0.68, blue: 1.0).opacity(0.24)
-                                        : Color.white.opacity(0.07)
-                                )
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(quotaMonitor.isSwitchingModel != nil)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(7)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
-        )
-    }
-
-    private static func matchesModelLabel(current: String, target: String) -> Bool {
-        let normCur = current.lowercased().replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "").trimmingCharacters(in: .whitespaces)
-        let normTgt = target.lowercased().replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "").trimmingCharacters(in: .whitespaces)
-        return !normCur.isEmpty && normCur == normTgt
-    }
-
     // MARK: - Unified Mac + Cloud 24/7 Scope Switcher
 
     private var fleetScopeBar: some View {
@@ -1226,295 +943,6 @@ struct HUDRootView: View {
             )
         }
         .buttonStyle(.plain)
-    }
-
-    private var selectedProjectName: String {
-        if selectedProjectId.isEmpty {
-            return "No Project"
-        }
-        return availableProjects.first(where: { $0.id == selectedProjectId })?.name ?? "Project"
-    }
-
-    private func reloadAvailableProjects(for runtime: ChatRuntimeSource) {
-        if runtime == .cloud && !cloudMonitor.cloudProjects.isEmpty {
-            let mapped = cloudMonitor.cloudProjects
-                .filter { !$0.isAutomation && !$0.id.isEmpty && $0.id != "outside-of-project" }
-                .map { (id: $0.id, name: $0.name) }
-            if !mapped.isEmpty {
-                availableProjects = mapped
-                if selectedProjectId.isEmpty || !mapped.contains(where: { $0.id == selectedProjectId }) {
-                    selectedProjectId = mapped.first?.id ?? ""
-                }
-                return
-            }
-        }
-        let groups = monitor.fetchProjectsWithChats(maxPerProject: 1, totalLimit: 40)
-        let mapped = groups
-            .filter { !$0.projectId.isEmpty && $0.projectId != "outside-of-project" && !$0.projectId.hasPrefix("agents:") }
-            .map { (id: $0.projectId, name: $0.name) }
-        availableProjects = mapped
-        if selectedProjectId.isEmpty || !mapped.contains(where: { $0.id == selectedProjectId }) {
-            selectedProjectId = mapped.first?.id ?? ""
-        }
-    }
-
-    private var quickNewChatDrawer: some View {
-        let isCloudTarget = (newChatTargetRuntime == .cloud && isCloudActiveInUI)
-        let accent = newChatAccent(isCloudTarget: isCloudTarget)
-
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                newChatRuntimePicker(accent: accent)
-
-                newChatProjectMenu(accent: accent)
-
-                Spacer(minLength: 4)
-
-                if let err = newChatError {
-                    Text(err)
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(Color.red.opacity(0.9))
-                        .lineLimit(1)
-                }
-            }
-
-            newChatInputRow(accent: accent, isCloudTarget: isCloudTarget)
-        }
-        .padding(7)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(accent.opacity(0.35), lineWidth: 0.9)
-        )
-    }
-
-    // The drawer is built from small typed pieces. As a single expression it ran past the
-    // type checker's budget on the Swift 6.1 toolchain that CI uses.
-    private func newChatAccent(isCloudTarget: Bool) -> Color {
-        if newChatTargetRuntime == .claudeCode {
-            return Color(red: 0.94, green: 0.58, blue: 0.38)
-        }
-        if isCloudTarget {
-            return Color(red: 0.34, green: 0.78, blue: 1.0)
-        }
-        return Color(red: 0.45, green: 0.65, blue: 1.0)
-    }
-
-    private func newChatRuntimeIcon(_ rt: ChatRuntimeSource) -> String {
-        switch rt {
-        case .cloud: return "icloud.fill"
-        case .claudeCode: return "chevron.left.forwardslash.chevron.right"
-        case .mac: return "sparkles"
-        }
-    }
-
-    private func newChatRuntimeLabel(_ rt: ChatRuntimeSource) -> String {
-        switch rt {
-        case .cloud: return "Cloud"
-        case .claudeCode: return "Claude"
-        case .mac: return "AGY"
-        }
-    }
-
-    private func newChatRuntimeButton(_ rt: ChatRuntimeSource, accent: Color) -> some View {
-        let active = newChatTargetRuntime == rt
-        let labelWeight: Font.Weight = active ? .bold : .medium
-        let labelColor: Color = active ? .white : .white.opacity(0.55)
-        let fill: Color = active ? accent.opacity(0.32) : .clear
-
-        return Button {
-            newChatTargetRuntime = rt
-            if rt == .claudeCode {
-                settings.agentProvider = .claudeCode
-            } else if rt == .mac {
-                settings.agentProvider = .antigravity
-            }
-            reloadAvailableProjects(for: rt)
-        } label: {
-            HStack(spacing: 2.5) {
-                Image(systemName: newChatRuntimeIcon(rt))
-                    .font(.system(size: 7.5, weight: .semibold))
-                Text(newChatRuntimeLabel(rt))
-                    .font(.system(size: 9, weight: labelWeight, design: .rounded))
-            }
-            .foregroundStyle(labelColor)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2.5)
-            .background(fill)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func newChatRuntimePicker(accent: Color) -> some View {
-        let runtimeChoices: [ChatRuntimeSource] = isCloudActiveInUI
-            ? [.mac, .claudeCode, .cloud]
-            : [.mac, .claudeCode]
-
-        return HStack(spacing: 2) {
-            ForEach(runtimeChoices, id: \.rawValue) { rt in
-                newChatRuntimeButton(rt, accent: accent)
-            }
-        }
-        .padding(1.5)
-        .background(Color.black.opacity(0.28))
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-    }
-
-    private func newChatProjectMenu(accent: Color) -> some View {
-        Menu {
-            ForEach(availableProjects, id: \.id) { proj in
-                Button {
-                    selectedProjectId = proj.id
-                } label: {
-                    HStack {
-                        Text(proj.name)
-                        if proj.id == selectedProjectId {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-            Divider()
-            Button {
-                selectedProjectId = ""
-            } label: {
-                HStack {
-                    Text("No Project (Global)")
-                    if selectedProjectId.isEmpty {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(accent)
-                Text(selectedProjectName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(Color.white.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-    }
-
-    private func newChatInputRow(accent: Color, isCloudTarget: Bool) -> some View {
-        HStack(spacing: 5) {
-            TextField(isCloudTarget ? "Start on Cloud 24/7… (Enter)" : "Start a task… (Enter)", text: $newChatPrompt)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundStyle(.white)
-                .focused($isNewChatFieldFocused)
-                .disabled(isCreatingChat)
-                .onSubmit {
-                    submitNewChat()
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-                .background(Color.black.opacity(0.32))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                )
-
-            Button {
-                submitNewChat()
-            } label: {
-                if isCreatingChat {
-                    OrbitalSpinner(color: accent, size: 13)
-                        .frame(width: 22, height: 22)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(
-                            newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? Color.white.opacity(0.25)
-                                : accent
-                        )
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(isCreatingChat || newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .help(isCloudTarget ? "Launch task on 24/7 Cloud Server (Enter)" : "Create new chat on Mac (Enter)")
-        }
-    }
-
-    private func toggleNewChatDrawer() {
-        let opening = !isNewChatOpen
-        if opening {
-            if effectiveScope == .cloud && isCloudActiveInUI {
-                newChatTargetRuntime = .cloud
-            } else {
-                newChatTargetRuntime = (settings.agentProvider == .claudeCode) ? .claudeCode : .mac
-            }
-            reloadAvailableProjects(for: newChatTargetRuntime)
-            newChatError = nil
-        }
-        withAnimation(.easeOut(duration: 0.16)) {
-            isNewChatOpen = opening
-        }
-        if opening {
-            onRequestKeyboardFocus()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                isNewChatFieldFocused = true
-                onLayoutChanged()
-            }
-        } else {
-            isNewChatFieldFocused = false
-            DispatchQueue.main.async { onLayoutChanged() }
-        }
-    }
-
-    private func submitNewChat() {
-        let text = newChatPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isCreatingChat else { return }
-        isCreatingChat = true
-        newChatError = nil
-        let targetProjectId = selectedProjectId
-        let dispatchToCloud = (newChatTargetRuntime == .cloud && isCloudActiveInUI)
-        let dispatchToClaude = (newChatTargetRuntime == .claudeCode)
-        Task {
-            let ok: Bool
-            let errMsg: String?
-            if dispatchToClaude {
-                let cRes = await claudeMonitor.createChatInProject(projectId: targetProjectId, text: text)
-                ok = cRes.ok
-                errMsg = cRes.error
-            } else if dispatchToCloud {
-                let cRes = await cloudMonitor.createNewConversation(projectId: targetProjectId, text: text)
-                ok = cRes.ok
-                errMsg = cRes.error
-            } else {
-                let mRes = await monitor.createNewConversation(projectId: targetProjectId, text: text)
-                ok = mRes.ok
-                errMsg = mRes.error
-            }
-            await MainActor.run {
-                isCreatingChat = false
-                if ok {
-                    newChatPrompt = ""
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        isNewChatOpen = false
-                    }
-                    isNewChatFieldFocused = false
-                    onLayoutChanged()
-                } else {
-                    newChatError = errMsg ?? "Failed to start"
-                }
-            }
-        }
     }
 
     private var headerBar: some View {
@@ -1639,17 +1067,20 @@ struct HUDRootView: View {
             MacWalkTalkHUDHeaderButton()
 
             Button {
-                toggleNewChatDrawer()
+                PodLink.openCockpit()
+                if settings.dockPosition.isDocked && !settings.isDrawerPinnedOpen {
+                    onCollapseHoverAfterAction()
+                }
             } label: {
-                Image(systemName: isNewChatOpen ? "xmark" : "plus")
+                Image(systemName: "rectangle.stack")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(isNewChatOpen ? Color.white : Color(red: 0.55, green: 0.76, blue: 1.0))
+                    .foregroundStyle(Color(red: 0.55, green: 0.76, blue: 1.0))
                     .frame(width: 17, height: 17)
-                    .background(isNewChatOpen ? Color.white.opacity(0.18) : Color(red: 0.45, green: 0.65, blue: 1.0).opacity(0.18))
+                    .background(Color(red: 0.45, green: 0.65, blue: 1.0).opacity(0.18))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(isNewChatOpen ? "Close new chat form" : "Quick start new chat")
+            .help("Open cockpit: new chats, accounts, quotas and automations")
 
             Menu {
                 Section("Dock Position") {

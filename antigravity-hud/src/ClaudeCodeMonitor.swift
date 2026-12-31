@@ -1385,12 +1385,6 @@ final class ClaudeCodeMonitor: ObservableObject {
         return true
     }
 
-    func bringClaudeToFront() {
-        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.claudeBundleId).first {
-            app.activate()
-        }
-    }
-
     private func recount() {
         runningCount = items.filter { $0.phase == .running || $0.phase == .backgroundTask }.count
         waitingCount = items.filter { $0.phase == .waitingForUser }.count

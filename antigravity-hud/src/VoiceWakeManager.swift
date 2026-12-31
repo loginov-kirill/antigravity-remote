@@ -651,7 +651,6 @@ final class VoiceWakeManager: ObservableObject {
     private var routeRestartWorkItem: DispatchWorkItem?
     private var overlayDismissWorkItem: DispatchWorkItem?
     private var muteStartWorkItem: DispatchWorkItem?
-    private var isFallbackHovered: Bool = false
     private var sendingStartedAt: Date = .distantPast
 
     // Audio & Recognition state (managed across audioQueue & MainActor)
@@ -2125,7 +2124,6 @@ final class VoiceWakeManager: ObservableObject {
         overlayDismissWorkItem = nil
         muteStartWorkItem?.cancel()
         muteStartWorkItem = nil
-        isFallbackHovered = false
         phase = .listening
         if HUDSettings.shared.voiceMuteSystemAudioWhileRecording {
             if startedByHold {
@@ -2678,29 +2676,10 @@ final class VoiceWakeManager: ObservableObject {
         }
     }
 
-    func copyFallbackText(_ text: String) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        VoiceChimePlayer.play(.send)
-        scheduleOverlayDismiss(after: 0.7)
-    }
-
     func dismissFallbackOverlay() {
         overlayDismissWorkItem?.cancel()
         overlayDismissWorkItem = nil
-        isFallbackHovered = false
         resetActiveSessionToStandby()
-    }
-
-    func setFallbackOverlayHovered(_ hovering: Bool) {
-        isFallbackHovered = hovering
-        if hovering {
-            overlayDismissWorkItem?.cancel()
-            overlayDismissWorkItem = nil
-        } else if case .copiedFallback = phase {
-            scheduleOverlayDismiss(after: 5.0)
-        }
     }
 
     private func scheduleOverlayDismiss(after seconds: TimeInterval) {
@@ -2710,7 +2689,6 @@ final class VoiceWakeManager: ObservableObject {
             guard let self else { return }
             if case .listening = self.phase { return }
             if case .sending = self.phase { return }
-            if case .copiedFallback = self.phase, self.isFallbackHovered { return }
             self.resetActiveSessionToStandby()
         }
         overlayDismissWorkItem = work
@@ -2722,7 +2700,6 @@ final class VoiceWakeManager: ObservableObject {
         overlayDismissWorkItem = nil
         muteStartWorkItem?.cancel()
         muteStartWorkItem = nil
-        isFallbackHovered = false
         MacDirectMicRecorder.shared.cancelAndClear()
         tearDownRecognitionTask()
         clearRecordedSessionBuffers()

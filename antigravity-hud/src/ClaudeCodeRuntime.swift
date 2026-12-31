@@ -1570,18 +1570,6 @@ private final class LiveProcessBox: @unchecked Sendable {
         ClaudeSessionSupervisor.shared.discard(sessionId: rawSessionId)
     }
 
-    /// Lets go of the local file descriptor without touching the detached process: used when this
-    /// box is dropped (idle reap of an already dead session) while the session must keep running.
-    func releaseWithoutTerminating() {
-        stateLock.lock()
-        let fd = detached?.stdinFD ?? -1
-        detached = nil
-        stateLock.unlock()
-        if fd >= 0 {
-            close(fd)
-        }
-    }
-
     deinit {
         // The box can be dropped without a shutdown (the idle reaper drops boxes whose process is
         // already gone), so the FIFO descriptor is closed here rather than leaked.

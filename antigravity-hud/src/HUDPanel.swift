@@ -683,13 +683,6 @@ final class HUDPanelController {
             }
             .store(in: &cancellables)
 
-        QuotaBurnMonitor.shared.$primaryBucket
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.recalculateSizeAndPosition()
-            }
-            .store(in: &cancellables)
-
         Publishers.MergeMany(
             settings.$isHUDVisible.map { _ in () }.eraseToAnyPublisher(),
             settings.$alwaysShowWhenIdle.map { _ in () }.eraseToAnyPublisher(),
@@ -699,8 +692,7 @@ final class HUDPanelController {
             settings.$isDrawerPinnedOpen.map { _ in () }.eraseToAnyPublisher(),
             settings.$expandDockedOnHover.map { _ in () }.eraseToAnyPublisher(),
             settings.$showCloudAgentsInHUD.map { _ in () }.eraseToAnyPublisher(),
-            settings.$hudFleetScope.map { _ in () }.eraseToAnyPublisher(),
-            settings.$showQuotaBarInHUD.map { _ in () }.eraseToAnyPublisher()
+            settings.$hudFleetScope.map { _ in () }.eraseToAnyPublisher()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in

@@ -63,7 +63,6 @@ final class AntigravityMonitor: ObservableObject {
     private var cachedAccountStatus: [String: Any]?
     private var cachedAccountStatusAt: Date = .distantPast
     private var cachedRecentIdleChats: [ChatActivity] = []
-    private var cachedRecentIdleCount: Int?
     private var cachedRecentIdleCountsByEngine: (total: Int, antigravity: Int, claudeCode: Int)?
     private var cachedAllIdleChatsForPaging: [ChatActivity]?
     private var cachedProjectsByKey: [String: [ProjectGroup]] = [:]
@@ -1461,23 +1460,6 @@ final class AntigravityMonitor: ObservableObject {
         return result
     }
 
-    /// Creates a brand-new conversation in Antigravity (either Global or inside a specific projectId) and submits the initial prompt via CDP.
-    func createNewConversation(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return (false, nil, "Empty message text")
-        }
-
-        let result = await Task.detached(priority: .userInitiated) {
-            await Self.createNewConversationViaCDP(projectId: projectId, text: trimmed)
-        }.value
-
-        if result.ok {
-            scheduleDebouncedRefresh(delay: 0.4)
-        }
-        return result
-    }
-
     /// Stops an active generation/turn in an Antigravity conversation via CDP without switching windows.
     func stopConversation(conversationId: String, projectId: String) async -> (ok: Bool, error: String?) {
         guard !conversationId.isEmpty else {
@@ -2364,14 +2346,6 @@ final class AntigravityMonitor: ObservableObject {
         return (res.ok, res.currentModel, existingList, res.error)
     }
 
-    /// Passively reads the active model label from the composer trigger button without opening any dropdown menus.
-    func fetchCurrentModelLabelPassive() async -> String {
-        let res = await Task.detached(priority: .utility) {
-            await Self.fetchModelsViaCDP(scrapeList: false)
-        }.value
-        return res.currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     /// Switches the active model in the Antigravity composer via CDP.
     func selectModel(_ modelName: String) async -> (ok: Bool, currentModel: String?, error: String?) {
         let trimmed = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2971,7 +2945,6 @@ final class AntigravityMonitor: ObservableObject {
     private func invalidateArchiveCaches() {
         cachedRecentIdleChats = []
         cachedTodayIdleChats = []
-        cachedRecentIdleCount = nil
         cachedRecentIdleCountsByEngine = nil
         cachedAllIdleChatsForPaging = nil
         cachedProjectsByKey = [:]
@@ -4290,15 +4263,10 @@ final class AntigravityMonitor: ObservableObject {
         }
         let counts = (total: agyIds.count + ccIds.count, antigravity: agyIds.count, claudeCode: ccIds.count)
         if !hadReadFailure {
-            cachedRecentIdleCount = counts.total
             cachedRecentIdleCountsByEngine = counts
             lastRecentIdleCountUptime = ProcessInfo.processInfo.systemUptime
         }
         return counts
-    }
-
-    func countRecentIdleChats() -> Int {
-        countRecentIdleChatsCounts().total
     }
 
     /// Paginated fetch of all top-level idle chats from SQLite & Claude Code, ordered newest-first down to the very first chat.
@@ -5865,11 +5833,6 @@ final class AntigravityMonitor: ObservableObject {
             remaining.remove(si)
         }
         return result
-    }
-
-    /// Backward-compatible wrapper
-    func readRecentMessages(conversationId: String, appDataDir: String? = nil, limit: Int = 8) -> [[String: Any]] {
-        readChatStreamState(conversationId: conversationId, appDataDir: appDataDir, limit: limit).messages
     }
 
     /// Extracts attached media (photos, files) from a transcript step's `media` array,
@@ -7530,149 +7493,6 @@ final class AntigravityMonitor: ObservableObject {
             await sendEnter()
         }
         return true
-    }
-
-    nonisolated private static func createNewConversationViaCDP(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
-        let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.timeoutIntervalForRequest = 2.0
-        sessionConfig.timeoutIntervalForResource = 8.0
-        let session = URLSession(configuration: sessionConfig)
-        defer { session.finishTasksAndInvalidate() }
-
-        let windowTargets = await AntigravityProfiles.rankedWindows(
-            conversationId: "",
-            projectId: projectId,
-            session: session
-        )
-        guard !windowTargets.isEmpty else { return (false, nil, "Antigravity DevTools port not found — is Antigravity running?") }
-
-        for window in windowTargets {
-            let wsUrl = window.wsURL
-
-            let ws = session.webSocketTask(with: wsUrl)
-            ws.resume()
-            defer { ws.cancel(with: .normalClosure, reason: nil) }
-
-            func cdpCall(id: Int, method: String, params: [String: Any] = [:]) async -> [String: Any]? {
-                let payload: [String: Any] = ["id": id, "method": method, "params": params]
-                guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
-                      let jsonStr = String(data: jsonData, encoding: .utf8) else {
-                    return nil
-                }
-                do {
-                    try await ws.send(.string(jsonStr))
-                    for _ in 0..<25 {
-                        let msg = try await ws.receive()
-                        if case .string(let s) = msg,
-                           let d = s.data(using: .utf8),
-                           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                           (obj["id"] as? Int) == id {
-                            return obj
-                        }
-                    }
-                } catch {
-                    return nil
-                }
-                return nil
-            }
-
-            let isGlobal = projectId.isEmpty || projectId == "outside-of-project" || projectId == "Global"
-            let routePath = isGlobal ? "/?section=outside-of-project" : "/?section=\(projectId)"
-
-            // 1. Click native sidebar link if present, otherwise navigate via pushState + popstate.
-            // Never fall back to [data-testid="new-conversation-button"] (href="/") for Global chats,
-            // because "/" without ?section=outside-of-project makes Antigravity default to the
-            // project of the most recently active conversation.
-            let navExpr = """
-            (() => {
-              const target = \(Self.jsStringLiteral(routePath));
-              const link = document.querySelector('a[href="' + target + '"]');
-              if (link) {
-                link.click();
-                return 'clicked';
-              }
-              window.history.pushState({}, '', target);
-              window.dispatchEvent(new PopStateEvent('popstate'));
-              return 'pushed';
-            })()
-            """
-            _ = await cdpCall(id: 1, method: "Runtime.evaluate", params: [
-                "expression": navExpr,
-                "returnByValue": true
-            ])
-            try? await Task.sleep(nanoseconds: 400_000_000)
-
-            // 2. Focus empty Message input
-            let focusExpr = """
-            (() => {
-              const el = document.querySelector('[contenteditable="true"][aria-label="Message input"]')
-                || document.querySelector('[contenteditable="true"][role="combobox"]')
-                || document.querySelector('[contenteditable="true"]');
-              if (!el) return false;
-              el.focus();
-              const sel = window.getSelection();
-              if (sel) {
-                const range = document.createRange();
-                range.selectNodeContents(el);
-                range.collapse(false);
-                sel.removeAllRanges();
-                sel.addRange(range);
-              }
-              return true;
-            })()
-            """
-
-            var focused = false
-            for attempt in 0..<6 {
-                let res = await cdpCall(id: 10 + attempt, method: "Runtime.evaluate", params: [
-                    "expression": focusExpr,
-                    "returnByValue": true
-                ])
-                if let val = ((res?["result"] as? [String: Any])?["result"] as? [String: Any])?["value"] as? Bool, val {
-                    focused = true
-                    break
-                }
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
-
-            guard focused else {
-                return (false, nil, "New chat input field not found in Antigravity window")
-            }
-
-            // 3. Insert prompt text (with slash-command autocomplete support) and submit with Enter
-            let sent = await Self.insertPromptOnOpenWS(
-                text: text,
-                submit: true,
-                clearExisting: true,
-                cdpCall: { id, method, params in await cdpCall(id: id, method: method, params: params) },
-                baseId: 200
-            )
-            if !sent {
-                return (false, nil, "CDP Input.insertText failed")
-            }
-
-            // 4. Briefly poll URL to capture newly created /c/<conversationId>
-            var createdId: String? = nil
-            for poll in 0..<6 {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                let locRes = await cdpCall(id: 40 + poll, method: "Runtime.evaluate", params: [
-                    "expression": "window.location.pathname",
-                    "returnByValue": true
-                ])
-                if let path = ((locRes?["result"] as? [String: Any])?["result"] as? [String: Any])?["value"] as? String,
-                   path.hasPrefix("/c/") {
-                    let candidate = String(path.dropFirst(3)).components(separatedBy: "/").first ?? ""
-                    if !candidate.isEmpty {
-                        createdId = candidate
-                        break
-                    }
-                }
-            }
-
-            return (true, createdId, nil)
-        }
-
-        return (false, nil, "No reachable Antigravity page target")
     }
 
     nonisolated private static func attachFileViaCDP(
