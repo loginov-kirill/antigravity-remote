@@ -35,6 +35,10 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### iPhone
 
+- **iPad: rotation and a two-column layout.** The app turns with the iPad in all four
+  orientations. The chat list stays on the left with the open chat next to it, and a
+  button hides the list. A narrow iPad window falls back to the phone layout. The
+  iPhone stays portrait.
 - **Claude Code chats on the phone.** Start, resume and steer a real `claude`
   session: live turns, thinking and tool calls, permission prompts,
   `AskUserQuestion` choices and plan approvals, the Claude model and effort

@@ -20,6 +20,14 @@ private enum AGYTheme {
     static let accent = Color(red: 0.28, green: 0.68, blue: 1.0)
 }
 
+private extension View {
+    /// Caps text at a comfortable line length and centers it. A phone is narrower than the cap.
+    func readableColumn(_ maxWidth: CGFloat = 820) -> some View {
+        frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
 private func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
@@ -1222,6 +1230,8 @@ struct iOSContentView: View {
     @State private var showSearch = false
     @FocusState private var isSearchFocused: Bool
     @State private var navPath: [iOSNavRoute] = []
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage("isTabletSidebarHiddenV1") private var isTabletSidebarHidden = false
     @State private var deepLinkVerifyTask: Task<Void, Never>?
     @State private var showLivePreviewsHub = false
     @State private var showSettings = false
@@ -1246,6 +1256,30 @@ struct iOSContentView: View {
             }
         }
         return nil
+    }
+
+    /// Chat list and open chat side by side. iPad only: a large iPhone never gets here because it
+    /// stays portrait, and a narrow iPad window falls back to the phone navigation.
+    private var usesSplitLayout: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+    }
+
+    private func isOpenInSplitLayout(_ chat: WatchChatItem) -> Bool {
+        usesSplitLayout && activePushedChatId == chat.id
+    }
+
+    /// Replacing the open chat next to a visible list is a selection, not a push, so it must not slide.
+    private func setNavPath(_ path: [iOSNavRoute]) {
+        guard navPath != path else { return }
+        guard usesSplitLayout else {
+            navPath = path
+            return
+        }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            navPath = path
+        }
     }
 
     private func restoreExpandedProjectsIfNeeded() {
@@ -1275,10 +1309,7 @@ struct iOSContentView: View {
         isSearchFocused = false
         dismissKeyboard()
         client.markCompletedAsSeenLocally(chatId: chat.id)
-        let targetRoute = iOSNavRoute.chat(chat.id)
-        if navPath != [targetRoute] {
-            navPath = [targetRoute]
-        }
+        setNavPath([.chat(chat.id)])
     }
 
     private func markChatDoneWithUndo(_ chat: WatchChatItem, done: Bool) {
@@ -1712,6 +1743,7 @@ struct iOSContentView: View {
                                 let chat = entry.chat
                                 SwipeableChatRow(
                                     onTap: { openChat(chat) },
+                                    isSelected: isOpenInSplitLayout(chat),
                                     onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
                                     onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
                                     pinTitle: chat.pinned ? "Unpin" : "Pin",
@@ -1765,6 +1797,7 @@ struct iOSContentView: View {
                             let chat = entry.chat
                             SwipeableChatRow(
                                 onTap: { openChat(chat) },
+                                isSelected: isOpenInSplitLayout(chat),
                                 onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
                                 onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
                                 pinTitle: chat.pinned ? "Unpin" : "Pin",
@@ -1823,6 +1856,7 @@ struct iOSContentView: View {
                             let chat = entry.chat
                             SwipeableChatRow(
                                 onTap: { openChat(chat) },
+                                isSelected: isOpenInSplitLayout(chat),
                                 onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
                                 onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
                                 pinTitle: chat.pinned ? "Unpin" : "Pin",
@@ -2187,8 +2221,9 @@ struct iOSContentView: View {
 
     // Staged so no single expression carries the whole home modifier list:
     // Xcode 16 cannot type-check the full chain as one expression.
-    private var homeStackWithSearchSync: some View {
-        homeRootStack
+    // Functions over a base view, so the phone stack and the tablet split share one lifecycle.
+    private func withSearchSync<Base: View>(_ base: Base) -> some View {
+        base
             .onChange(of: searchText) { _, newValue in
                 recentSearchDebounceTask?.cancel()
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2216,21 +2251,22 @@ struct iOSContentView: View {
                     }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: iOSNavRoute.self) { route in
-                switch route {
-                case .chat(let chatId):
-                    let resolved = client.chat(byId: chatId) ?? client.fallbackChatStub(for: chatId)
-                    iOSChatDetailView(chat: resolved)
-                        .id(chatId)
-                case .archived:
-                    iOSArchivedChatsView(navPath: $navPath)
-                }
-            }
     }
 
-    private var homeStackWithSheets: some View {
-        homeStackWithSearchSync
+    @ViewBuilder
+    private func navDestination(_ route: iOSNavRoute) -> some View {
+        switch route {
+        case .chat(let chatId):
+            let resolved = client.chat(byId: chatId) ?? client.fallbackChatStub(for: chatId)
+            iOSChatDetailView(chat: resolved)
+                .id(chatId)
+        case .archived:
+            iOSArchivedChatsView(navPath: $navPath)
+        }
+    }
+
+    private func withSheets<Base: View>(_ base: Base) -> some View {
+        withSearchSync(base)
             .onChange(of: navPath) { oldPath, newPath in
                 if let pendingId = client.pendingDeepLinkChatId,
                    !pendingId.isEmpty,
@@ -2276,8 +2312,8 @@ struct iOSContentView: View {
             }
     }
 
-    private var homeStackWithDeepLinks: some View {
-        homeStackWithSheets
+    private func withDeepLinks<Base: View>(_ base: Base) -> some View {
+        withSheets(base)
             .onChange(of: client.pendingDeepLinkChatId) { _, targetId in
                 guard let targetId, !targetId.isEmpty else { return }
                 openDeepLinkedChat(chatId: targetId)
@@ -2319,8 +2355,8 @@ struct iOSContentView: View {
             }
     }
 
-    private var homeStackWithLifecycle: some View {
-        homeStackWithDeepLinks
+    private func withLifecycle<Base: View>(_ base: Base) -> some View {
+        withDeepLinks(base)
             .onChange(of: client.pendingGoHome) { _, shouldGoHome in
                 if shouldGoHome {
                     handlePendingGoHome()
@@ -2354,8 +2390,85 @@ struct iOSContentView: View {
     }
 
     var body: some View {
+        if usesSplitLayout {
+            withLifecycle(tabletSplitRoot)
+        } else {
+            NavigationStack(path: $navPath) {
+                withLifecycle(homeRootStack)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: iOSNavRoute.self) { route in
+                        navDestination(route)
+                    }
+            }
+        }
+    }
+
+    // MARK: Tablet split layout
+
+    private var tabletSplitRoot: some View {
+        GeometryReader { geo in
+            let sidebarWidth = min(380, max(320, geo.size.width * 0.32))
+            ZStack(alignment: .leading) {
+                AGYTheme.bg.ignoresSafeArea()
+
+                // The list stays mounted while hidden, so it keeps its scroll position and search.
+                homeRootStack
+                    .frame(width: sidebarWidth)
+                    .offset(x: isTabletSidebarHidden ? -(sidebarWidth + geo.safeAreaInsets.leading) : 0)
+                    .allowsHitTesting(!isTabletSidebarHidden)
+                    .accessibilityHidden(isTabletSidebarHidden)
+
+                tabletDetailStack
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(AGYTheme.border)
+                            .frame(width: 1)
+                            .ignoresSafeArea()
+                            .opacity(isTabletSidebarHidden ? 0 : 1)
+                    }
+                    .padding(.leading, isTabletSidebarHidden ? 0 : sidebarWidth)
+            }
+        }
+    }
+
+    private var tabletDetailStack: some View {
         NavigationStack(path: $navPath) {
-            homeStackWithLifecycle
+            ZStack {
+                AGYTheme.bg.ignoresSafeArea()
+                VStack(spacing: 10) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 34, weight: .light))
+                        .foregroundStyle(AGYTheme.textMuted)
+                    Text("Pick a chat from the list")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AGYTheme.textSecondary)
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { tabletSidebarToggle }
+            .navigationDestination(for: iOSNavRoute.self) { route in
+                navDestination(route)
+                    // The list is already on screen, so "back" only makes sense out of Archived.
+                    .navigationBarBackButtonHidden(navPath.count <= 1)
+                    .toolbar { tabletSidebarToggle }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var tabletSidebarToggle: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                isSearchFocused = false
+                dismissKeyboard()
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    isTabletSidebarHidden.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.leading")
+                    .font(.system(size: 15))
+            }
+            .accessibilityLabel(isTabletSidebarHidden ? "Show chat list" : "Hide chat list")
         }
     }
 
@@ -2669,7 +2782,7 @@ struct iOSContentView: View {
 
             Button {
                 if showSearch { closeSearch() }
-                navPath = [.archived]
+                setNavPath([.archived])
             } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "archivebox")
@@ -2787,6 +2900,7 @@ struct iOSContentView: View {
                     let chat = entry.chat
                     SwipeableChatRow(
                         onTap: { openChat(chat) },
+                        isSelected: isOpenInSplitLayout(chat),
                         onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: false) } },
                         onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
                         pinTitle: "Unpin",
@@ -3014,6 +3128,7 @@ struct iOSContentView: View {
                         let chat = entry.chat
                         SwipeableChatRow(
                             onTap: { openChat(chat) },
+                            isSelected: isOpenInSplitLayout(chat),
                             onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
                             onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
                             pinTitle: chat.pinned ? "Unpin" : "Pin",
@@ -3404,6 +3519,7 @@ struct iOSContentView: View {
                 let chat = entry.chat
                 SwipeableChatRow(
                     onTap: { openChat(chat) },
+                    isSelected: isOpenInSplitLayout(chat),
                     onPin: { Task { _ = await client.pinChat(chatId: chat.id, pinned: !chat.pinned) } },
                     onArchive: { Task { _ = await client.archiveChat(chatId: chat.id) } },
                     pinTitle: chat.pinned ? "Unpin" : "Pin",
@@ -5218,20 +5334,23 @@ struct iOSChatDetailView: View {
                 // Messages + Live Thinking + Queue (Antigravity editorial markdown style)
                 messagesScroller
 
-                failedOutboxBar
+                VStack(spacing: 0) {
+                    failedOutboxBar
 
-                statusBannerBar
+                    statusBannerBar
 
-                // Selected list items tray (numbered chips + Insert / Copy / Clear)
-                selectedItemsTray
+                    // Selected list items tray (numbered chips + Insert / Copy / Clear)
+                    selectedItemsTray
 
-                // Multi-attachment preview strip (thumbnails + filenames + individual remove)
-                chatAttachmentsStrip
+                    // Multi-attachment preview strip (thumbnails + filenames + individual remove)
+                    chatAttachmentsStrip
 
-                chatSlashCommandPopup
+                    chatSlashCommandPopup
 
-                // Floating Antigravity-style composer card (input + attachments + slash commands + model picker + send)
-                composerCard
+                    // Floating Antigravity-style composer card (input + attachments + slash commands + model picker + send)
+                    composerCard
+                }
+                .readableColumn()
             }
         }
     }
@@ -5955,6 +6074,7 @@ struct iOSChatDetailView: View {
             .padding(.trailing, 14)
             .padding(.vertical, 10)
             .background(AGYScrollViewIntrospector(controller: scrollController))
+            .readableColumn()
         }
     }
 
@@ -8532,6 +8652,7 @@ private struct SwipeableChatRow<Content: View>: View {
     let archiveTitle: String
     let archiveIcon: String
     let archiveColor: Color
+    let isSelected: Bool
     let content: Content
 
     @State private var offsetX: CGFloat = 0
@@ -8540,6 +8661,7 @@ private struct SwipeableChatRow<Content: View>: View {
 
     init(
         onTap: @escaping () -> Void,
+        isSelected: Bool = false,
         onPin: (() -> Void)?,
         onArchive: @escaping () -> Void,
         pinTitle: String = "Pin",
@@ -8559,6 +8681,7 @@ private struct SwipeableChatRow<Content: View>: View {
         self.archiveTitle = archiveTitle
         self.archiveIcon = archiveIcon
         self.archiveColor = archiveColor
+        self.isSelected = isSelected
         self.content = content()
     }
 
@@ -8609,8 +8732,9 @@ private struct SwipeableChatRow<Content: View>: View {
 
             // Foreground row
             content
-                .background(AGYTheme.bg)
+                .background(isSelected ? AGYTheme.surfaceElevated : AGYTheme.bg)
                 .contentShape(Rectangle())
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .onTapGesture {
                     if isOpen {
                         closeRow()
@@ -9326,7 +9450,7 @@ private struct SelectableAttributedTextView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let targetWidth = proposal.width ?? (UIScreen.main.bounds.width - 32)
+        let targetWidth = proposal.width ?? (min(UIScreen.main.bounds.width, 820) - 32)
         guard targetWidth > 0 else { return nil }
         let fitted = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
         return CGSize(width: targetWidth, height: ceil(fitted.height))
@@ -12235,6 +12359,7 @@ struct iOSPairingView: View {
                 .padding(.horizontal, 18)
                 .padding(.top, isSheet ? 20 : 34)
                 .padding(.bottom, 36)
+                .readableColumn(620)
             }
         }
         .sheet(isPresented: $showScanner) {
@@ -12644,6 +12769,8 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
 
     private let captureSession = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
     private var hasScanned = false
     private var lastInvalidFeedbackAt: Date = .distantPast
 
@@ -12689,6 +12816,21 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
         preview.frame = view.bounds
         view.layer.addSublayer(preview)
         self.previewLayer = preview
+
+        // The iPad rotates, and an unrotated preview would show the Mac's screen sideways.
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
+        rotationCoordinator = coordinator
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview,
+            options: [.initial, .new]
+        ) { [weak preview] coordinator, _ in
+            let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+            DispatchQueue.main.async {
+                guard let connection = preview?.connection,
+                      connection.isVideoRotationAngleSupported(angle) else { return }
+                connection.videoRotationAngle = angle
+            }
+        }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.captureSession.startRunning()
