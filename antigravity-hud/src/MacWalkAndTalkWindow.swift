@@ -238,7 +238,7 @@ final class MacWalkAndTalkSessionController: NSObject, ObservableObject, AVAudio
         let granted = await requestMicrophonePermission()
         guard granted else {
             phase = .inactive
-            errorBanner = "Allow Microphone access for Antigravity HUD in System Settings -> Privacy & Security -> Microphone."
+            errorBanner = "Allow Microphone access for \(ProductName.notchApp) in System Settings -> Privacy & Security -> Microphone."
             return
         }
 

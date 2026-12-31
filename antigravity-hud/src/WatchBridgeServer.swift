@@ -3240,7 +3240,7 @@ final class WatchBridgeServer {
 
         let authStatus = await requestSpeechAuthorizationIfNeeded()
         guard authStatus == .authorized else {
-            return (nil, "Allow Speech Recognition for Antigravity HUD in System Settings")
+            return (nil, "Allow Speech Recognition for \(ProductName.notchApp) in System Settings")
         }
 
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))

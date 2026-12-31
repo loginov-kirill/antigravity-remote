@@ -2378,7 +2378,7 @@ struct ChatCardView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(isReplyOpen ? "Collapse quick reply" : "Reply directly from HUD")
+            .help(isReplyOpen ? "Collapse quick reply" : "Reply from here")
         }
     }
 

@@ -502,14 +502,14 @@ struct PodForwardOutcome: Equatable {
 
     static let unconfirmed = PodForwardOutcome(
         ok: false,
-        error: "Pod did not confirm in time. It may have received this, check the chat before sending it again.",
+        error: "The cockpit did not confirm in time. It may have received this, check the chat before sending it again.",
         mayHaveArrived: true
     )
 
     static let nothingWaiting = PodForwardOutcome.failed("No permission or question is waiting in this chat")
 
     static let busyElsewhere = PodForwardOutcome.failed(
-        "Pod is not answering and another Claude Code process still has this chat open, nothing was sent"
+        "The cockpit is not answering and another Claude Code process still has this chat open, nothing was sent"
     )
 
     static func refused(_ refusal: AGYDerive.QuestionRefusal) -> PodForwardOutcome {

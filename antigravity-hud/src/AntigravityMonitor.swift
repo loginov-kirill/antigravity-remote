@@ -560,13 +560,13 @@ final class AntigravityMonitor: ObservableObject {
             var id: IOPMAssertionID = 0
             let reasonText: String
             if keepForWalkTalk {
-                reasonText = "Antigravity Walk-and-Talk Dispatcher session active"
+                reasonText = "\(ProductName.display) Walk-and-Talk Dispatcher session active"
             } else if keepForAgents {
                 reasonText = "Antigravity agents are actively running"
             } else {
                 reasonText = onBattery
-                    ? "Antigravity Remote battery grace window active"
-                    : "Antigravity Remote Access active on AC power"
+                    ? "\(ProductName.display) remote access battery grace window active"
+                    : "\(ProductName.display) remote access active on AC power"
             }
             let reason = reasonText as CFString
             let res = IOPMAssertionCreateWithName(

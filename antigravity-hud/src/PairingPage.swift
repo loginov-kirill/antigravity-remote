@@ -20,22 +20,22 @@ enum PairingPage {
         switch visitor {
         case .remote:
             main = """
-            <p id="hint">This link has no pairing key. On your Mac, open Antigravity HUD, choose Connect iPhone / QR Code, and scan the code again.</p>
+            <p id="hint">This link has no pairing key. On your Mac, open \(ProductName.notchApp), choose Connect iPhone / QR Code, and scan the code again.</p>
             <a id="open" class="button" hidden>Open in the iPhone app</a>
-            <p class="small" id="missing" hidden>Nothing happens? Install the Antigravity Remote app on this phone first, then tap again.</p>
-            <p class="small">Looking for the web cockpit? It is called Pod. Open it on your Mac and pair this phone from there.</p>
+            <p class="small" id="missing" hidden>Nothing happens? Install \(ProductName.display) on this phone first, then tap again.</p>
+            <p class="small">Looking for the cockpit? Open \(ProductName.display) on your Mac and pair this phone from there.</p>
             <script>\(pairingScript)</script>
             """
         case .thisMac(let podURL?):
             main = """
-            <p>The web cockpit on this Mac is Pod.</p>
-            <a class="button" href="\(podURL)">Open Pod</a>
-            <p class="small">To pair a phone, choose Connect iPhone / QR Code in the Antigravity HUD menu.</p>
+            <p>The cockpit on this Mac is \(ProductName.display).</p>
+            <a class="button" href="\(podURL)">Open \(ProductName.display)</a>
+            <p class="small">To pair a phone, choose Connect iPhone / QR Code in the \(ProductName.notchApp) menu.</p>
             """
         case .thisMac(nil):
             main = """
-            <p>The web cockpit on this Mac is Pod, and it is not running. Start Pod and reload this page.</p>
-            <p class="small">To pair a phone, choose Connect iPhone / QR Code in the Antigravity HUD menu.</p>
+            <p>The cockpit on this Mac is \(ProductName.display), and it is not running. Start it and reload this page.</p>
+            <p class="small">To pair a phone, choose Connect iPhone / QR Code in the \(ProductName.notchApp) menu.</p>
             """
         }
         return """
@@ -47,7 +47,7 @@ enum PairingPage {
         <meta name="referrer" content="no-referrer">
         <meta name="robots" content="noindex">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-        <title>Antigravity Remote</title>
+        <title>\(ProductName.display)</title>
         <style>
           *{box-sizing:border-box}
           [hidden]{display:none!important}
@@ -62,7 +62,7 @@ enum PairingPage {
         </head>
         <body>
         <main>
-        <h1>Antigravity Remote</h1>
+        <h1>\(ProductName.display)</h1>
         \(main)
         </main>
         </body>
