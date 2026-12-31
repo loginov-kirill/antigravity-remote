@@ -619,3 +619,10 @@
   - Resolve `brain/<id>` (transcripts, artifacts, and `/brain/` -> `/vault/brain/` media paths) and `conversations/<id>.db` across live store roots first and `<root>/vault` second (`contentDataDirs` / `_content_roots` / `transcriptFiles` + `StepStore`), ignoring non-absolute `app_data_dir` column tokens such as `"antigravity"`.
   - Never return an empty stream merely because `transcript.jsonl` is absent: hydrate unflushed `USER_INPUT` (`step_type = 14`, protobuf field `19.2` / `19.3.1` + `5.1.1`) and `ERROR_MESSAGE` (`step_type = 17`) rows directly from `conversations/<id>.db` (`immutable=1` when no pending WAL), and fall back to `conversations_fts` (`chunk_index >= 0`) for pre-vault pruned threads.
   - Whenever an idle conversation (`!isRunningNow`, no pending questions or queued messages, `>= 15s` elapsed since prompt timestamp/mtime so fresh sends never flicker) ends on a `user` message with zero planner steps and no `ERROR_MESSAGE`, surface an actionable `"Turn stopped before answering"` `agentError` card (`ErrorCard` in Pod) so 1-tap `Retry` and cross-engine handoff are always available.
+
+## 60. Pairing Links That Redirect the Token & Messages Sent Twice (`PairingLink.swift`, `SendDelivery.swift`, `BridgeRequestGuard.swift`, `agy_linux_bridge.py`)
+- **Symptoms:** Any `antigravity-remote://pair` link could silently point the app at another host, which then received the stored token. A slow Mac could run a message that the phone had already repeated over the tunnel or the Cloud after a timeout.
+- **Rules for Future Changes:**
+  - Change hosts or tokens only through `PairingPolicy.decide(link, origin:, current:)`. Never assign them straight from a URL.
+  - Give each user action one `SendAction` and reuse it for every route and retry. A timeout after the request was fully sent means "unknown", so never move that message to the other runtime.
+  - Put such rules in `antigravity-watch/Shared/Logic` (Foundation and CryptoKit only) and cover them with `make test-apps`.
