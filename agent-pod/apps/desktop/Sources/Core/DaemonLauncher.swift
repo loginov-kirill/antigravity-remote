@@ -92,11 +92,16 @@ enum DaemonLauncher {
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, plan.logFile.path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0o600)
         posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO)
+        // The name without `_np` only exists in the macOS 26 SDK, which older Xcodes do not have.
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             posix_spawn_file_actions_addchdir(&actions, plan.workingDirectory.path)
         } else {
             posix_spawn_file_actions_addchdir_np(&actions, plan.workingDirectory.path)
         }
+        #else
+        posix_spawn_file_actions_addchdir_np(&actions, plan.workingDirectory.path)
+        #endif
 
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else {
