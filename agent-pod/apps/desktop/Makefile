@@ -80,6 +80,7 @@ icons:
 		"$(BUILD)/make-icon" --flat "$(ICON)" 1024 "$(WATCH_APP)/$$target/Assets.xcassets/AppIcon.appiconset/AppIcon.png"; \
 	done
 	"$(BUILD)/make-icon" --rounded "$(ICON)" 1024 ../../../site/assets/app-icon.png
+	cp ../../../site/assets/app-icon.png ../../../docs/assets/app-icon.png
 	"$(BUILD)/make-icon" "$(HUD_RESOURCES)/AppIcon.svg" "$(BUILD)/HudIcon.iconset"
 	iconutil --convert icns --output "$(HUD_RESOURCES)/AppIcon.icns" "$(BUILD)/HudIcon.iconset"
 
