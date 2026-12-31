@@ -69,6 +69,8 @@
 		C80000703000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
 		C80000704000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
 		C80000705000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
+		C80000C02000000000000001 /* TabletSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000C00000000000000001 /* TabletSplitView.swift */; };
+		C80000B02000000000000001 /* TabletSplitWidth.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000B00000000000000001 /* TabletSplitWidth.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -184,6 +186,8 @@
 		C70000300000000000000001 /* SendDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendDelivery.swift; sourceTree = "<group>"; };
 		C70000400000000000000001 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
 		C70000700000000000000001 /* ProductName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductName.swift; sourceTree = "<group>"; };
+		C70000C00000000000000001 /* TabletSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSplitView.swift; sourceTree = "<group>"; };
+		C70000B00000000000000001 /* TabletSplitWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSplitWidth.swift; sourceTree = "<group>"; };
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
@@ -259,6 +263,7 @@
 				C7A0B0100000000000000001 /* OutboxDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
+				C70000B00000000000000001 /* TabletSplitWidth.swift */,
 				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
 				BB0000400000000000000001 /* QuestionApproval.swift */,
 			);
@@ -320,6 +325,7 @@
 				BB0000130000000000000001 /* iOSBridgeClient.swift */,
 				C70000600000000000000001 /* PairingConfirmation.swift */,
 				BB0000140000000000000001 /* iOSContentView.swift */,
+				C70000C00000000000000001 /* TabletSplitView.swift */,
 				BB0000230000000000000001 /* LivePreviewsHubView.swift */,
 				BB0000300000000000000001 /* AnalyticsView.swift */,
 				BB0000310000000000000001 /* WalkAndTalkView.swift */,
@@ -553,6 +559,8 @@
 				C80000202000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000302000000000000001 /* SendDelivery.swift in Sources */,
 				C80000702000000000000001 /* ProductName.swift in Sources */,
+				C80000C02000000000000001 /* TabletSplitView.swift in Sources */,
+				C80000B02000000000000001 /* TabletSplitWidth.swift in Sources */,
 				C8A0B0102000000000000001 /* OutboxDelivery.swift in Sources */,
 				C80000402000000000000001 /* PairingLink.swift in Sources */,
 				C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */,

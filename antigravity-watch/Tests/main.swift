@@ -16,5 +16,6 @@ SnapshotOrderTests.run()
 StatusDecodingTests.run()
 ApprovalTests.run()
 ProductNameTests.run()
+TabletSplitWidthTests.run()
 
 TestRunner.summarize()

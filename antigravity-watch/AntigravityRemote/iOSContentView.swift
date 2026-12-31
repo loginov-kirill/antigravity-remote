@@ -2406,28 +2406,15 @@ struct iOSContentView: View {
     // MARK: Tablet split layout
 
     private var tabletSplitRoot: some View {
-        GeometryReader { geo in
-            let sidebarWidth = min(380, max(320, geo.size.width * 0.32))
-            ZStack(alignment: .leading) {
-                AGYTheme.bg.ignoresSafeArea()
-
-                // The list stays mounted while hidden, so it keeps its scroll position and search.
-                homeRootStack
-                    .frame(width: sidebarWidth)
-                    .offset(x: isTabletSidebarHidden ? -(sidebarWidth + geo.safeAreaInsets.leading) : 0)
-                    .allowsHitTesting(!isTabletSidebarHidden)
-                    .accessibilityHidden(isTabletSidebarHidden)
-
-                tabletDetailStack
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(AGYTheme.border)
-                            .frame(width: 1)
-                            .ignoresSafeArea()
-                            .opacity(isTabletSidebarHidden ? 0 : 1)
-                    }
-                    .padding(.leading, isTabletSidebarHidden ? 0 : sidebarWidth)
-            }
+        TabletSplitView(
+            isSidebarHidden: $isTabletSidebarHidden,
+            background: AGYTheme.bg,
+            border: AGYTheme.border,
+            accent: AGYTheme.accent
+        ) {
+            homeRootStack
+        } detail: {
+            tabletDetailStack
         }
     }
 
