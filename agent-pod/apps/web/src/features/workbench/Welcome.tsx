@@ -1,4 +1,5 @@
 import { Check, FolderPlus, Smartphone, TriangleAlert } from 'lucide-react';
+import { PRODUCT_NAME } from '@pod/protocol';
 import { hotkeyLabel } from '../../lib/hooks.ts';
 import { isUserProject } from '../../lib/sessions.ts';
 import { useData } from '../../state/store.ts';
@@ -43,7 +44,7 @@ function Setup() {
   return (
     <>
       <div className="wb-welcome-head">
-        <div className="wb-welcome-title">Set up Pod</div>
+        <div className="wb-welcome-title">Set up {PRODUCT_NAME}</div>
         <div className="wb-welcome-text">Three steps, and the last one can wait.</div>
       </div>
       <ol className="wb-steps">
@@ -87,7 +88,7 @@ function Setup() {
                   <a href={CLAUDE_INSTALL_URL} target="_blank" rel="noreferrer noopener">
                     Install Claude Code
                   </a>
-                  , then restart Pod.
+                  , then restart {PRODUCT_NAME}.
                 </span>
               </div>
             )}

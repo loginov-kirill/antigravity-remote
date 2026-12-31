@@ -1,6 +1,6 @@
 # Security model
 
-Pod can run shell commands and edit files on your machine through Claude Code. Anyone who can talk to
+Showcaller can run shell commands and edit files on your machine through Claude Code. Anyone who can talk to
 the daemon with a valid token can do the same. This page explains what protects it.
 
 ## What listens where
@@ -58,7 +58,7 @@ Trust is never derived from the `Host` header or from the request being local.
 - Agent output is rendered as text and sanitized markdown, never as raw HTML. Images in a reply that
   point at another site are shown as links, so opening a session does not call out to that site.
 - The preview panel shows pages you choose (for example your dev server) in a frame. Those pages run
-  with their own origin and cannot read Pod's token.
+  with their own origin and cannot read Showcaller's token.
 
 ## Files and commands
 
@@ -67,17 +67,17 @@ Trust is never derived from the `Host` header or from the request being local.
 - The daemon starts programs without a shell and passes arguments as an array. The exceptions are
   the things that are shell commands by nature: your own setup script for new worktrees, and the
   terminals.
-- Deleting a project or a session in Pod never deletes files from disk. Removing a worktree does
+- Deleting a project or a session in Showcaller never deletes files from disk. Removing a worktree does
   remove that worktree folder, and refuses when it has uncommitted changes unless you force it.
 
 ## Permissions for the agent
 
-Pod passes Claude Code's own permission system through unchanged. The default mode is "Ask": edits
+Showcaller passes Claude Code's own permission system through unchanged. The default mode is "Ask": edits
 and commands wait for your approval in the chat. "Bypass" skips every prompt. It is never the
 default, it is marked as dangerous in the interface, and it takes a second press to select.
 
 Claude Code only enters bypass when it starts, so picking it for a running session restarts the
-process after the turn. Until then Pod itself approves the calls that process asks about, so the
+process after the turn. Until then Showcaller itself approves the calls that process asks about, so the
 mode you see is the mode you get. Questions from the agent and plan approvals still reach you in
 every mode.
 
@@ -88,14 +88,14 @@ is readable by its session without a prompt. Nothing else outside the workspace 
 
 ## Antigravity
 
-With the Antigravity desktop app installed, Pod reads the app's data folder under `~/.gemini` and
+With the Antigravity desktop app installed, Showcaller reads the app's data folder under `~/.gemini` and
 drives the running app through the DevTools port the app opens on loopback, plus a few calls to the
 app's own language server on loopback. Both are private interfaces of that app, bound to this
-machine, and reachable by any local process already. Pod reads the language server's token from the
+machine, and reachable by any local process already. Showcaller reads the language server's token from the
 process list, the same way the app's own window gets it; the token never leaves the daemon and is
-not logged. Pod never writes to the app's files. Transcripts of mirrored conversations are copied
+not logged. Showcaller never writes to the app's files. Transcripts of mirrored conversations are copied
 into `~/.agent-pod/transcripts` like every other session's. Messages, answers and model picks sent
-from Pod are typed into the app's window as if by a person, so the app's own permission prompts
+from Showcaller are typed into the app's window as if by a person, so the app's own permission prompts
 and settings apply unchanged. The mirror can be turned off in Settings.
 
 ## Logs
@@ -106,10 +106,10 @@ terminal, because you asked for them.
 ## What is not protected
 
 - Anyone with access to your unlocked user account on the Mac can read the token file.
-- Tailscale access control is yours to configure. Pod trusts any device on your tailnet that
+- Tailscale access control is yours to configure. Showcaller trusts any device on your tailnet that
   presents the token.
 - Traffic to the Tailscale address is plain HTTP inside the encrypted Tailscale tunnel, unless
   `tailscale serve` is in front of it. Do not expose the port through a public tunnel or a reverse
   proxy without adding TLS and your own access control. `tailscale funnel` would do exactly that, and
-  Pod never sets it up.
+  Showcaller never sets it up.
 - LAN access has no transport encryption at all. Use it only on networks you control.

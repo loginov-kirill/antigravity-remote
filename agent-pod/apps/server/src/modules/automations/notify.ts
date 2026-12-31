@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import type { EpochMs, Id, PendingRequest, Session, SessionPhase, Settings } from '@pod/protocol';
+import { PRODUCT_NAME, type EpochMs, type Id, type PendingRequest, type Session, type SessionPhase, type Settings } from '@pod/protocol';
 import type { AppContext } from '../../core/context.ts';
 import { createLogger } from '../../core/log.ts';
 
@@ -131,7 +131,7 @@ export function notificationFor(
   if (!event) return null;
 
   const clean = (text: string) => redact(text, context.redact);
-  const projectName = clip(clean(context.projectName), TITLE_LIMIT) || 'Pod';
+  const projectName = clip(clean(context.projectName), TITLE_LIMIT) || PRODUCT_NAME;
   const sessionTitle = clip(clean(session.title), TITLE_LIMIT) || 'Untitled session';
   const detailSource =
     event === 'waiting' ? context.requestSummary : event === 'completed' ? session.lastAnswerPreview : session.lastError;
@@ -329,7 +329,7 @@ export class Notifier {
     const project = this.ctx.db.projects.get(session.projectId);
     const workspace = this.ctx.db.workspaces.get(session.workspaceId);
     return {
-      projectName: project?.name ?? 'Pod',
+      projectName: project?.name ?? PRODUCT_NAME,
       requestSummary,
       redact: {
         secrets: [this.ctx.auth.token, email],

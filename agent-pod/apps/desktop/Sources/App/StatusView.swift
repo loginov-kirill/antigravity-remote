@@ -77,7 +77,7 @@ final class StatusView: NSView {
     }
 
     func showStarting(message: String?) {
-        titleLabel.stringValue = "Starting Pod"
+        titleLabel.stringValue = "Starting \(ProductName.display)"
         messageLabel.stringValue = message ?? ""
         messageLabel.isHidden = message == nil
         logLabel.isHidden = true

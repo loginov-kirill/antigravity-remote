@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Columns3, Plus, Trash2 } from 'lucide-react';
-import type { ComparisonVariant, Effort, Id } from '@pod/protocol';
+import { PRODUCT_NAME, type ComparisonVariant, type Effort, type Id } from '@pod/protocol';
 import { Dialog } from '../../components/Dialog.tsx';
 import { ModelPicker } from '../../components/ModelPicker.tsx';
 import { guard, selectSession } from '../../lib/actions.ts';
@@ -34,7 +34,7 @@ export function CompareDialog({ projectId }: { projectId: Id }) {
   if (!project) {
     return (
       <Dialog className="dlg-dialog" title="Compare runs" onClose={close}>
-        <div className="empty-state">This project is no longer in Pod.</div>
+        <div className="empty-state">This project is no longer in {PRODUCT_NAME}.</div>
       </Dialog>
     );
   }

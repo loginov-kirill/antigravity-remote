@@ -1,6 +1,6 @@
 # Landing page
 
-The public page for Antigravity Remote. Plain static HTML and CSS, no build step, no npm, no
+The public page for Showcaller. Plain static HTML and CSS, no build step, no npm, no
 external fonts or CDNs. It renders correctly with the network off.
 
 ```
@@ -58,5 +58,5 @@ The page lands on `https://loginov-kirill.github.io/antigravity-remote/`. For a 
   `screenshots/` at the repo root are not published: they are full-screen grabs of a live machine
   and carry private project and chat names.
 - The palette comes from `AGYTheme` in
-  `antigravity-watch/AntigravityRemote/iOSContentView.swift` plus the HUD status colors. If the app
+  `antigravity-watch/AntigravityRemote/iOSContentView.swift` plus the notch app status colors. If the app
   theme changes, update the custom properties at the top of `styles.css`.

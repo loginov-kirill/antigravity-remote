@@ -48,7 +48,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         )
         super.init()
 
-        window.title = "Pod"
+        window.title = ProductName.display
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none

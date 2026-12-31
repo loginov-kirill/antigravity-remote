@@ -118,35 +118,35 @@ struct FailureText: Equatable {
         case .portInUse(let port):
             return FailureText(
                 title: "Port \(port) is taken",
-                message: "Another program answers on port \(port), and it is not Pod. Quit that program, or run Pod on a different port with POD_PORT."
+                message: "Another program answers on port \(port), and it is not \(ProductName.display). Quit that program, or run \(ProductName.display) on a different port with POD_PORT."
             )
         case .launch(.repoNotConfigured):
             return FailureText(
-                title: "Pod is not running",
-                message: "The Pod daemon is not running, and this app does not know where the Pod repository is. Build the app with \"make app\" inside the repository, or set POD_REPO."
+                title: "\(ProductName.display) is not running",
+                message: "The \(ProductName.display) daemon is not running, and this app does not know where the \(ProductName.display) repository is. Build the app with \"make app\" inside the repository, or set POD_REPO."
             )
         case .launch(.repoMissing(let path)):
             return FailureText(
-                title: "Pod repository not found",
+                title: "\(ProductName.display) repository not found",
                 message: "There is no folder at \(path). Build the app again with \"make app\" from the current checkout, or set POD_REPO."
             )
         case .launch(.repoIncomplete(let path, let missing)):
             return FailureText(
-                title: "Pod is not installed yet",
+                title: "\(ProductName.display) is not installed yet",
                 message: "\(missing) is missing in \(path). Run \"npm install\" there and try again."
             )
         case .launch(.spawnFailed(let reason)):
-            return FailureText(title: "Pod could not start", message: "The daemon could not be started: \(reason)")
+            return FailureText(title: "\(ProductName.display) could not start", message: "The daemon could not be started: \(reason)")
         case .exitedEarly(let reason, let log):
             return FailureText(
-                title: "Pod stopped",
-                message: "The Pod daemon stopped (\(reason)). Its last output is below.",
+                title: "\(ProductName.display) stopped",
+                message: "The \(ProductName.display) daemon stopped (\(reason)). Its last output is below.",
                 log: log
             )
         case .timedOut(let seconds, let log):
             return FailureText(
-                title: "Pod is taking too long",
-                message: "The Pod daemon did not answer within \(seconds) seconds.",
+                title: "\(ProductName.display) is taking too long",
+                message: "The \(ProductName.display) daemon did not answer within \(seconds) seconds.",
                 log: log
             )
         case .token(.missing):
@@ -165,7 +165,7 @@ struct FailureText: Equatable {
                 message: "token.json in \(config.dataDirectory.path) does not hold a valid token. Restart the daemon to create a new one."
             )
         case .pageLoad(let reason):
-            return FailureText(title: "Pod could not be shown", message: Redactor.redact(reason))
+            return FailureText(title: "\(ProductName.display) could not be shown", message: Redactor.redact(reason))
         }
     }
 }

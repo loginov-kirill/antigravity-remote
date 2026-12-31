@@ -35,7 +35,7 @@ enum SelfTest {
             report("ping", "ok (\(describe(ping)))")
             return true
         case .foreign:
-            report("ping", "FAILED (port \(config.port) answers, but it is not Pod)")
+            report("ping", "FAILED (port \(config.port) answers, but it is not \(ProductName.display))")
             return false
         case .unreachable:
             guard options.spawnDaemon else {

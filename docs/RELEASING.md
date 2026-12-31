@@ -1,9 +1,9 @@
-# Releasing Antigravity Remote
+# Releasing Showcaller
 
 Versions live in eight places across two build systems: the Xcode project that
 builds the iPhone app, its three extensions and the watch app, and a plain
-`swiftc` Makefile that builds the macOS HUD. Bumping them by hand is how the
-tree ended up with the HUD stuck at build 1 while the phone was on build 22.
+`swiftc` Makefile that builds the macOS notch app. Bumping them by hand is how the
+tree ended up with the notch app stuck at build 1 while the phone was on build 22.
 `scripts/agy-release.sh` is the one command that moves all of them together.
 
 ## Where a version actually lives
@@ -16,12 +16,12 @@ tree ended up with the HUD stuck at build 1 while the phone was on build 22.
 | `antigravity-watch/AntigravityShare/Info.plist` | `CFBundleShortVersionString` | Share extension |
 | `antigravity-watch/AntigravityWatch/Info.plist` | `CFBundleShortVersionString` | Watch app |
 | `antigravity-watch/AntigravityWatchWidgets/Info.plist` | `CFBundleShortVersionString` | Watch complications |
-| `antigravity-hud/Info.plist` | `CFBundleShortVersionString`, `CFBundleVersion` | macOS HUD, built outside Xcode |
+| `antigravity-hud/Info.plist` | `CFBundleShortVersionString`, `CFBundleVersion` | macOS notch app, built outside Xcode |
 | `CHANGELOG.md` | `## [Unreleased]` | Humans, and the GitHub release body |
 
 `CFBundleVersion` in the five Xcode plists is `$(CURRENT_PROJECT_VERSION)` and
 has to stay that way. The pbxproj owns the build number for everything Xcode
-builds. The HUD plist carries its own literal copy because no build setting
+builds. The notch app plist carries its own literal copy because no build setting
 reaches a `swiftc` invocation, and the script keeps the two in step.
 
 ## The sequence
@@ -46,7 +46,7 @@ Both workflows have to be green for the commit you are about to tag:
   (`make pod-test` and `make pod-build`).
 - **Build macOS & iOS Targets** (`apple.yml`), on `macos-15`, only when Swift
   code, its workflow or the cockpit's Mac shell changed: the Swift logic tests,
-  the HUD, the iOS app with its extensions, and the watch app. If the last
+  the notch app, the iOS app with its extensions, and the watch app. If the last
   commits touched only docs or the cockpit, the newest run belongs to an older
   commit. Start one for the exact commit with `gh workflow run apple.yml`.
 
@@ -115,6 +115,6 @@ dirty, which is exactly the receipt you want to be able to show for a tagged
 build. Ship from a pin whose `PIN.txt` says `dirty: no` and whose HEAD is the
 tagged commit.
 
-The macOS HUD has no equivalent tier list. `make install-mac` copies the built
+The macOS notch app has no equivalent tier list. `make install-mac` copies the built
 bundle into `/Applications`. Restarting it is a separate, deliberate step,
 because phone-started agent sessions are its child processes.

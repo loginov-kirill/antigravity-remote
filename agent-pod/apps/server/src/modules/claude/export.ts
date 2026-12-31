@@ -1,4 +1,4 @@
-import type { Project, Session, ToolItem, TranscriptItem, Workspace } from '@pod/protocol';
+import { PRODUCT_NAME, type Project, type Session, type ToolItem, type TranscriptItem, type Workspace } from '@pod/protocol';
 
 /**
  * A conversation as a Markdown document, for sharing or keeping. Written for
@@ -45,7 +45,7 @@ export function transcriptToMarkdown({ session, project, workspace, items }: Exp
   if (branch) facts.push(`Branch: ${branch}`);
   if (session.model) facts.push(`Model: ${session.model}`);
   facts.push(`Started: ${stamp(session.createdAt)}`);
-  facts.push(`Exported from Pod: ${stamp(Date.now())}`);
+  facts.push(`Exported from ${PRODUCT_NAME}: ${stamp(Date.now())}`);
   out.push(facts.join(' · '), '', '---', '');
 
   let steps: ToolItem[] = [];

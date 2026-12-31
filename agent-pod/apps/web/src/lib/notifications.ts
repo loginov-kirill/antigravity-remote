@@ -1,4 +1,4 @@
-import type { Session, SessionPhase } from '@pod/protocol';
+import { PRODUCT_NAME, type Session, type SessionPhase } from '@pod/protocol';
 import { useData } from '../state/store.ts';
 import { selectSession } from './actions.ts';
 import { isDesktopShell } from './hooks.ts';
@@ -41,7 +41,7 @@ function shouldNotify(previous: SessionPhase | undefined, next: SessionPhase): b
 export function startNotifications(): () => void {
   const phases = new Map<string, SessionPhase>();
   let primed = false;
-  const baseTitle = 'Pod';
+  const baseTitle = PRODUCT_NAME;
 
   const unsubscribe = useData.subscribe((state) => {
     if (!state.ready) return;
@@ -56,7 +56,7 @@ export function startNotifications(): () => void {
       if (!notificationsSupported() || Notification.permission !== 'granted') continue;
       // Someone looking at the app does not need a banner for it.
       if (document.visibilityState === 'visible' && document.hasFocus()) continue;
-      const text = describe(session, state.projects[session.projectId]?.name ?? 'Pod');
+      const text = describe(session, state.projects[session.projectId]?.name ?? PRODUCT_NAME);
       if (!text) continue;
       try {
         const notification = new Notification(text.title, { body: text.body.slice(0, 180), tag: session.id });

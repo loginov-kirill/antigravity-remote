@@ -192,7 +192,7 @@ public enum PairingDecision: Equatable, Sendable {
 
 public enum PairingPolicy {
     public static let missingKeyMessage =
-        "This link has no pairing key, so nothing was changed. Scan the code from Connect iPhone in Antigravity HUD."
+        "This link has no pairing key, so nothing was changed. Scan the code from Connect iPhone in \(ProductName.notchApp)."
 
     /// Decides what a link may change.
     ///

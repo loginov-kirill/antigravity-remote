@@ -27,6 +27,8 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The name people read. tests/test_product_name.py keeps it equal to the apps.
+PRODUCT_NAME="Showcaller"
 PROJECT="$REPO_ROOT/antigravity-watch/AntigravityWatch.xcodeproj"
 SCHEME="AntigravityRemote"
 APP_NAME="AntigravityRemote.app"
@@ -275,7 +277,7 @@ cmd_ota() {
         <key>bundle-identifier</key><string>$BUNDLE_ID</string>
         <key>bundle-version</key><string>$build_no</string>
         <key>kind</key><string>software</string>
-        <key>title</key><string>Antigravity Remote $version ($build_no)</string>
+        <key>title</key><string>$PRODUCT_NAME $version ($build_no)</string>
       </dict>
     </dict>
   </array>
@@ -286,10 +288,10 @@ PLIST
   local link="itms-services://?action=download-manifest&url=https://$dns:$OTA_PORT/manifest.plist"
   cat > "$OTA_ROOT/payload/index.html" <<HTML
 <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Antigravity Remote $version ($build_no)</title>
+<title>$PRODUCT_NAME $version ($build_no)</title>
 <body style="font:-apple-system-body;margin:0;display:grid;place-items:center;height:100vh;background:#0b0b0d;color:#f2f2f7">
 <div style="text-align:center">
-<h1 style="font-size:22px">Antigravity Remote</h1>
+<h1 style="font-size:22px">$PRODUCT_NAME</h1>
 <p style="opacity:.6">$version ($build_no)</p>
 <a href="$link" style="display:inline-block;padding:14px 28px;border-radius:999px;background:#0a84ff;color:#fff;text-decoration:none;font-weight:600">Install</a>
 </div></body>
@@ -313,7 +315,7 @@ HTML
   fi
 
   echo "$link"
-  notify "Tap to install Antigravity Remote $version ($build_no)" "https://$dns:$OTA_PORT/"
+  notify "Tap to install $PRODUCT_NAME $version ($build_no)" "https://$dns:$OTA_PORT/"
   log "install page: https://$dns:$OTA_PORT/  (stop with: kill $server_pid)"
 }
 

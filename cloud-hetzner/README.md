@@ -1,6 +1,6 @@
 # Headless Linux Bridge (`cloud-hetzner/`)
 
-Run the official Antigravity CLI (`agy`) on your own Ubuntu 24.04 server and let the unmodified iPhone and Watch apps talk to it while your Mac is asleep or powered off. The bridge serves the same REST and SSE protocol as `AntigravityHUD` on the Mac, and it can drive Claude Code on the server too.
+Run the official Antigravity CLI (`agy`) on your own Ubuntu 24.04 server and let the unmodified iPhone and Watch apps talk to it while your Mac is asleep or powered off. The bridge serves the same REST and SSE protocol as the notch app (`AntigravityHUD`) on the Mac, and it can drive Claude Code on the server too.
 
 It is optional. Without it the suite works the same, the phone just waits for the Mac.
 

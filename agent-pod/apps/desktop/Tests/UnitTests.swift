@@ -18,8 +18,21 @@ private func snapshot(_ sessions: [PodSession], requests: [PodRequest] = []) -> 
     Snapshot(sessions: sessions, projects: [PodProject(id: "p1", name: "website"), PodProject(id: "p2", name: "api")], requests: requests)
 }
 
+/// The plist cannot use `ProductName`, so it repeats the word.
+@MainActor
+private func testProductName() throws {
+    Check.section("product name")
+    let template = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Info.template.plist")
+    let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: template), format: nil) as? [String: Any]
+    for key in ["CFBundleDisplayName", "CFBundleName"] {
+        Check.equal(plist?[key] as? String, ProductName.display, "\(key) in Info.template.plist")
+    }
+}
+
 @MainActor
 func runUnitTests(scratch: Scratch) throws {
+    try testProductName()
     try testConfig()
     try testToken(scratch: scratch)
     try testModels()

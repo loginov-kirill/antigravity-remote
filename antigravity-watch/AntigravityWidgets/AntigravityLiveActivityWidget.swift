@@ -73,7 +73,7 @@ struct AntigravityLockScreenWidgetView: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 18, weight: .bold))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Agents")
+                    Text(ProductName.display)
                         .font(.caption.weight(.bold))
                         .lineLimit(1)
                     Text("New Chat")
@@ -99,7 +99,7 @@ struct AntigravityLockScreenWidget: Widget {
             AntigravityLockScreenWidgetView()
         }
         .configurationDisplayName("New Chat")
-        .description("Quickly open Antigravity to start a new chat from the Lock Screen.")
+        .description("Quickly open \(ProductName.display) to start a new chat from the Lock Screen.")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular])
     }
 }
@@ -107,7 +107,7 @@ struct AntigravityLockScreenWidget: Widget {
 @available(iOS 18.0, *)
 struct OpenNewChatControlIntent: AppIntent {
     static var title: LocalizedStringResource = "New Chat"
-    static var description = IntentDescription("Opens Antigravity directly to the New Chat screen.")
+    static var description = IntentDescription("Opens the app directly to the New Chat screen.")
     static var openAppWhenRun: Bool = true
     static var isDiscoverable: Bool = false
 
@@ -127,7 +127,7 @@ struct NewChatControlWidget: ControlWidget {
             }
         }
         .displayName("New Chat")
-        .description("Open Antigravity to start a new chat.")
+        .description("Open \(ProductName.display) to start a new chat.")
     }
 }
 
@@ -161,7 +161,7 @@ struct WalkAndTalkControlWidget: ControlWidget {
 @available(iOS 18.0, *)
 struct OpenSmartActionControlIntent: AppIntent {
     static var title: LocalizedStringResource = "Smart Action"
-    static var description = IntentDescription("Opens the waiting agent chat, active Walk & Talk cockpit, or instant new chat.")
+    static var description = IntentDescription("Opens the waiting agent chat, active Walk & Talk session, or instant new chat.")
     static var openAppWhenRun: Bool = true
     static var isDiscoverable: Bool = false
 

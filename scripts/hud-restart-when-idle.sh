@@ -33,7 +33,7 @@ waited=0
 while [ "$waited" -lt "$MAX_WAIT_SECONDS" ]; do
   count="$(running_count)"
   if [ "$count" = "0" ]; then
-    log "no turns in flight, restarting the HUD"
+    log "no turns in flight, restarting the notch app"
     make -C "$REPO_DIR/antigravity-hud" restart FORCE=1 >> "$LOG" 2>&1
     log "restart finished with status $?"
     exit 0
@@ -43,5 +43,5 @@ while [ "$waited" -lt "$MAX_WAIT_SECONDS" ]; do
   waited=$((waited + POLL_SECONDS))
 done
 
-log "gave up after ${MAX_WAIT_SECONDS}s, the HUD was never idle and was left running"
+log "gave up after ${MAX_WAIT_SECONDS}s, the notch app was never idle and was left running"
 exit 1

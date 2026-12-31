@@ -1440,7 +1440,7 @@ final class ClaudeCodeMonitor: ObservableObject {
                 let detail = err[NSAppleScript.errorMessage] as? String ?? "unknown error"
                 NSLog("[AGY] Could not open Terminal for a Claude Code session (%d): %@", code, detail)
                 if code == -1743 {
-                    NSLog("[AGY] Allow Antigravity HUD under System Settings > Privacy & Security > Automation.")
+                    NSLog("[AGY] Allow %@ under System Settings > Privacy & Security > Automation.", ProductName.notchApp)
                 }
             }
         }

@@ -1,15 +1,15 @@
 # Security Architecture & Threat Model
 
-**Antigravity Remote** is engineered around a strict **Zero-Hardcoded-Secrets, Local-First Security Model** so you can monitor and steer autonomous coding agents on your Mac from anywhere without routing source code through third-party SaaS servers.
+**Showcaller** is engineered around a strict **Zero-Hardcoded-Secrets, Local-First Security Model** so you can monitor and steer autonomous coding agents on your Mac from anywhere without routing source code through third-party SaaS servers.
 
 ---
 
 ## 1. Cryptographic Pairing & Bearer Authentication
 
 - **192-Bit Ephemeral / Persistent Bearer Token**:
-  - On first launch, `AntigravityHUD` generates a 24-byte (`48` hex characters, 192 bits of entropy) token via Apple's CSPRNG (`SecRandomCopyBytes(kSecRandomDefault, ...)`).
+  - On first launch, the notch app generates a 24-byte (`48` hex characters, 192 bits of entropy) token via Apple's CSPRNG (`SecRandomCopyBytes(kSecRandomDefault, ...)`).
   - Every non-loopback HTTP, SSE, and media request to `WatchBridgeServer` (`:17389`) requires `Authorization: Bearer <token>` (verified cleanly before serving status, transcripts, diffs, or command dispatch).
-  - Tokens can be rotated in 1 click inside `AntigravityHUD -> Settings -> Remote Access`.
+  - Tokens can be rotated in 1 click inside `Showcaller Notch -> Settings -> Remote Access`.
 - **iOS Keychain Storage**:
   - Paired credentials on iPhone (`AntigravityRemote`, `AntigravityWidgets`, and `AntigravityShare`) are stored in the shared iOS Keychain (`kSecAttrAccessibleAfterFirstUnlock`) using dynamic `AppIdentifierPrefix` group discovery.
 

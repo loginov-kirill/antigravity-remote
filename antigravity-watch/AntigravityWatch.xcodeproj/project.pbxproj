@@ -64,6 +64,11 @@
 		AA0000420000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
 		AA0000430000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
 		AA0000440000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
+		C80000701000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
+		C80000702000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
+		C80000703000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
+		C80000704000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
+		C80000705000000000000001 /* ProductName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000700000000000000001 /* ProductName.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -178,6 +183,7 @@
 		C7A0B0100000000000000001 /* OutboxDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxDelivery.swift; sourceTree = "<group>"; };
 		C70000300000000000000001 /* SendDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendDelivery.swift; sourceTree = "<group>"; };
 		C70000400000000000000001 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
+		C70000700000000000000001 /* ProductName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductName.swift; sourceTree = "<group>"; };
 		C70000500000000000000001 /* ServerSnapshotOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSnapshotOrder.swift; sourceTree = "<group>"; };
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
@@ -252,6 +258,7 @@
 				C70000300000000000000001 /* SendDelivery.swift */,
 				C7A0B0100000000000000001 /* OutboxDelivery.swift */,
 				C70000400000000000000001 /* PairingLink.swift */,
+				C70000700000000000000001 /* ProductName.swift */,
 				C70000500000000000000001 /* ServerSnapshotOrder.swift */,
 				BB0000400000000000000001 /* QuestionApproval.swift */,
 			);
@@ -522,6 +529,7 @@
 				C80000101000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000201000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000301000000000000001 /* SendDelivery.swift in Sources */,
+				C80000701000000000000001 /* ProductName.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -544,6 +552,7 @@
 				C80000102000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000202000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000302000000000000001 /* SendDelivery.swift in Sources */,
+				C80000702000000000000001 /* ProductName.swift in Sources */,
 				C8A0B0102000000000000001 /* OutboxDelivery.swift in Sources */,
 				C80000402000000000000001 /* PairingLink.swift in Sources */,
 				C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */,
@@ -563,6 +572,7 @@
 				C80000103000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000203000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000303000000000000001 /* SendDelivery.swift in Sources */,
+				C80000703000000000000001 /* ProductName.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -576,6 +586,7 @@
 				C80000104000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000304000000000000001 /* SendDelivery.swift in Sources */,
+				C80000704000000000000001 /* ProductName.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -589,6 +600,7 @@
 				C80000105000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000205000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000305000000000000001 /* SendDelivery.swift in Sources */,
+				C80000705000000000000001 /* ProductName.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

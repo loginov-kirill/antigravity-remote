@@ -81,11 +81,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         let description: String
         if !isReachable {
-            description = "Pod is not running"
+            description = "\(ProductName.display) is not running"
         } else if waiting == 0, running == 0 {
-            description = "Pod: nothing needs you"
+            description = "\(ProductName.display): nothing needs you"
         } else {
-            description = "Pod: \(waiting) waiting for you, \(running) running"
+            description = "\(ProductName.display): \(waiting) waiting for you, \(running) running"
         }
         button.toolTip = description
         button.setAccessibilityLabel(description)
@@ -133,7 +133,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
 
         if !isReachable {
-            menu.addItem(disabled("Pod is not running"))
+            menu.addItem(disabled("\(ProductName.display) is not running"))
             menu.addItem(.separator())
         } else if summary.isEmpty {
             let running = summary.runningCount
@@ -145,7 +145,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             addGroup("Finished", summary.finished, to: menu)
         }
 
-        menu.addItem(action("Open Pod", #selector(openPod(_:))))
+        menu.addItem(action("Open \(ProductName.display)", #selector(openPod(_:))))
         let widget = action("Status widget", #selector(toggleWidget(_:)))
         widget.state = isWidgetVisible ? .on : .off
         menu.addItem(widget)
@@ -153,7 +153,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         pairing.isEnabled = isReachable
         menu.addItem(pairing)
         menu.addItem(.separator())
-        menu.addItem(action("Quit Pod", #selector(quit(_:))))
+        menu.addItem(action("Quit \(ProductName.display)", #selector(quit(_:))))
     }
 
     private func addGroup(_ title: String, _ rows: [SessionRow], to menu: NSMenu) {

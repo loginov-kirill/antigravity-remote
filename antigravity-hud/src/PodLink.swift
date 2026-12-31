@@ -107,7 +107,7 @@ enum PodLink {
         do {
             state = try await PodClient().get("/api/state")
         } catch {
-            NSLog("[AGY] Pod did not answer, opening the chat the old way (%@)", String(describing: error))
+            NSLog("[AGY] The cockpit did not answer, opening the chat the old way (%@)", String(describing: error))
             return false
         }
         let podId = PodLinkCore.podSessionId(inState: state, claudeSessionId: claudeSessionId)
@@ -118,7 +118,7 @@ enum PodLink {
             _ = try await NSWorkspace.shared.open([link], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
             return true
         } catch {
-            NSLog("[AGY] Pod did not take the chat link: %@", error.localizedDescription)
+            NSLog("[AGY] The cockpit did not take the chat link: %@", error.localizedDescription)
             return false
         }
     }

@@ -15,6 +15,7 @@ import {
   type MergeIntoBaseBody,
   type Workspace,
   type WorkspaceGitSummary,
+  PRODUCT_NAME,
 } from '@pod/protocol';
 import type { AppContext, GitService } from '../../core/context.ts';
 import { createLogger } from '../../core/log.ts';
@@ -133,7 +134,7 @@ const covers = (target: string, candidate: string) => candidate === target || ca
  */
 function failureText(res: RunResult, fallback: string): string {
   if (res.code === 124) return `${fallback}: it took too long and was stopped`;
-  if (res.code === 130) return `${fallback}: it was stopped because Pod is shutting down`;
+  if (res.code === 130) return `${fallback}: it was stopped because ${PRODUCT_NAME} is shutting down`;
   const raw = res.stderr.trim() || res.stdout.trim();
   if (!raw) return fallback;
   const text = raw
@@ -1275,7 +1276,7 @@ export class GitManager implements GitService {
         auth = await this.ghRun(repo, ['auth', 'status'], 15_000);
       } catch {
         throw conflict(
-          'The GitHub CLI (gh) is not installed. Install it and run "gh auth login" to open pull requests from Pod.',
+          `The GitHub CLI (gh) is not installed. Install it and run "gh auth login" to open pull requests from ${PRODUCT_NAME}.`,
           'gh_missing',
         );
       }

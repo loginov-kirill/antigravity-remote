@@ -47,7 +47,7 @@ final class SettingsWindowController {
 
         let hosting = NSHostingController(rootView: HUDSettingsWindowView())
         let win = NSWindow(contentViewController: hosting)
-        win.title = "Antigravity HUD Settings"
+        win.title = "\(ProductName.notchApp) Settings"
         win.styleMask = [.titled, .closable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
@@ -88,7 +88,7 @@ private struct HUDSettingsWindowView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color(red: 0.35, green: 0.68, blue: 1.0))
-                    Text("Antigravity HUD Settings")
+                    Text("\(ProductName.notchApp) Settings")
                         .font(.system(size: 14.5, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                     Spacer()
@@ -1262,7 +1262,7 @@ private struct HUDSettingsWindowView: View {
                         Text("24/7 Cloud Fallback Runtime (Auto-Used by iPhone When Mac Sleeps)")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.75))
-                        TextField("https://cloud.yourdomain.com (optional 24/7 Linux Antigravity bridge)", text: $tunnel.cloudFallbackURL)
+                        TextField("https://cloud.yourdomain.com (optional 24/7 Linux bridge)", text: $tunnel.cloudFallbackURL)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
                         Text("When your MacBook is asleep or powered off, iPhone & Watch automatically route new chats and agent runs to this cloud endpoint and switch back to Mac on wake.")

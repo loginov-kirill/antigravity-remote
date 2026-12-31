@@ -28,6 +28,7 @@ import {
   type UpdateSessionBody,
   type UserItem,
   type Workspace,
+  PRODUCT_NAME,
 } from '@pod/protocol';
 import type { AppContext, CreateSessionOptions, SessionService } from '../../core/context.ts';
 import { createLogger } from '../../core/log.ts';
@@ -487,7 +488,7 @@ export class SessionManager implements SessionService {
     let adopted: Awaited<ReturnType<ClaudeDeps['sdk']['sessionInfo']>>;
     if (adopt) {
       if (this.ctx.db.sessions.find((session) => session.claudeSessionId === adopt)) {
-        throw conflict('This conversation is already open in Pod', 'already_imported');
+        throw conflict(`This conversation is already open in ${PRODUCT_NAME}`, 'already_imported');
       }
       try {
         adopted = await this.deps.sdk.sessionInfo(adopt, project.path);

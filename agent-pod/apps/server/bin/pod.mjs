@@ -14,25 +14,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
-// Mirrors DEFAULT_PORT in @pod/protocol, which is TypeScript and cannot be imported here.
+// Mirror DEFAULT_PORT and PRODUCT_NAME in @pod/protocol, which is TypeScript and cannot be imported here.
 const DEFAULT_PORT = 7717;
+const PRODUCT_NAME = 'Showcaller';
 const REQUEST_TIMEOUT_MS = 5000;
 
-const HELP = `Pod: a local cockpit for parallel Claude Code sessions.
+const HELP = `${PRODUCT_NAME}: a local cockpit for parallel Claude Code sessions.
 
 Usage: pod <command> [options]
 
 Commands:
-  start           Run the Pod daemon in the foreground
+  start           Run the ${PRODUCT_NAME} daemon in the foreground
   pair            Print the pairing links, with a QR code for your phone
-  status          Show whether Pod is running and what it sees
+  status          Show whether ${PRODUCT_NAME} is running and what it sees
   rotate          Replace the pairing token (every device has to pair again)
   help            Show this help
 
 Options:
   --yes, -y       rotate: do not ask for confirmation
   --no-qr         pair: print the links without the QR code
-  --version, -v   Print the Pod version
+  --version, -v   Print the ${PRODUCT_NAME} version
 
 Environment:
   POD_HOME        Data folder (default: ~/.agent-pod)
@@ -150,7 +151,7 @@ function printLinks(links) {
 
 const SECRET_NOTE = [
   'These links contain your pairing token. Treat them like a password:',
-  'anyone who has one can control Pod on this machine. If a link leaks,',
+  `anyone who has one can control ${PRODUCT_NAME} on this machine. If a link leaks,`,
   'run "npm run rotate".',
 ];
 
@@ -165,10 +166,10 @@ async function cmdStart() {
   try {
     loader = require.resolve('tsx');
   } catch {
-    throw new CliError('tsx is not installed. Run "npm install" in the Pod folder first.');
+    throw new CliError(`tsx is not installed. Run "npm install" in the agent-pod folder first.`);
   }
   if (await ping(port)) {
-    throw new CliError(`Pod is already running on port ${port}.`);
+    throw new CliError(`${PRODUCT_NAME} is already running on port ${port}.`);
   }
 
   // tsx is loaded as an import hook of a single node process, with no
@@ -204,7 +205,7 @@ async function cmdPair(flags) {
   const res = await request(port, 'GET', '/api/pairing', token);
 
   if (!res) {
-    out(`Pod is not running on port ${port}, so only the local link is known:`);
+    out(`${PRODUCT_NAME} is not running on port ${port}, so only the local link is known:`);
     out();
     printLinks([{ kind: 'local', url: `http://127.0.0.1:${port}/#token=${token}` }]);
     out();
@@ -218,7 +219,7 @@ async function cmdPair(flags) {
   }
 
   const links = res.body.links;
-  out(`Pairing links for Pod on port ${port}:`);
+  out(`Pairing links for ${PRODUCT_NAME} on port ${port}:`);
   out();
   printLinks(links);
   out();
@@ -244,10 +245,10 @@ async function cmdStatus() {
   const port = readPort();
   const pong = await ping(port);
   if (!pong) {
-    out(`Pod is not running on port ${port}.`);
+    out(`${PRODUCT_NAME} is not running on port ${port}.`);
     return 1;
   }
-  out(`Pod ${pong.podVersion} is running on port ${port} (host ${pong.hostName}).`);
+  out(`${PRODUCT_NAME} ${pong.podVersion} is running on port ${port} (host ${pong.hostName}).`);
 
   const token = readToken();
   if (!token) {
@@ -310,7 +311,7 @@ async function cmdRotate(flags) {
   const port = readPort();
   const token = requireToken();
   if (!(await ping(port))) {
-    throw new CliError(`Pod is not running on port ${port}. Start it with "pod start", then rotate.`);
+    throw new CliError(`${PRODUCT_NAME} is not running on port ${port}. Start it with "pod start", then rotate.`);
   }
   if (!flags.has('--yes') && !flags.has('-y')) {
     const yes = await confirm('Rotate the pairing token? Every paired device will have to pair again. [y/N] ');

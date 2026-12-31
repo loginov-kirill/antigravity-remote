@@ -8,6 +8,13 @@
  * - Additive changes only once clients ship; never repurpose a field.
  */
 
+/**
+ * The name people read, for the web app and the daemon. Anything shown to a person uses this.
+ * Files that cannot import it (index.html, the web manifest, sw.js, the plain Node scripts) hold
+ * the same word as a literal, and `apps/server/test/product-name.test.ts` fails when one differs.
+ */
+export const PRODUCT_NAME = 'Showcaller';
+
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 7717;
 export const API_PREFIX = '/api';

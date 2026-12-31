@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { CreateWorkspaceBody, Id, Project, RemoveWorkspaceBody, Session, Workspace } from '@pod/protocol';
+import { PRODUCT_NAME, type CreateWorkspaceBody, type Id, type Project, type RemoveWorkspaceBody, type Session, type Workspace } from '@pod/protocol';
 import type { AppContext, WorktreeService } from '../../core/context.ts';
 import { createLogger } from '../../core/log.ts';
 import { badRequest, conflict, errorMessage } from '../../util/errors.ts';
@@ -30,7 +30,7 @@ const WORKTREE_TIMEOUT_MS = 5 * 60_000;
 const RECONCILE_BATCH = 6;
 /** Shown wherever a chat without a project still needs a name, e.g. the inbox. */
 const CHATS_PROJECT_NAME = 'Chats';
-const INTERRUPTED_NOTE = 'Interrupted because Pod restarted before the setup script finished.';
+const INTERRUPTED_NOTE = `Interrupted because ${PRODUCT_NAME} restarted before the setup script finished.`;
 
 function tail(text: string, max: number): string {
   return text.length > max ? text.slice(-max) : text;

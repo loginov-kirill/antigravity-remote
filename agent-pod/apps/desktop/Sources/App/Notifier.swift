@@ -90,7 +90,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private func logRefusal() {
         guard !didLogRefusal else { return }
         didLogRefusal = true
-        Log.info("Notifications are turned off for Pod, so none will be shown")
+        Log.info("Notifications are turned off for \(ProductName.display), so none will be shown")
     }
 
     // MARK: - UNUserNotificationCenterDelegate

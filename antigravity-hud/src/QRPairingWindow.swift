@@ -170,7 +170,7 @@ private struct QRPairingView: View {
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("No phone or Watch can reach this Mac right now. Quit whatever else holds port \(WatchBridgeServer.defaultPort) and restart the HUD.")
+                    Text("No phone or Watch can reach this Mac right now. Quit whatever else holds port \(WatchBridgeServer.defaultPort) and restart \(ProductName.notchApp).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

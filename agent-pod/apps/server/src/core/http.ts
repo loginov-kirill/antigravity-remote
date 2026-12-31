@@ -15,6 +15,7 @@ import {
   type PingResponse,
   type ServerFrame,
   type Snapshot,
+  PRODUCT_NAME,
 } from '@pod/protocol';
 import { HttpError, errorMessage } from '../util/errors.ts';
 import { run } from '../util/exec.ts';
@@ -247,7 +248,7 @@ export async function createHttpServer(ctx: AppContext): Promise<FastifyInstance
       delete req.headers['content-type'];
     }
     if (!ctx.network.isAllowedHost(req.headers.host)) {
-      throw new HttpError(403, 'host_not_allowed', 'This address is not enabled for Pod');
+      throw new HttpError(403, 'host_not_allowed', `This address is not enabled for ${PRODUCT_NAME}`);
     }
     if (!ctx.network.isAllowedOrigin(req.headers.origin)) {
       throw new HttpError(403, 'origin_not_allowed', 'Cross-origin requests are not allowed');
@@ -399,7 +400,7 @@ export async function createHttpServer(ctx: AppContext): Promise<FastifyInstance
     app.get('/', async (_req, reply) =>
       reply
         .type('text/plain')
-        .send('Pod daemon is running. The web app is not built yet: run "npm run build" or use "npm run dev".'),
+        .send(`${PRODUCT_NAME} daemon is running. The web app is not built yet: run "npm run build" or use "npm run dev".`),
     );
   }
 

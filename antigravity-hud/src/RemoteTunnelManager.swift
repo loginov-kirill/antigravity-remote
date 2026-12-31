@@ -1180,7 +1180,7 @@ final class RemoteTunnelManager: ObservableObject {
             return (false, nil, "Invalid port \(port)")
         }
         if port == Int(WatchBridgeServer.shared.port) {
-            return (false, nil, "Port \(port) is reserved for Antigravity HUD")
+            return (false, nil, "Port \(port) is reserved for \(ProductName.notchApp)")
         }
 
         pruneDeadAndIdleDevTunnels()

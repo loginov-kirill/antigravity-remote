@@ -28,7 +28,7 @@ private func syncLiveActivitiesFromWidget(snapshot: SharedWidgetSnapshot?) async
 
 @available(iOS 17.0, *)
 struct RefreshWidgetsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Refresh Antigravity Status"
+    static var title: LocalizedStringResource = "Refresh Agent Status"
     static var description = IntentDescription("Fetches the latest agent status and model quotas.")
     static var openAppWhenRun: Bool = false
     static var isDiscoverable: Bool = false
@@ -799,7 +799,7 @@ private struct AntigravityDashboardWidgetView: View {
             Text("Not connected to Mac")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(WidgetTheme.textPrimary)
-            Text("Open Antigravity and scan the pairing QR code from your Mac.")
+            Text("Open \(ProductName.display) and scan the pairing QR code from your Mac.")
                 .font(.system(size: 11))
                 .foregroundStyle(WidgetTheme.textSecondary)
         }
@@ -979,7 +979,7 @@ private struct AntigravityQuotasWidgetView: View {
 
             if quotas.isEmpty {
                 Spacer(minLength: 0)
-                Text("Open Antigravity Settings to load your account quotas, then tap Refresh.")
+                Text("Open \(ProductName.display) Settings to load your account quotas, then tap Refresh.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(WidgetTheme.textSecondary)
                 Spacer(minLength: 0)

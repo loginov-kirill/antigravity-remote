@@ -1,6 +1,6 @@
 # Architecture & Systems Engineering Deep Dive
 
-**Antigravity Remote** was built from daily heavy usage orchestrating 10+ parallel autonomous coding agents in **Google Antigravity**. While web-based QR dashboards work for occasional glances, steering multi-agent workflows away from your desk demands sub-second native responsiveness, zero-QR cellular reconnects, Lock Screen Live Activities, Apple Watch haptics, and zero desktop CPU overhead.
+**Showcaller** was built from daily heavy usage orchestrating 10+ parallel autonomous coding agents in **Google Antigravity**. While web-based QR dashboards work for occasional glances, steering multi-agent workflows away from your desk demands sub-second native responsiveness, zero-QR cellular reconnects, Lock Screen Live Activities, Apple Watch haptics, and zero desktop CPU overhead.
 
 Below is an overview of the core architecture and key systems-engineering challenges solved across macOS, iOS, and watchOS.
 
@@ -63,7 +63,7 @@ flowchart LR
 - **Challenge**: When upstream network/API retries exhaust (`ExecutorTerminationReason.ERROR`), `status` transitions `RUNNING -> IDLE` (`not_fully_idle = 0`) with a trailing `"type": "ERROR_MESSAGE"` step in `transcript.jsonl`. Treating every `RUNNING -> IDLE` transition as `.completed` falsely notifies the user `"Response ready"` while the agent actually halted.
 - **Solution**:
   - On idle transitions, `readChatStreamState` inspects the final non-`CHECKPOINT` entry in `transcript.jsonl`, routing error-terminated chats into `errorHold` (`⚠️ Error`) instead of `.completed`.
-  - Tapping **Retry** on iPhone, Apple Watch, or macOS HUD executes a 3-tier recovery (`POST /api/chat/{id}/retry`): (1) Desktop `"Retry"` button activation, (2) direct `LanguageServerService/SendUserCascadeMessage` RPC with empty `items: []` (`allowEmpty: true`) so execution resumes cleanly without duplicating the user prompt, and (3) continuation fallback.
+  - Tapping **Retry** on iPhone, Apple Watch, or the notch app executes a 3-tier recovery (`POST /api/chat/{id}/retry`): (1) Desktop `"Retry"` button activation, (2) direct `LanguageServerService/SendUserCascadeMessage` RPC with empty `items: []` (`allowEmpty: true`) so execution resumes cleanly without duplicating the user prompt, and (3) continuation fallback.
 
 ### 2.4 Zero-QR Cellular Reconnect Across Ephemeral Tunnel Rotations
 - **Challenge**: Cloudflare Quick Tunnels (`cloudflared tunnel --url http://127.0.0.1:17389`) require zero account setup, but assign a new random `*.trycloudflare.com` hostname whenever the Mac wakes from sleep or switches Wi-Fi networks — stranding mobile clients away from home without a fresh QR scan.

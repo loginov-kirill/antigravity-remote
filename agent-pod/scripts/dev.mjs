@@ -42,4 +42,4 @@ process.on('SIGTERM', () => stop(0));
 
 start('server', ['run', 'dev', '-w', '@pod/server'], '36');
 start('web', ['run', 'dev', '-w', '@pod/web'], '35');
-console.log('Pod dev: open the pairing link printed by "npm run pair", on port 5273.');
+console.log('Showcaller dev: open the pairing link printed by "npm run pair", on port 5273.');

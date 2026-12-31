@@ -856,7 +856,7 @@ private struct ShareComposerView: View {
                 .foregroundStyle(Color.white.opacity(0.45))
                 .tracking(0.6)
 
-            TextField("Tell Antigravity what to do with this...", text: $viewModel.userInstruction, axis: .vertical)
+            TextField("Tell the agent what to do with this...", text: $viewModel.userInstruction, axis: .vertical)
                 .lineLimit(2...5)
                 .font(.subheadline)
                 .foregroundStyle(.white)
@@ -903,10 +903,10 @@ private struct ShareComposerView: View {
             Image(systemName: "qrcode.viewfinder")
                 .font(.system(size: 40))
                 .foregroundStyle(accent)
-            Text("Connect Antigravity First")
+            Text("Connect \(ProductName.display) First")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("Open the Antigravity app and scan your Mac's QR code so sharing works from any app.")
+            Text("Open the \(ProductName.display) app and scan your Mac's QR code so sharing works from any app.")
                 .font(.subheadline)
                 .foregroundStyle(Color.white.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -916,7 +916,7 @@ private struct ShareComposerView: View {
                     onOpenAppURL(url)
                 }
             } label: {
-                Text("Open Antigravity")
+                Text("Open \(ProductName.display)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 20)
@@ -939,7 +939,7 @@ private struct ShareComposerView: View {
                     .font(.system(size: 36))
                     .foregroundStyle(green)
             }
-            Text("Sent to Antigravity")
+            Text("Sent to your agent")
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.white)
             Text(target)

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { RefreshCw, TriangleAlert } from 'lucide-react';
+import { PRODUCT_NAME } from '@pod/protocol';
 import { api } from '../../lib/api.ts';
 import { useAsync } from '../../lib/hooks.ts';
 import { getToken, setToken } from '../../lib/token.ts';
@@ -97,7 +98,7 @@ export function PairGate() {
         {unreachable ? (
           <div className="dlg-gate-host" data-state="down" role="status">
             <TriangleAlert size={14} aria-hidden="true" />
-            <span>Cannot reach Pod on this address</span>
+            <span>Cannot reach {PRODUCT_NAME} on this address</span>
             <button type="button" className="btn sec sm" disabled={ping.loading} onClick={reloadPing}>
               <RefreshCw size={12} aria-hidden="true" />
               Retry
@@ -107,13 +108,13 @@ export function PairGate() {
           <div className="dlg-gate-host" data-state="up" role="status">
             <span className="dot" aria-hidden="true" />
             <span>
-              Pod on <strong>{ping.data?.hostName}</strong>
+              {PRODUCT_NAME} on <strong>{ping.data?.hostName}</strong>
             </span>
           </div>
         ) : (
           <div className="dlg-gate-host" role="status">
             <span className="spinner" aria-hidden="true" />
-            <span>Looking for Pod...</span>
+            <span>Looking for {PRODUCT_NAME}...</span>
           </div>
         )}
 

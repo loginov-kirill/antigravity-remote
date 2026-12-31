@@ -31,7 +31,7 @@ and it is defensible because it is 98k lines of Swift nobody wants to write.
 
 ## The model: free core, paid phone
 
-Keep the Mac HUD, the bridge, Pod and the cloud bridge MIT and free. They are the trust anchor
+Keep the Mac notch app, the bridge, the cockpit and the cloud bridge MIT and free. They are the trust anchor
 ("no third-party relay carries your prompts" only means something if the code is readable), and
 they are what earns GitHub stars and Hacker News front pages.
 
@@ -106,7 +106,7 @@ It pays for itself three times.
   one.
 - **Marketing.** Every screenshot, every Reel, every App Store preview video comes out of demo
   mode instead of out of a live session full of private project names.
-- **Conversion.** People can feel the app before they decide to install a HUD on their Mac.
+- **Conversion.** People can feel the app before they decide to install the notch app on their Mac.
 
 ### Step 4: TestFlight, then ship
 

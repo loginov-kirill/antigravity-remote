@@ -172,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Antigravity HUD")?.withSymbolConfiguration(config) {
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: ProductName.notchApp)?.withSymbolConfiguration(config) {
             img.isTemplate = true
             button.image = img
             button.imagePosition = .imageLeading
@@ -549,7 +549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let quitItem = NSMenuItem(
-            title: "Quit Antigravity HUD",
+            title: "Quit \(ProductName.notchApp)",
             action: #selector(quitApp),
             keyEquivalent: "q"
         )

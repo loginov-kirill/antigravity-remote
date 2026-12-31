@@ -2501,7 +2501,7 @@ struct iOSContentView: View {
                 Text("No Mac paired yet")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AGYTheme.textPrimary)
-                Text("Connect the Mac running Antigravity HUD to see and steer its agents.")
+                Text("Connect the Mac running \(ProductName.notchApp) to see and steer its agents.")
                     .font(.caption2)
                     .foregroundStyle(AGYTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -11481,7 +11481,7 @@ struct iOSSettingsView: View {
 
     private var macConnectionFooter: String {
         if client.isUnpaired {
-            return "Antigravity HUD has to be installed and running on the Mac. Open it there, pick Connect iPhone, and scan the QR code it shows."
+            return "\(ProductName.notchApp) has to be installed and running on the Mac. Open it there, pick Connect iPhone, and scan the QR code it shows."
         }
         return "Your iPhone automatically discovers fresh HTTPS tunnel URLs whenever your MacBook is running and online."
     }
@@ -11538,7 +11538,7 @@ struct iOSSettingsView: View {
     }
 
     private var scanQRTitle: String {
-        client.isUnpaired ? "Scan QR Code from Antigravity HUD" : "Scan QR Code"
+        client.isUnpaired ? "Scan QR Code from \(ProductName.notchApp)" : "Scan QR Code"
     }
 
     private var scanQRSubtitle: String {
@@ -11597,7 +11597,7 @@ struct iOSSettingsView: View {
         HStack(spacing: 10) {
             ProgressView()
                 .controlSize(.small)
-            Text("Searching for Macs running Antigravity HUD on this Wi-Fi")
+            Text("Searching for Macs running \(ProductName.notchApp) on this Wi-Fi")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -11669,7 +11669,7 @@ struct iOSSettingsView: View {
         } header: {
             Text("Local Network (Wi-Fi)")
         } footer: {
-            Text("Antigravity HUD prints this address on the Mac next to Connect iPhone. It looks like macbook.local:17389.")
+            Text("\(ProductName.notchApp) prints this address on the Mac next to Connect iPhone. It looks like macbook.local:17389.")
         }
     }
 
@@ -11737,7 +11737,7 @@ struct iOSSettingsView: View {
 
     private var notificationsFooter: String {
         if client.notificationsDenied {
-            return "Notifications are turned off for Antigravity. iPhone will not ask again, so they have to be switched back on in Settings."
+            return "Notifications are turned off for \(ProductName.display). iPhone will not ask again, so they have to be switched back on in Settings."
         }
         return "Notifications are automatically mirrored to Apple Watch when your iPhone screen is locked."
     }
@@ -12270,7 +12270,7 @@ struct iOSPairingView: View {
             Text("On the Mac")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(AGYTheme.textSecondary)
-            requirementRow(index: 1, text: "Install Antigravity HUD and launch it.")
+            requirementRow(index: 1, text: "Install \(ProductName.notchApp) and launch it.")
             requirementRow(index: 2, text: "Leave it running. It is what this phone talks to.")
             requirementRow(index: 3, text: "Put both devices on the same Wi-Fi for the quickest setup.")
         }
@@ -12330,7 +12330,7 @@ struct iOSPairingView: View {
         HStack(spacing: 10) {
             ProgressView()
                 .controlSize(.small)
-            Text("Searching for Macs running Antigravity HUD on this Wi-Fi")
+            Text("Searching for Macs running \(ProductName.notchApp) on this Wi-Fi")
                 .font(.system(size: 12))
                 .foregroundStyle(AGYTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -12391,7 +12391,7 @@ struct iOSPairingView: View {
                     Text("Scan the QR code")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                    Text("In Antigravity HUD on the Mac, pick Connect iPhone")
+                    Text("In \(ProductName.notchApp) on the Mac, pick Connect iPhone")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.75))
                         .fixedSize(horizontal: false, vertical: true)
@@ -12489,7 +12489,7 @@ struct iOSPairingView: View {
                 if isSheet { dismiss() }
             } else {
                 feedbackIsError = true
-                feedback = client.lastError ?? "That Mac did not answer. Check that Antigravity HUD is running on it."
+                feedback = client.lastError ?? "That Mac did not answer. Check that \(ProductName.notchApp) is running on it."
             }
         }
     }
@@ -12560,9 +12560,9 @@ struct QRScannerSheet: View {
                         onCodeScanned(code)
                         dismiss()
                     }, onInvalidQR: { _ in
-                        invalidHint = "Not an Antigravity QR code"
+                        invalidHint = "Not a pairing QR code"
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                            if invalidHint == "Not an Antigravity QR code" {
+                            if invalidHint == "Not a pairing QR code" {
                                 invalidHint = nil
                             }
                         }
@@ -12587,7 +12587,7 @@ struct QRScannerSheet: View {
                                 .background(.ultraThinMaterial)
                                 .clipShape(Capsule())
                         }
-                        Text("Point camera at the QR code in Antigravity HUD on Mac")
+                        Text("Point camera at the QR code in \(ProductName.notchApp) on Mac")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)

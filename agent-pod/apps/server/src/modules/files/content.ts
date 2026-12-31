@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { FileContent } from '@pod/protocol';
+import { PRODUCT_NAME, type FileContent } from '@pod/protocol';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../../util/errors.ts';
 import { errnoCode, locate, touchesGitDir, type Located } from './paths.ts';
 
@@ -176,7 +176,7 @@ export async function writeFileContent(workspaceRoot: string, body: WriteRequest
   const at = await locate(workspaceRoot, body.path);
   if (at.abs === at.root) throw badRequest('Path is a folder, not a file', 'is_directory');
   if (touchesGitDir(at.realRel) || touchesGitDir(at.logicalRel)) {
-    throw forbidden('Files inside .git cannot be written from Pod', 'git_dir_protected');
+    throw forbidden(`Files inside .git cannot be written from ${PRODUCT_NAME}`, 'git_dir_protected');
   }
 
   let existing: Stats | null = null;

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { PRODUCT_NAME } from '@pod/protocol';
 import { Toasts } from './components/Toasts.tsx';
 import { AnalyticsView } from './features/analytics/AnalyticsView.tsx';
 import { AutomationsView } from './features/automations/AutomationsView.tsx';
@@ -123,7 +124,7 @@ export function App() {
 
   if (connection === 'unauthorized') return <PairGate />;
   if (!ready) {
-    return <Splash text={connection === 'offline' ? 'Pod is not answering. Retrying...' : 'Connecting to Pod...'} />;
+    return <Splash text={connection === 'offline' ? `${PRODUCT_NAME} is not answering. Retrying...` : `Connecting to ${PRODUCT_NAME}...`} />;
   }
 
   return (

@@ -1,11 +1,11 @@
-# Contributing to Antigravity Remote
+# Contributing to Showcaller
 
-Thank you for your interest in contributing to **Antigravity Remote**!
+Thank you for your interest in contributing to **Showcaller**!
 
 ## Engineering Principles
 
 1. **100% Native Performance & Zero Idle CPU**:
-   - Keep macOS HUD idle CPU `<0.1%` (`kqueue` file-descriptor watchers over polling loops; gate continuous SwiftUI animations behind visibility checks; avoid software-rasterized `AngularGradient` inside hidden `NSPanel` windows).
+   - Keep the notch app idle CPU `<0.1%` (`kqueue` file-descriptor watchers over polling loops; gate continuous SwiftUI animations behind visibility checks; avoid software-rasterized `AngularGradient` inside hidden `NSPanel` windows).
    - Keep iOS frame rates locked at 120Hz ProMotion (`LazyVStack` as the direct child of `ScrollView`, deterministic section-namespaced row IDs, and `-O` Release builds on physical devices).
 2. **Zero Hardcoded Secrets or Personal Identifiers**:
    - Never commit auth tokens, Gist IDs, Apple `DEVELOPMENT_TEAM` IDs, LAN IP addresses, or personal file paths.

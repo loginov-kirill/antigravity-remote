@@ -1,4 +1,5 @@
 import { ChevronRight, TriangleAlert } from 'lucide-react';
+import { PRODUCT_NAME } from '@pod/protocol';
 import { Dialog } from '../../components/Dialog.tsx';
 import { useData } from '../../state/store.ts';
 import { ui } from '../../state/ui.ts';
@@ -41,7 +42,7 @@ export function PairingDialog() {
           <div className="dlg-rows">
             <SwitchRow
               label="Reachable over Tailscale"
-              hint="Lets devices in your tailnet open Pod on this Mac. Each one still needs the code below."
+              hint={`Lets devices in your tailnet open ${PRODUCT_NAME} on this Mac. Each one still needs the code below.`}
               checked={settings.remoteAccess}
               onChange={(value) => void enableTailscale(value)}
             />

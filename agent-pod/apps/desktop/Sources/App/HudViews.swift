@@ -345,7 +345,7 @@ final class HudListView: NSView {
         }
 
         guard isReachable else {
-            add(note: "Pod is not running")
+            add(note: "\(ProductName.display) is not running")
             return height(within: maxHeight)
         }
         guard !summary.isQuiet else {

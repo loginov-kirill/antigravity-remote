@@ -596,7 +596,7 @@ def check_daemon_hud(procs: Sequence[ProcessEntry]) -> CheckResult:
         notes: List[str] = []
         if len(hud_procs) > 1:
             st = STATUS_WARN
-            notes.append(f"split-brain {len(hud_procs)} HUD instances")
+            notes.append(f"split-brain {len(hud_procs)} notch app instances")
         if s_ms > 1500.0:
             st = STATUS_WARN
             notes.append(f"/api/status slow ({s_ms:.0f}ms @MainActor contention)")
@@ -646,7 +646,7 @@ def check_daemon_hud(procs: Sequence[ProcessEntry]) -> CheckResult:
         status=STATUS_FAIL,
         summary=f"Unreachable or timed out ({s_ms:.0f}ms, HTTP {s_code}): {s_raw[:120] or 'no response'}",
         latency_ms=total_ms,
-        fix_hint="Restart HUD via `launchctl kickstart -k gui/$(id -u)/com.solotounicorn.AntigravityHUD`.",
+        fix_hint="Restart the notch app via `launchctl kickstart -k gui/$(id -u)/com.solotounicorn.AntigravityHUD`.",
     )
 
 

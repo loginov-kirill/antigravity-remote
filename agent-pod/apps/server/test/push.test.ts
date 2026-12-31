@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ApiError, PushDevice, PushInfo } from '@pod/protocol';
+import { PRODUCT_NAME, type ApiError, type PushDevice, type PushInfo } from '@pod/protocol';
 import { createPushModule, type PushSender } from '../src/modules/push/index.ts';
 import { PushStore } from '../src/modules/push/store.ts';
 import { createTestApp, type TestApp } from './helpers.ts';
@@ -99,7 +99,7 @@ describe('push notifications', () => {
     const test = await t.call('POST', '/api/push/test');
     expect(test.status).toBe(200);
     expect(sent).toHaveLength(2);
-    expect(sent[1]!.payload).toMatchObject({ title: 'Pod', tag: 'pod-test' });
+    expect(sent[1]!.payload).toMatchObject({ title: PRODUCT_NAME, tag: 'pod-test' });
   });
 
   it('takes an Android subscription, which goes through Google rather than Apple', async () => {

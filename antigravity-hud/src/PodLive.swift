@@ -283,7 +283,7 @@ struct PodForwarder: Sendable {
             do {
                 return try await operation(session, mirror)
             } catch PodClient.Failure.http(let status, let message) where status != 401 && status != 403 {
-                let reason = message ?? "Pod refused this (HTTP \(status))"
+                let reason = message ?? "The cockpit refused this (HTTP \(status))"
                 guard status >= 500 else { return .failed(reason) }
                 return PodForwardOutcome(
                     ok: false,
