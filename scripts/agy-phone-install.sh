@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ship a Release build of AntigravityRemote to Kirill's iPhone over whichever
+# Ship a Release build of AntigravityRemote to your iPhone over whichever
 # transport is actually alive, instead of only over the USB cable.
 #
 #   status   what each transport can do right now, and why

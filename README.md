@@ -98,11 +98,12 @@ Browser-based QR remote dashboards break down in real daily mobile usage: mobile
 
 ### 6. `cloud-hetzner` (Optional 24/7 Headless Linux Bridge)
 - Runs the official Antigravity CLI on your own headless Ubuntu server and serves the **same** REST + SSE protocol as the Mac HUD, so the unmodified iPhone, Watch, widget, and Share Extension talk to it without knowing the difference.
-- Ships a `Dockerfile`, compose files, a `Caddy` TLS config, `systemd` units, a WAL-safe migration script from the Mac, and a test suite. Zero third-party Python dependencies.
+- Ships a `Dockerfile`, a compose file, a `Caddy` TLS config, `systemd` units, a one-shot Ubuntu bootstrap script, and a test suite. Zero third-party Python dependencies. See **[cloud-hetzner/README.md](cloud-hetzner/README.md)**.
 - Entirely optional. Without it the suite works exactly as before, and the phone simply waits for the Mac.
 
 ### 7. `harness_doctor.py` (Fast Harness Self-Diagnostics)
-- **Zero-Dependency 360-Degree Audit (`make doctor`)**: Concurrently verifies `language_server_real` & SQLite WAL health, `GEMINI.md`/`AGENTS.md` byte caps (20 KB soft, 24 KB hard), `hooks.json` GUI `PATH` safety, local daemons (`:17389` lock-free `/api/health`, `:17420`, `:17435`, `:9222`, `:11434`), `Cognee` Kuzu lock/CPU contention, all configured stdio & remote JSON-RPC MCP servers, OAuth token refresh grants, and `LaunchAgents` in a few seconds (`--json`, `--offline`, `--fix-safe`).
+- **Zero-Dependency Audit (`make doctor`)**: Checks `language_server_real` and SQLite WAL health, `GEMINI.md`/`AGENTS.md` byte caps (20 KB soft, 24 KB hard), `hooks.json` GUI `PATH` safety, the HUD bridge on `:17389`, a local Ollama if you use one, all configured stdio and remote JSON-RPC MCP servers, and `LaunchAgents`, in a few seconds (`--json`, `--offline`, `--fix-safe`).
+- **Your Own Checks**: Drop a `harness_doctor_local.py` into `~/.config/agy/` and its checks join the same report. The format is described at the top of `harness_doctor.py`.
 
 ### 8. Build & Release Tooling
 - **`make release VERSION=x.y.z`**: Bumps `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`, and every `Info.plist` together, and turns the `CHANGELOG.md` Unreleased section into a dated release. Dry run by default. See **[docs/RELEASING.md](docs/RELEASING.md)**.

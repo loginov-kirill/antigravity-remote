@@ -251,7 +251,7 @@ FAKE_AGY_SCRIPT = textwrap.dedent(
                         "parameters": {
                             "questions": [
                                 {
-                                    "question": "Select Germany datacenter region:",
+                                    "question": "Select datacenter region:",
                                     "is_multi_select": False,
                                     "options": ["Falkenstein (fsn1)", "Nuremberg (nbg1)"],
                                 }
@@ -709,7 +709,7 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         envelope = encrypt_rendezvous_beacon_envelope(
             url="https://agy-de.example.com",
             lan="127.0.0.1:17389",
-            host="Hetzner Germany",
+            host="Hetzner Cloud",
             auth_token=self.token,
             ts=1765900000.0,
         )
@@ -1353,7 +1353,7 @@ class AgyLinuxBridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(is_internal_cli_diagnostic("Credit balance is too low"))
 
     def test_hook_feedback_never_poses_as_a_persons_message(self) -> None:
-        """A Stop hook pushing the answer back must not render as Kirill's own last message."""
+        """A Stop hook pushing the answer back must not render as the person's own last message."""
         mgr = self.bridge.claude
         sid = "11111111-2222-3333-4444-555555555555"
         proj = self.claude_dir / "projects" / "demo"

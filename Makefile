@@ -1,4 +1,4 @@
-.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-cloud-sync test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
+.PHONY: all mac ios-sim ios-device watch-sim clean install-mac restart-mac test-python test-swift doctor test-doctor release audit-day phone-status phone-ship phone-watch phone-ota phone-testflight pod pod-install pod-build pod-pair pod-test pod-app pod-install-app
 
 XCODE_APP := $(firstword $(wildcard /Applications/Xcode*.app))
 ifneq ($(XCODE_APP),)
@@ -50,10 +50,6 @@ clean:
 	$(MAKE) -C antigravity-hud clean
 	rm -rf antigravity-watch/build
 
-test-cloud-sync:
-	bash -n cloud-sync/sync_agents.sh
-	python3 -m unittest discover -v -s cloud-sync/tests
-
 # The macOS CI job's first step: the pure derivation logic behind the recorded regressions
 # (transcript parsing, status derivation, TL;DR extraction, LWW sync, feed composition).
 test-swift:
@@ -63,7 +59,6 @@ test-swift:
 test-python:
 	for f in $$(git ls-files '*.sh'); do bash -n "$$f"; done
 	python3 -m unittest discover -s tests -p "test_*.py"
-	python3 -m unittest discover -s cloud-sync/tests
 	python3 -m unittest discover -s cloud-hetzner/tests
 
 # Bump MARKETING_VERSION, CURRENT_PROJECT_VERSION and every Info.plist in one
