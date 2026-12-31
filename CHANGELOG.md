@@ -144,6 +144,17 @@ cloud. The phone also stops depending on the Mac being awake.
   never resumed a second time in Terminal, because two processes writing one
   transcript corrupt it. The Mac beeps instead. Setting the default
   `openClaudeChatsInPodV1` to `false` turns the Pod step off.
+- **Replies to a Pod chat go through Pod.** A message, an answer, a stop or a
+  queued message from the phone, the Watch, the notch or voice is handed to Pod
+  when the chat is Pod's. Before, the HUD started a second `claude` on the same
+  conversation. When Pod does not confirm in time, the reply is reported as
+  possibly delivered and never sent again on its own. When Pod is down and
+  another process still has the chat open, nothing is sent and the phone says so.
+  `defaults write com.solotounicorn.AntigravityHUD forwardClaudeChatsToPodV1
+  -bool false` brings the old behaviour back.
+- **The counters know what Pod chats are doing.** Working, waiting for you, done
+  and failed come from Pod, with the question, its options and an id, so the
+  phone and the Watch can show and answer it.
 - **Finished Claude Code processes no longer pile up.** The HUD asked an idle
   session to quit, forgot it at once and never looked again, while the CLI can
   catch that request and stay. It now checks, kills the process after 10 seconds

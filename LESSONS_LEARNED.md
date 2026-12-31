@@ -658,3 +658,12 @@
   - One tap approves only a single-choice question whose first option is affirmative (`QuestionApproval.approve`). Everything else opens the chat.
   - Send an answer exactly once. Find a live address with `GET /api/ping` first, then make one `POST`. A timeout after that claims neither success nor failure.
   - New surfaces that can answer (voice, Shortcuts, Walk-and-Talk) must carry the id too.
+
+## 64. One Writer Per Claude Conversation, Also Across The HUD And Pod (`PodSessionCore.swift`, `PodLive.swift`, `ClaudeCodeMonitor.swift`, `BridgeRequestGuard.swift`)
+- **Symptom:** Answering a chat from the phone while Pod had it open started a second `claude --resume` on the same session id. Both processes append to one transcript and neither sees the turns of the other.
+- **Rules for Future Changes:**
+  - Everything that writes to a Claude chat asks `PodOwnership.route` first, and the status shown for a chat comes from that same owner.
+  - An idle `claude` process owns its session too. Its marker in `~/.claude/sessions` counts when the process started before the marker was last written, otherwise the pid was reused.
+  - A bridge answer of 504 makes the phone try its next route with the same `Idempotency-Key`. A send that may have arrived is therefore answered with 500 plus `mayHaveArrived`, and the ledger replays it.
+  - `URLSessionWebSocketTask` drops the connection on a frame above 1 MB by default, and Pod's first frame carries its whole state. Raise `maximumMessageSize` on every new client.
+  - Pod refuses bodies with unknown fields. `tests/fixtures/pod_request_bodies.json` is checked by both suites, and `make -C antigravity-hud pod-e2e` runs the real client against a second daemon.
