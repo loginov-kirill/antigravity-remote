@@ -68,49 +68,7 @@ class HarnessDoctorTests(unittest.TestCase):
             self.assertEqual(by_name["hooks_config"].status, hd.STATUS_WARN)
             self.assertIn("audit-hook:nonexistent_gui_node_bin", by_name["hooks_config"].details["bare_gui_binaries"])
 
-    def test_cognee_rag_detects_sync_storm_and_kuzu_lock_errors(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            cog_dir = home / ".gemini" / "antigravity" / "scratch" / "cognee-memory"
-            (cog_dir / "logs").mkdir(parents=True)
-            (cog_dir / "data" / "system" / "databases").mkdir(parents=True)
-            (cog_dir / "data" / "system" / "databases" / "cognee_graph_kuzu").write_bytes(b"0" * 1024)
-
-            now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
-            lines = [
-                json.dumps({"started_at": now_iso, "status": "ok", "errors_count": 0})
-                for _ in range(45)
-            ]
-            lines.append(
-                json.dumps(
-                    {
-                        "started_at": now_iso,
-                        "status": "error",
-                        "errors_count": 1,
-                        "error": "IO exception: Could not set lock on file : cognee_graph_kuzu",
-                    }
-                )
-            )
-            (cog_dir / "logs" / "sync_history.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-            procs = [
-                hd.ProcessEntry(
-                    pid=9991,
-                    ppid=1,
-                    cpu_pct=142.5,
-                    rss_kb=512 * 1024,
-                    elapsed_sec=90_000,
-                    etime_raw="01-01:00:00",
-                    command=f"{cog_dir}/.venv/bin/python -c from multiprocessing.spawn import spawn_main",
-                )
-            ]
-            chk = hd.check_cognee_rag(home, procs)
-            self.assertEqual(chk.status, hd.STATUS_WARN)
-            self.assertEqual(chk.details["runs_last_24h"], 46)
-            self.assertEqual(chk.details["kuzu_lock_errors_last_24h"], 1)
-            self.assertIn(9991, chk.details["stale_worker_pids"])
-
-    def test_mcp_inventory_and_social_circuit_breakers_offline(self) -> None:
+    def test_mcp_inventory_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             cfg_dir = home / ".gemini" / "config"
@@ -143,21 +101,34 @@ class HarnessDoctorTests(unittest.TestCase):
             self.assertEqual(mcp_res[0].details["duplicate_configs"], ["remote_srv"])
             self.assertEqual(mcp_res[0].details["orphan_schema_dirs"], ["stale_removed_server"])
 
-            tw_guard = home / "Projects" / "social-media" / "twitter-x"
-            tw_guard.mkdir(parents=True)
-            (tw_guard / "target_creators_and_limits.json").write_text(
-                json.dumps({"automationBlocked": True}),
+    def test_local_checks_file_is_optional_and_joins_the_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            path = hd.local_checks_path(home)
+            self.assertEqual(hd.load_local_checks(path, {}), [])
+
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "from harness_doctor import CheckResult, STATUS_PASS\n"
+                "def build_checks(ctx):\n"
+                "    return [lambda: [CheckResult('daemons', 'mine', STATUS_PASS, ctx['home'].name)]]\n",
                 encoding="utf-8",
             )
-            th_guard = home / "Projects" / "social-media" / "threads"
-            th_guard.mkdir(parents=True)
-            (th_guard / "target_creators_and_limits.json").write_text(
-                json.dumps({"automationBlocked": False}),
-                encoding="utf-8",
-            )
-            cb_res = hd.check_social_circuit_breakers_local(home)
-            self.assertEqual(cb_res.details["automation_blocked_channels"], ["twitter"])
-            self.assertEqual(cb_res.details["clear_channels"], ["threads"])
+            report = hd.run_all_checks(home=home, offline=True)
+            mine = [c for c in report["checks"] if c["name"] == "mine"]
+            self.assertEqual(len(mine), 1)
+            self.assertEqual(mine[0]["status"], hd.STATUS_PASS)
+
+    def test_broken_local_checks_file_warns_instead_of_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            path = hd.local_checks_path(home)
+            path.parent.mkdir(parents=True)
+            path.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+            report = hd.run_all_checks(home=home, offline=True)
+            broken = [c for c in report["checks"] if c["name"] == "local_checks"]
+            self.assertEqual([c["status"] for c in broken], [hd.STATUS_WARN])
+            self.assertIn("boom", broken[0]["summary"])
 
     def test_offline_full_run_completes_under_five_seconds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
