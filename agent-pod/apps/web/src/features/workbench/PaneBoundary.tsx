@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { PRODUCT_NAME } from '@pod/protocol';
 
 interface Props {
   /** What failed, for the message: "conversation", "Review", "Terminal". */
@@ -22,7 +23,7 @@ export class PaneBoundary extends Component<Props, State> {
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error(`Pod: the ${this.props.what} pane crashed`, error, info.componentStack);
+    console.error(`${PRODUCT_NAME}: the ${this.props.what} pane crashed`, error, info.componentStack);
   }
 
   override render(): ReactNode {

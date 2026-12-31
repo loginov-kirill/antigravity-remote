@@ -1,6 +1,6 @@
 import webpush from 'web-push';
 import { z } from 'zod';
-import { API_PREFIX, type PushDevice, type PushInfo } from '@pod/protocol';
+import { API_PREFIX, PRODUCT_NAME, type PushDevice, type PushInfo } from '@pod/protocol';
 import type { AppContext, PodModule, PushMessage, PushService } from '../../core/context.ts';
 import { createLogger } from '../../core/log.ts';
 import { badRequest, notFound } from '../../util/errors.ts';
@@ -132,7 +132,7 @@ export function createPushModule(options: PushModuleOptions = {}): PodModule {
       app.post(`${API_PREFIX}/push/test`, async (): Promise<{ ok: true }> => {
         if (store.all().length === 0) throw badRequest('No device is subscribed yet', 'no_devices');
         await service.send({
-          title: 'Pod',
+          title: PRODUCT_NAME,
           body: 'Push notifications are on for this device.',
           sessionId: '',
           tag: 'pod-test',

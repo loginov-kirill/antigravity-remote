@@ -38,7 +38,7 @@ describe('serving the web app', () => {
     expect(script.headers['cache-control']).toContain('immutable');
   });
 
-  it('serves the web manifest, without which no browser offers to install Pod', async () => {
+  it('serves the web manifest, without which no browser offers to install the app', async () => {
     const app = await boot();
     fs.writeFileSync(path.join(dist!, 'manifest.webmanifest'), '{"name":"Pod"}');
     const manifest = await get(app, '/manifest.webmanifest');

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BellRing, Send, Smartphone, X } from 'lucide-react';
-import { relativeTime, type PushDevice } from '@pod/protocol';
+import { PRODUCT_NAME, relativeTime, type PushDevice } from '@pod/protocol';
 import { guard } from '../../../lib/actions.ts';
 import { api } from '../../../lib/api.ts';
 import { isDesktopShell, useAsync, useNow } from '../../../lib/hooks.ts';
@@ -45,7 +45,7 @@ function PushUnavailable() {
           label="Push notifications on this device"
           hint={
             insecure
-              ? 'Push needs the https address of this Mac, because browsers give notifications to secure pages only. Turn on Tailscale https under Remote access, then open Pod from that address and pair again.'
+              ? `Push needs the https address of this Mac, because browsers give notifications to secure pages only. Turn on Tailscale https under Remote access, then open ${PRODUCT_NAME} from that address and pair again.`
               : 'This browser has no Web Push. Chrome, Edge, Firefox and Safari 16.4 or newer have it.'
           }
           checked={false}
@@ -88,7 +88,7 @@ function PushRows() {
         setSubscribed(true);
         data().toast('success', 'This device gets push notifications now');
       } else if (result.reason === 'denied') {
-        data().toast('warn', 'Notifications are blocked for Pod in this browser');
+        data().toast('warn', `Notifications are blocked for ${PRODUCT_NAME} in this browser`);
       } else {
         data().toast('error', result.detail ? `Could not subscribe: ${result.detail}` : 'Could not subscribe this device');
       }
@@ -133,8 +133,8 @@ function PushRows() {
           label="Push notifications on this device"
           hint={
             needsHomeScreen
-              ? 'On iPhone and iPad this works for the Home Screen app only: open Pod from its icon, then turn this on.'
-              : 'A notification arrives even when Pod is closed. The webhook settings and the events below apply to it too.'
+              ? `On iPhone and iPad this works for the Home Screen app only: open ${PRODUCT_NAME} from its icon, then turn this on.`
+              : `A notification arrives even when ${PRODUCT_NAME} is closed. The webhook settings and the events below apply to it too.`
           }
           checked={subscribed === true}
           disabled={working || subscribed === null || needsHomeScreen}
@@ -144,7 +144,7 @@ function PushRows() {
           <div className="dlg-row dlg-row-wide">
             <div className="dlg-row-text">
               <span className="dlg-row-label">Devices</span>
-              <span className="dlg-row-hint">Every device that asked for pushes from this Pod.</span>
+              <span className="dlg-row-hint">Every device that asked for pushes from {PRODUCT_NAME}.</span>
             </div>
             <div className="dlg-row-control dlg-push-devices">
               {list.map((device) => (
@@ -243,7 +243,7 @@ export function NotificationsSection() {
         <TextSetting
           settingKey="notifyWebhookUrl"
           label="Webhook URL"
-          hint="Pod POSTs a small JSON message here when a session needs attention, so it can be forwarded to a phone push service. Empty turns it off."
+          hint={`${PRODUCT_NAME} POSTs a small JSON message here when a session needs attention, so it can be forwarded to a phone push service. Empty turns it off.`}
           placeholder="https://example.com/hooks/pod"
           inputMode="url"
           mono

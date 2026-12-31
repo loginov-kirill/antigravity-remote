@@ -1,4 +1,5 @@
 import { Monitor, Moon, Sun } from 'lucide-react';
+import { PRODUCT_NAME } from '@pod/protocol';
 import { ModelPicker } from '../../../components/ModelPicker.tsx';
 import { PermissionPicker } from '../../../components/PermissionPicker.tsx';
 import { useData } from '../../../state/store.ts';
@@ -116,7 +117,7 @@ export function GeneralSection() {
         <TextSetting
           settingKey="branchPrefix"
           label="Branch prefix"
-          hint="Put in front of the name of every branch Pod creates. Leave empty for none."
+          hint={`Put in front of the name of every branch ${PRODUCT_NAME} creates. Leave empty for none.`}
           placeholder="pod/"
           mono
         />

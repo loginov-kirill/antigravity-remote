@@ -1,6 +1,6 @@
 {
-  "name": "Pod",
-  "short_name": "Pod",
+  "name": "Showcaller",
+  "short_name": "Showcaller",
   "display": "standalone",
   "start_url": "/",
   "scope": "/",

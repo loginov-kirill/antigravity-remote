@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, GitBranch, TriangleAlert } from 'lucide-react';
-import type { CreateWorkspaceBody, Id, Workspace } from '@pod/protocol';
+import { PRODUCT_NAME, type CreateWorkspaceBody, type Id, type Workspace } from '@pod/protocol';
 import { Dialog } from '../../components/Dialog.tsx';
 import { guard } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
@@ -81,7 +81,7 @@ export function NewWorkspaceDialog({ projectId }: { projectId: Id }) {
   if (!project) {
     return (
       <Dialog className="dlg-dialog" title="New worktree" onClose={close}>
-        <div className="empty-state">This project is no longer in Pod.</div>
+        <div className="empty-state">This project is no longer in {PRODUCT_NAME}.</div>
       </Dialog>
     );
   }

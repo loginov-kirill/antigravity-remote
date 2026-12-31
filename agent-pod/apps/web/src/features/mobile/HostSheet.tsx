@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ChevronRight, Settings, SquarePlus } from 'lucide-react';
-import type { RemoteAccessInfo } from '@pod/protocol';
+import { PRODUCT_NAME, type RemoteAccessInfo } from '@pod/protocol';
 import { canPromptInstall, promptInstall, subscribeInstallPrompt } from '../../lib/install.ts';
 import { isIos } from '../../lib/push.ts';
 import { hideTokenInUrl, isStandalone, showTokenInUrl } from '../../lib/token.ts';
@@ -38,11 +38,11 @@ function InstallSteps({ onDone }: { onDone(): void }) {
 
   return (
     <div className="m-install">
-      <div className="m-install-title">Add Pod to the Home Screen</div>
+      <div className="m-install-title">Add {PRODUCT_NAME} to the Home Screen</div>
       <ol className="m-install-steps">
         <li>Tap the Share button of Safari.</li>
         <li>Choose Add to Home Screen, then Add.</li>
-        <li>Open Pod from the new icon. It starts paired.</li>
+        <li>Open {PRODUCT_NAME} from the new icon. It starts paired.</li>
       </ol>
       <p className="m-install-note">
         Until you press Done, the address of this page carries your pairing code. Do not share the link.
@@ -66,14 +66,14 @@ function InstallButton() {
     return (
       <button type="button" className="m-action" onClick={() => void promptInstall()}>
         <SquarePlus size={17} />
-        <span className="truncate">Install Pod</span>
+        <span className="truncate">Install {PRODUCT_NAME}</span>
         <ChevronRight className="m-action-chevron" size={16} aria-hidden="true" />
       </button>
     );
   }
   // A browser offers no install on a plain http address, and never will.
   if (typeof window === 'undefined' || window.isSecureContext) return null;
-  return <p className="m-install-hint">Installing Pod needs the https address of this Mac. See Remote access in Settings.</p>;
+  return <p className="m-install-hint">Installing {PRODUCT_NAME} needs the https address of this Mac. See Remote access in Settings.</p>;
 }
 
 const CONNECTION_TEXT: Record<Connection, string> = {
@@ -105,7 +105,7 @@ export function HostSheet({ onClose }: { onClose(): void }) {
       <div className="m-sheet-head">
         <span className={`m-host-dot${online ? ' m-host-dot-on' : ''}`} aria-hidden="true" />
         <div className="m-sheet-heading">
-          <div className="m-sheet-title truncate">{host?.name ?? 'Pod'}</div>
+          <div className="m-sheet-title truncate">{host?.name ?? PRODUCT_NAME}</div>
           <div className="m-sheet-sub truncate">{CONNECTION_TEXT[connection]}</div>
         </div>
       </div>
@@ -123,7 +123,7 @@ export function HostSheet({ onClose }: { onClose(): void }) {
         </div>
         {host ? (
           <div className="m-fact">
-            <dt>Pod</dt>
+            <dt>{PRODUCT_NAME}</dt>
             <dd className="mono">{host.podVersion}</dd>
           </div>
         ) : null}

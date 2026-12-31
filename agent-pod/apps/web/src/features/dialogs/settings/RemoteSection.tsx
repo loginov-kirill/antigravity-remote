@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { KeyRound, RotateCw, TriangleAlert } from 'lucide-react';
-import { relativeTime } from '@pod/protocol';
+import { PRODUCT_NAME, relativeTime } from '@pod/protocol';
 import { useNow } from '../../../lib/hooks.ts';
 import { useData } from '../../../state/store.ts';
 import { linkKindLabel, sortLinks } from '../logic/pairing.ts';
@@ -34,7 +34,7 @@ export function RemoteSection() {
       <div className="dlg-rows">
         <SwitchRow
           label="Reachable over Tailscale"
-          hint="Pod also listens on this Mac's Tailscale address. Only devices in your tailnet can reach it, and each one still needs the pairing link."
+          hint={`${PRODUCT_NAME} also listens on this Mac's Tailscale address. Only devices in your tailnet can reach it, and each one still needs the pairing link.`}
           checked={settings.remoteAccess}
           onChange={(value) => void toggle('remoteAccess', value)}
         />
@@ -52,7 +52,7 @@ export function RemoteSection() {
       ) : null}
       {settings.lanAccess ? (
         <Note tone="warn" icon={<TriangleAlert size={15} aria-hidden="true" />}>
-          Pod is open to the local network. Anyone on it who gets the pairing link can run commands on this Mac through
+          {PRODUCT_NAME} is open to the local network. Anyone on it who gets the pairing link can run commands on this Mac through
           the agents.
         </Note>
       ) : null}

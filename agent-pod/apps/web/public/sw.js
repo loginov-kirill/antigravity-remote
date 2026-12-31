@@ -1,6 +1,9 @@
-// Pod's service worker. It exists for one thing: showing push notifications
+// The cockpit's service worker. It exists for one thing: showing push notifications
 // while the page is closed, and bringing the right session up when one is
 // tapped. Nothing is cached here; the page always comes from the daemon.
+
+// Mirrors PRODUCT_NAME in @pod/protocol, which this file cannot import.
+var PRODUCT_NAME = 'Showcaller';
 
 self.addEventListener('install', function () {
   self.skipWaiting();
@@ -19,9 +22,9 @@ self.addEventListener('push', function (event) {
   try {
     data = event.data ? event.data.json() : {};
   } catch (error) {
-    data = { title: 'Pod', body: event.data ? event.data.text() : '' };
+    data = { title: PRODUCT_NAME, body: event.data ? event.data.text() : '' };
   }
-  var title = data.title || 'Pod';
+  var title = data.title || PRODUCT_NAME;
   var options = {
     body: data.body || '',
     icon: '/apple-touch-icon.png',

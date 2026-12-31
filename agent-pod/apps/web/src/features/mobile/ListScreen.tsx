@@ -1,6 +1,6 @@
 import { memo, useMemo } from 'react';
 import { ChevronDown, Search, SquarePen } from 'lucide-react';
-import { ENGINE_FILTERS, type Id } from '@pod/protocol';
+import { ENGINE_FILTERS, PRODUCT_NAME, type Id } from '@pod/protocol';
 import { AnalyticsScreen } from '../analytics/AnalyticsScreen.tsx';
 import { EngineMark } from '../../components/EngineMark.tsx';
 import { matchesEngine } from '../../lib/sessions.ts';
@@ -27,7 +27,7 @@ const TABS: readonly { id: MobileTab; label: string }[] = [
 export const ListScreen = memo(function ListScreen({ onOpen, onMenu, onHost, onManageAutomations }: ListScreenProps) {
   const tab = useUi((s) => s.mobileTab);
   const engineFilter = useUi((s) => s.engineFilter);
-  const hostName = useData((s) => s.host?.name ?? 'Pod');
+  const hostName = useData((s) => s.host?.name ?? PRODUCT_NAME);
   const online = useData((s) => s.connection === 'online');
   const antigravityFound = useData((s) => Boolean(s.host?.antigravity?.found));
   const sessions = useData((s) => s.sessions);

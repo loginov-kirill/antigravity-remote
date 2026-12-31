@@ -147,14 +147,14 @@ final class HudController {
 
     /// The same sentence the menu bar item shows.
     static func description(summary: AttentionSummary, isReachable: Bool) -> String {
-        guard isReachable else { return "Pod is not running" }
-        guard !summary.isQuiet else { return "Pod: nothing needs you" }
+        guard isReachable else { return "\(ProductName.display) is not running" }
+        guard !summary.isQuiet else { return "\(ProductName.display): nothing needs you" }
         var parts: [String] = []
         if !summary.waiting.isEmpty { parts.append("\(summary.waiting.count) waiting for you") }
         if !summary.failed.isEmpty { parts.append("\(summary.failed.count) failed") }
         if !summary.running.isEmpty { parts.append("\(summary.running.count) running") }
         if !summary.finished.isEmpty { parts.append("\(summary.finished.count) finished") }
-        return "Pod: \(parts.joined(separator: ", "))"
+        return "\(ProductName.display): \(parts.joined(separator: ", "))"
     }
 
     // MARK: - Visibility
@@ -371,7 +371,7 @@ final class HudController {
     private func showMenu(for event: NSEvent) {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(item("Open Pod", #selector(openPod(_:))))
+        menu.addItem(item("Open \(ProductName.display)", #selector(openPod(_:))))
         menu.addItem(.separator())
         let place = NSMenu()
         for edge in HudEdge.allCases {
@@ -395,7 +395,7 @@ final class HudController {
         menu.addItem(pairing)
         menu.addItem(.separator())
         menu.addItem(item("Hide the widget", #selector(hideWidget(_:))))
-        menu.addItem(item("Quit Pod", #selector(quit(_:))))
+        menu.addItem(item("Quit \(ProductName.display)", #selector(quit(_:))))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: content.strip)
     }
 

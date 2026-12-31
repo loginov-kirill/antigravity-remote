@@ -96,10 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // the polling down while the window is hidden. The Mac may still go to sleep.
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
-            reason: "Watching Pod sessions"
+            reason: "Watching \(ProductName.display) sessions"
         )
 
-        Log.info("Pod desktop \(appVersion) started (port \(config.port), window \(options.startHidden ? "hidden" : "shown"))")
+        Log.info("\(ProductName.display) desktop \(appVersion) started (port \(config.port), window \(options.startHidden ? "hidden" : "shown"))")
         if !options.startHidden {
             windowController.showAtLaunch()
         }
@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         do {
             let ping = try await supervisor.ensureRunning { [weak self] in
                 Log.info("No daemon answered, starting one")
-                self?.windowController.showStarting(message: "Starting the Pod daemon. The first start can take a moment.")
+                self?.windowController.showStarting(message: "Starting the \(ProductName.display) daemon. The first start can take a moment.")
             }
             try Task.checkCancellation()
             Log.info("Daemon is up (version \(ping.podVersion ?? "unknown"), started by this app: \(supervisor.ownsDaemon ? "yes" : "no"))")
@@ -342,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Task { [weak self] in
             guard let self else { return }
             guard let token = try? TokenStore.read(from: self.config.tokenFile) else {
-                self.inform("Pod is not running", "Open Pod first, then copy the pairing link again.")
+                self.inform("\(ProductName.display) is not running", "Open \(ProductName.display) first, then copy the pairing link again.")
                 return
             }
             do {
@@ -350,16 +350,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 guard let link = pairing.bestRemoteLink else {
                     self.inform(
                         "Remote access is off",
-                        "A phone can only reach this Mac when remote access is turned on. Turn it on in the Pod settings, then copy the link again."
+                        "A phone can only reach this Mac when remote access is turned on. Turn it on in the \(ProductName.display) settings, then copy the link again."
                     )
                     return
                 }
                 AppDelegate.copySecret(link)
                 self.statusItem.flash("Copied")
             } catch DaemonError.http(404) {
-                self.inform("Pairing links are not available", "This version of the Pod daemon cannot create pairing links yet.")
+                self.inform("Pairing links are not available", "This version of the \(ProductName.display) daemon cannot create pairing links yet.")
             } catch {
-                self.inform("Pod did not answer", "Open Pod and try again.")
+                self.inform("\(ProductName.display) did not answer", "Open \(ProductName.display) and try again.")
             }
         }
     }

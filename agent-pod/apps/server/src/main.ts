@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { PRODUCT_NAME } from '@pod/protocol';
 import { Auth } from './core/auth.ts';
 import { Bus } from './core/bus.ts';
 import { loadConfig } from './core/config.ts';
@@ -73,7 +74,7 @@ async function main(): Promise<void> {
   // The open port proves that no other daemon writes to this data directory.
   void db.transcripts.repairStored();
 
-  log.info(`Pod ${config.version} listening on http://127.0.0.1:${config.port}`);
+  log.info(`${PRODUCT_NAME} ${config.version} listening on http://127.0.0.1:${config.port}`);
   log.info(`Open paired: http://127.0.0.1:${config.port}/#token=<see "pod pair">`);
   if (!config.webDist) log.info('Web app not built. Use "npm run dev" for the dev UI.');
 

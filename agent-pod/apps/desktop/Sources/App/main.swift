@@ -4,13 +4,13 @@ import AppKit
 // is touched, so it never creates a window, a Dock icon or a menu bar item.
 
 let usage = """
-Pod desktop app
+\(ProductName.display) for Mac
 
 Usage: Pod [options]
 
-  --port <number>   Port of the Pod daemon (default: POD_PORT, then 7717)
+  --port <number>   Port of the \(ProductName.display) daemon (default: POD_PORT, then 7717)
   --home <folder>   Data folder of the daemon (default: POD_HOME, then ~/.agent-pod)
-  --repo <folder>   Pod checkout to start the daemon from (default: POD_REPO, then the build's own)
+  --repo <folder>   \(ProductName.display) checkout to start the daemon from (default: POD_REPO, then the build's own)
   --log-dir <folder>  Where the output of a daemon started by this app goes
   --hidden          Start in the menu bar without showing the window
   --session <id>    Show this session once the page is ready
@@ -31,7 +31,7 @@ do {
         homeDirectory: FileManager.default.homeDirectoryForCurrentUser
     )
 } catch {
-    FileHandle.standardError.write(Data("Pod: \(error)\n".utf8))
+    FileHandle.standardError.write(Data("\(ProductName.display): \(error)\n".utf8))
     exit(2)
 }
 
@@ -41,7 +41,7 @@ if resolved.options.showHelp {
 }
 
 if resolved.options.showVersion {
-    print("Pod \(appVersion)")
+    print("\(ProductName.display) \(appVersion)")
     exit(0)
 }
 

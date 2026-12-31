@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, GitBranch, Plus, Trash2, TriangleAlert } from 'lucide-react';
-import type { Id, Project, Workspace } from '@pod/protocol';
+import { PRODUCT_NAME, type Id, type Project, type Workspace } from '@pod/protocol';
 import { Dialog } from '../../components/Dialog.tsx';
 import { guard, updateProject } from '../../lib/actions.ts';
 import { api } from '../../lib/api.ts';
@@ -20,7 +20,7 @@ export function ProjectSettingsDialog({ projectId }: { projectId: Id }) {
   if (!project) {
     return (
       <Dialog className="dlg-dialog" title="Project settings" onClose={close}>
-        <div className="empty-state">This project is no longer in Pod.</div>
+        <div className="empty-state">This project is no longer in {PRODUCT_NAME}.</div>
       </Dialog>
     );
   }
@@ -473,9 +473,9 @@ function DangerZone({ project, onRemoved }: { project: Project; onRemoved(): voi
       <SectionLabel>Danger zone</SectionLabel>
       <div className="dlg-danger">
         <div className="dlg-danger-text">
-          <div className="dlg-danger-title">Remove project from Pod</div>
+          <div className="dlg-danger-title">Remove project from {PRODUCT_NAME}</div>
           <div className="dlg-danger-hint">
-            Pod forgets this project and its sessions. Nothing is deleted from disk: the folder, its branches and its
+            {PRODUCT_NAME} forgets this project and its sessions. Nothing is deleted from disk: the folder, its branches and its
             worktrees stay where they are.
           </div>
         </div>

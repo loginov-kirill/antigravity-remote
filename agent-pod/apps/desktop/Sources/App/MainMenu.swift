@@ -16,14 +16,14 @@ enum MainMenu {
     }
 
     private static func appMenu(target: AppDelegate) -> NSMenu {
-        let menu = NSMenu(title: "Pod")
-        menu.addItem(item("About Pod", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+        let menu = NSMenu(title: ProductName.display)
+        menu.addItem(item("About \(ProductName.display)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Hide Pod", #selector(NSApplication.hide(_:)), key: "h"))
+        menu.addItem(item("Hide \(ProductName.display)", #selector(NSApplication.hide(_:)), key: "h"))
         menu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option]))
         menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Quit Pod", #selector(NSApplication.terminate(_:)), key: "q"))
+        menu.addItem(item("Quit \(ProductName.display)", #selector(NSApplication.terminate(_:)), key: "q"))
         return menu
     }
 
@@ -61,7 +61,7 @@ enum MainMenu {
         menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
         menu.addItem(item("Close Window", #selector(NSWindow.performClose(_:)), key: "w"))
         menu.addItem(.separator())
-        menu.addItem(item("Open Pod", #selector(AppDelegate.openMainWindow(_:)), target: target))
+        menu.addItem(item("Open \(ProductName.display)", #selector(AppDelegate.openMainWindow(_:)), target: target))
         menu.addItem(.separator())
         menu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
         return menu

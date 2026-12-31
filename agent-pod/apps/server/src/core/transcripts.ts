@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { Id, TranscriptItem, TranscriptPage } from '@pod/protocol';
+import { PRODUCT_NAME, type Id, type TranscriptItem, type TranscriptPage } from '@pod/protocol';
 import type { Bus } from './bus.ts';
 import { FileQueue } from './file-queue.ts';
 import { createLogger } from './log.ts';
@@ -84,7 +84,7 @@ export class TranscriptStore {
             this.bus.publish({
               type: 'toast',
               level: 'error',
-              text: 'Pod cannot save the chat history right now. It keeps trying. Check the free disk space.',
+              text: `${PRODUCT_NAME} cannot save the chat history right now. It keeps trying. Check the free disk space.`,
             });
           }
           this.failing.add(sessionId);

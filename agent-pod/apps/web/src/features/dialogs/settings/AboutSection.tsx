@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { TriangleAlert } from 'lucide-react';
-import { PROTOCOL_VERSION } from '@pod/protocol';
+import { PRODUCT_NAME, PROTOCOL_VERSION } from '@pod/protocol';
 import { useData } from '../../../state/store.ts';
 import { maskEmail } from '../logic/pairing.ts';
 import { Note, SectionLabel } from '../parts.tsx';
@@ -33,7 +33,7 @@ export function AboutSection() {
 
   return (
     <>
-      <SectionLabel>Pod</SectionLabel>
+      <SectionLabel>{PRODUCT_NAME}</SectionLabel>
       <dl className="dlg-facts-list">
         <Fact label="Version" mono>
           {host?.podVersion ?? 'Unknown'}
@@ -46,7 +46,7 @@ export function AboutSection() {
       {mismatch ? (
         <Note tone="warn" icon={<TriangleAlert size={15} aria-hidden="true" />}>
           This page speaks protocol {PROTOCOL_VERSION} and the daemon speaks {host?.protocolVersion}. Reload the page,
-          or update Pod, so both match.
+          or update {PRODUCT_NAME}, so both match.
         </Note>
       ) : null}
 
@@ -54,7 +54,7 @@ export function AboutSection() {
       {claude && !claude.found ? (
         <Note tone="danger" icon={<TriangleAlert size={15} aria-hidden="true" />}>
           Claude Code was not found on this Mac. Install it, make sure the claude command works in a terminal, then
-          restart Pod. Sessions cannot start without it.
+          restart {PRODUCT_NAME}. Sessions cannot start without it.
         </Note>
       ) : (
         <dl className="dlg-facts-list">
