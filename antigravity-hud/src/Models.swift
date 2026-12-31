@@ -169,6 +169,11 @@ struct ChatActivity: Identifiable, Equatable {
     var appDataDir: String
     var pendingQuestionText: String? = nil
     var pendingQuestionOptions: [String] = []
+    /// Identity of the prompt behind `pendingQuestionText`, sent back with every answer.
+    var pendingQuestionId: String? = nil
+    /// The conversation that asked, when a subagent is the one waiting. `nil` means this chat itself.
+    var pendingQuestionOwnerId: String? = nil
+    var pendingQuestionSingleChoice: Bool = false
     var errorText: String? = nil
     var summaryText: String? = nil
     var actionNeededText: String? = nil

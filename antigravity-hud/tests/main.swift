@@ -13,5 +13,6 @@ TranscriptParsingTests.run()
 ClaudeCodeStatusTests.run()
 FeedAndSyncTests.run()
 AssistantTurnTests.run()
+QuestionIdentityTests.run()
 
 TestRunner.summarize()

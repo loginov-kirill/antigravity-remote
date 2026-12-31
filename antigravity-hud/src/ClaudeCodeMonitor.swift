@@ -646,6 +646,9 @@ final class ClaudeCodeMonitor: ObservableObject {
                     chat.pendingQuestionText = qText
                 }
             }
+            let prompt = liveRuntime?.pendingQuestions ?? []
+            chat.pendingQuestionId = prompt.first?["questionId"] as? String
+            chat.pendingQuestionSingleChoice = AGYDerive.isSingleChoicePrompt(prompt)
         }
         if !detail.isEmpty {
             chat.summaryText = detail
@@ -1117,12 +1120,18 @@ final class ClaudeCodeMonitor: ObservableObject {
     func answerPendingQuestion(
         chatId: String,
         answers: [AntigravityMonitor.QuestionAnswerItem],
-        action: String
-    ) -> (ok: Bool, error: String?) {
+        action: String,
+        questionId: String? = nil
+    ) -> AGYDerive.QuestionAnswerResult {
         let raw = Self.rawSessionId(chatId)
         let canonical = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
         let resolvedRaw = indexedByChatId[canonical]?.rawSessionId ?? raw
-        return ClaudeCodeRuntime.shared.answerPending(rawSessionId: resolvedRaw, answers: answers, action: action)
+        return ClaudeCodeRuntime.shared.answerPending(
+            rawSessionId: resolvedRaw,
+            answers: answers,
+            action: action,
+            questionId: questionId
+        )
     }
 
     func stopConversation(chatId: String) -> (ok: Bool, error: String?) {
