@@ -42,6 +42,9 @@ function tempDir(prefix: string): string {
 /** Point the shell at /bin/sh with an empty home, so no personal profile runs. */
 function useHermeticShell(app: TestApp): void {
   app.ctx.env.SHELL = '/bin/sh';
+  // No prompt: a line typed before the shell is ready is echoed first, and the
+  // prompt would then land in front of its output.
+  app.ctx.env.PS1 = '';
   app.ctx.env.HOME = tempDir('pod-term-home-');
 }
 
@@ -386,9 +389,7 @@ describe('terminal WebSocket', () => {
       socket.send(JSON.stringify({ type: 'resize', cols: 111, rows: 33 }));
       socket.send(JSON.stringify({ type: 'input', data: 'echo early-$((2 + 2))\n' }));
     });
-    // Typed before the shell is ready, the line is echoed first and the prompt
-    // then lands in front of the answer.
-    await client.sees(/\n(?:[$#] )?early-4\r?\n/);
+    await client.sees(/\nearly-4\r?\n/);
     expect(app.ctx.services.terminals.list()[0]).toMatchObject({ cols: 111, rows: 33 });
   }, 20_000);
 

@@ -69,7 +69,8 @@ export async function createTestApp(modules: PodModule[] = [], overrides: Partia
       for (const mod of [...modules].reverse()) await mod.stop?.(ctx);
       await app.close();
       await db.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
+      // A cache written in the background can still land here while the folder goes away.
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     },
   };
 }
