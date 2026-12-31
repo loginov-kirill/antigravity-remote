@@ -169,10 +169,10 @@ private func runStop() -> Int32 {
         print("harness: no persisted session")
         return 2
     }
-    ClaudeSessionSupervisor.shared.terminate(pid: meta.pid)
-    ClaudeSessionSupervisor.shared.discard(sessionId: meta.sessionId)
-    print("harness: terminated pid \(meta.pid) and discarded its state")
-    return 0
+    let supervisor = ClaudeSessionSupervisor.shared
+    let gone = !supervisor.beginTermination(meta) || supervisor.finishTermination(meta)
+    print("harness: pid \(meta.pid) \(gone ? "is gone and its state is discarded" : "is still there")")
+    return gone ? 0 : 1
 }
 
 @main

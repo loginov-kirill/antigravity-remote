@@ -24,6 +24,10 @@ import Darwin
 /// - `answered.log`one `can_use_tool` request id per line, so a replay never re-asks a permission
 ///   prompt that the previous HUD already answered.
 ///
+/// A session being ended moves its record to `.terminating/<sessionId>-<pid>.json`, outside its state
+/// directory, and that file stays until the process is confirmed gone. So a new process for the same
+/// session id cannot overwrite it, and a HUD that quits in between finishes the job on its next launch.
+///
 /// The child is spawned with `POSIX_SPAWN_SETSID`, so it leads its own session and process group and
 /// is not swept up when `launchd` tears down the HUD's process group on `launchctl kickstart -k`.
 final class ClaudeSessionSupervisor: @unchecked Sendable {
@@ -136,6 +140,10 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
     /// recorded boot-relative start time before trusting a pid from an older HUD run.
     static func isAlive(pid: Int32) -> Bool {
         guard pid > 0 else { return false }
+        // A session spawned by this HUD is its child: once it exits it stays a zombie, and `kill`
+        // keeps answering for it, until somebody collects it. For any other process this is a no-op.
+        var status: Int32 = 0
+        if waitpid(pid, &status, WNOHANG) == pid { return false }
         if kill(pid, 0) == 0 { return true }
         return errno == EPERM
     }
@@ -151,6 +159,45 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         return Double(tv.tv_sec) + (Double(tv.tv_usec) / 1_000_000.0)
     }
 
+    /// The argument vector a running process was started with. `nil` when it cannot be read.
+    static func commandLine(pid: Int32) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard pid > 0, sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        let argc = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        // Layout: argc, the resolved executable path, zero padding, then argc zero-terminated strings.
+        var index = MemoryLayout<Int32>.size
+        while index < size, buffer[index] != 0 { index += 1 }
+        while index < size, buffer[index] == 0 { index += 1 }
+        var out: [String] = []
+        while out.count < argc, index < size {
+            let end = buffer[index..<size].firstIndex(of: 0) ?? size
+            out.append(String(decoding: buffer[index..<end], as: UTF8.self))
+            index = end + 1
+        }
+        return out.count == argc ? out : nil
+    }
+
+    enum RecordedProcess: Equatable {
+        /// The pid is free, or belongs to a process that started at another time.
+        case gone
+        /// Same pid, same start time, same command: safe to signal.
+        case running
+        /// Same pid and start time, but the command does not match or cannot be read: hands off.
+        case unconfirmed
+    }
+
+    /// Compares a record with what is running under its pid right now.
+    static func recordedProcess(_ meta: SessionMeta) -> RecordedProcess {
+        guard isAlive(pid: meta.pid), let started = startTimeSec(pid: meta.pid),
+              abs(started - meta.processStartedAtSec) < 1.5 else { return .gone }
+        guard let command = commandLine(pid: meta.pid), command.first == meta.executablePath,
+              command.dropFirst().contains(meta.sessionId) else { return .unconfirmed }
+        return .running
+    }
+
     // MARK: - Spawning A Detached Session
 
     func spawn(
@@ -160,6 +207,8 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         environment: [String: String],
         cwd: String
     ) throws -> Handle {
+        // The new record will replace the old one, so whatever the old one names is ended first.
+        if let previous = loadMeta(sessionId: sessionId) { terminate(previous) }
         let dir = sessionDirectory(sessionId)
         do {
             try fm.createDirectory(
@@ -291,11 +340,8 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         // `claude.exe` and `proc_pidpath` reports the resolved file, which would reject a healthy
         // session and close out a run that is still going.
         guard abs(started - meta.processStartedAtSec) < 1.5 else { return nil }
-        let fifo = fifoPath(meta.sessionId)
-        guard fm.fileExists(atPath: fifo), fm.fileExists(atPath: stdoutPath(meta.sessionId)) else {
-            return nil
-        }
-        let inFD = open(fifo, O_RDWR)
+        guard hasPipes(sessionId: meta.sessionId) else { return nil }
+        let inFD = open(fifoPath(meta.sessionId), O_RDWR)
         guard inFD >= 0 else { return nil }
         _ = fcntl(inFD, F_SETFD, FD_CLOEXEC)
         return Handle(
@@ -308,6 +354,11 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         )
     }
 
+    /// Whether the files needed to talk to a session are still on disk.
+    func hasPipes(sessionId: String) -> Bool {
+        fm.fileExists(atPath: fifoPath(sessionId)) && fm.fileExists(atPath: stdoutPath(sessionId))
+    }
+
     // MARK: - Metadata
 
     func persist(_ meta: SessionMeta) {
@@ -316,12 +367,14 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         var copy = meta
         copy.version = Self.metaVersion
         copy.updatedAtEpochSec = Date().timeIntervalSince1970
-        guard let data = try? JSONEncoder().encode(copy) else { return }
-        let dir = sessionDirectory(meta.sessionId)
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            try fm.createDirectory(at: sessionDirectory(meta.sessionId), withIntermediateDirectories: true)
+            try JSONEncoder().encode(copy).write(to: URL(fileURLWithPath: metaPath(meta.sessionId)), options: .atomic)
+        } catch {
+            // Without its record a session cannot be found again after a HUD restart, so say so.
+            NSLog("[AGY] Could not save the record of Claude session %@ (pid %d): %@",
+                  meta.sessionId, meta.pid, error.localizedDescription)
         }
-        try? data.write(to: URL(fileURLWithPath: metaPath(meta.sessionId)), options: .atomic)
     }
 
     func loadMeta(sessionId: String) -> SessionMeta? {
@@ -342,22 +395,26 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         return out
     }
 
-    /// Removes a session's whole state directory. Called when a session is deliberately closed and
-    /// after a dead session has been reconciled, so a ghost "running" chat can never come back.
-    func discard(sessionId: String) {
+    /// Removes the state directory of a process that is finished. A session id outlives its process:
+    /// after an effort change or a resume the same directory belongs to the next one, and wiping it
+    /// then would leave that process running with no record, so only the owner's pid may do it.
+    func discard(sessionId: String, pid: Int32) {
         guard !sessionId.isEmpty else { return }
         ioLock.lock()
         defer { ioLock.unlock() }
+        guard loadMeta(sessionId: sessionId)?.pid == pid else { return }
         try? fm.removeItem(at: sessionDirectory(sessionId))
     }
 
     /// Deletes directories with no readable `meta.json` (interrupted spawns, half-written state).
-    func pruneUnreadableDirectories() {
+    /// A young one is left alone: the phone may be starting that session at this very moment.
+    func pruneUnreadableDirectories(olderThan age: TimeInterval = 120) {
         guard let entries = try? fm.contentsOfDirectory(atPath: rootURL.path) else { return }
         for entry in entries where !entry.hasPrefix(".") {
-            if loadMeta(sessionId: entry) == nil {
-                try? fm.removeItem(at: sessionDirectory(entry))
-            }
+            let dir = sessionDirectory(entry)
+            let changedAt = (try? fm.attributesOfItem(atPath: dir.path))?[.modificationDate] as? Date
+            guard loadMeta(sessionId: entry) == nil, let changedAt, -changedAt.timeIntervalSinceNow > age else { continue }
+            try? fm.removeItem(at: dir)
         }
     }
 
@@ -389,7 +446,7 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         return out
     }
 
-    // MARK: - Writing & Terminating
+    // MARK: - Writing
 
     /// Writes one framed NDJSON line into the session's stdin FIFO, retrying short writes.
     @discardableResult
@@ -419,12 +476,95 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
         return ok
     }
 
-    /// Ends a session on purpose: the child leads its own process group, so the whole group goes
-    /// down with it (MCP servers, subshells) instead of being left behind.
-    func terminate(pid: Int32) {
-        guard pid > 0 else { return }
-        kill(-pid, SIGTERM)
-        kill(pid, SIGTERM)
+    // MARK: - Terminating
+
+    static let terminationGrace: TimeInterval = 10
+
+    private var terminatingURL: URL {
+        rootURL.appendingPathComponent(".terminating", isDirectory: true)
+    }
+
+    private func terminationPath(_ meta: SessionMeta) -> URL {
+        terminatingURL.appendingPathComponent("\(meta.sessionId)-\(meta.pid).json")
+    }
+
+    /// Ends a session on purpose and returns at once. `claude` catches SIGTERM and does not always
+    /// exit on it, so the rest happens in the background: SIGKILL after a grace period.
+    func terminate(_ meta: SessionMeta) {
+        guard beginTermination(meta) else { return }
+        DispatchQueue.global(qos: .utility).async { self.finishTermination(meta) }
+    }
+
+    /// Picks up sessions a previous HUD was still ending when it went away.
+    func resumeTerminations() {
+        for meta in pendingTerminations() { terminate(meta) }
+    }
+
+    func pendingTerminations() -> [SessionMeta] {
+        let files = (try? fm.contentsOfDirectory(at: terminatingURL, includingPropertiesForKeys: nil)) ?? []
+        return files.compactMap { file in
+            (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(SessionMeta.self, from: $0) }
+        }
+    }
+
+    /// Moves the record out of the session directory and asks the process to exit.
+    /// Returns whether there is still something to wait for.
+    func beginTermination(_ meta: SessionMeta) -> Bool {
+        guard meta.pid > 0 else { return false }
+        let state = Self.recordedProcess(meta)
+        guard state != .gone else {
+            forgetTermination(meta)
+            return false
+        }
+        do {
+            try fm.createDirectory(at: terminatingURL, withIntermediateDirectories: true)
+            try JSONEncoder().encode(meta).write(to: terminationPath(meta), options: .atomic)
+            discard(sessionId: meta.sessionId, pid: meta.pid)
+        } catch {
+            // The record in the session directory is then the only one, so it stays where it is.
+            NSLog("[AGY] Could not file the ending of Claude session %@: %@", meta.sessionId, error.localizedDescription)
+        }
+        guard state == .running else {
+            NSLog("[AGY] Not ending pid %d: it no longer looks like Claude session %@", meta.pid, meta.sessionId)
+            return false
+        }
+        signalSession(meta.pid, SIGTERM)
+        return true
+    }
+
+    /// Waits for the process to exit and kills it after `grace`. The identity is checked again right
+    /// before SIGKILL. The record goes away only once the process has. Returns whether it has.
+    @discardableResult
+    func finishTermination(_ meta: SessionMeta, grace: TimeInterval = terminationGrace) -> Bool {
+        if waitUntilGone(meta, for: grace) { return true }
+        guard Self.recordedProcess(meta) == .running else { return waitUntilGone(meta, for: 0) }
+        NSLog("[AGY] Claude session %@ (pid %d) ignored SIGTERM for %.0f s, killing it", meta.sessionId, meta.pid, grace)
+        signalSession(meta.pid, SIGKILL)
+        if waitUntilGone(meta, for: 5) { return true }
+        NSLog("[AGY] Claude session %@ (pid %d) is still there, trying again on the next launch", meta.sessionId, meta.pid)
+        return false
+    }
+
+    private func waitUntilGone(_ meta: SessionMeta, for seconds: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Self.recordedProcess(meta) != .gone {
+            guard Date() < deadline else { return false }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        forgetTermination(meta)
+        return true
+    }
+
+    private func forgetTermination(_ meta: SessionMeta) {
+        try? fm.removeItem(at: terminationPath(meta))
+        discard(sessionId: meta.sessionId, pid: meta.pid)
+    }
+
+    /// The child leads its own process group, so the whole group goes down with it (MCP servers,
+    /// subshells) instead of being left behind.
+    private func signalSession(_ pid: Int32, _ signal: Int32) {
+        if getpgid(pid) == pid, kill(-pid, signal) == 0 { return }
+        kill(pid, signal)
     }
 
     // MARK: - Dead Session Reconciliation

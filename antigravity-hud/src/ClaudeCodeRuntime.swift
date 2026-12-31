@@ -819,6 +819,7 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
 
     private func performReattach() -> ReattachReport {
         let supervisor = ClaudeSessionSupervisor.shared
+        supervisor.resumeTerminations()
         supervisor.pruneUnreadableDirectories()
         var report = ReattachReport()
         for meta in supervisor.loadAllMeta() {
@@ -835,6 +836,12 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
             if let handle = supervisor.attach(meta: meta) {
                 box.adoptDetached(handle: handle, meta: meta)
                 report.revivedSessionIds.append(meta.sessionId)
+                continue
+            }
+            if supervisor.hasPipes(sessionId: meta.sessionId), ClaudeSessionSupervisor.recordedProcess(meta) != .gone {
+                // Still working, and only reopening its pipe failed. Leave it and its record alone.
+                NSLog("[AGY] Could not reattach Claude session %@ (pid %d), keeping its record", meta.sessionId, meta.pid)
+                _ = lock.withLock { sessions.removeValue(forKey: meta.sessionId) }
                 continue
             }
             report.closedOut.append(closeOutDeadSession(meta: meta, box: box, supervisor: supervisor))
@@ -854,7 +861,9 @@ final class ClaudeCodeRuntime: @unchecked Sendable {
             closingError = "Stopped before it finished. The transcript holds everything it wrote."
         }
         box.markClosedOut(finishedAt: finishedAt, closingError: closingError)
-        supervisor.discard(sessionId: meta.sessionId)
+        // Usually the process is gone and this only clears its directory. One that still runs without
+        // its pipe can never be spoken to again, so it is ended rather than forgotten.
+        supervisor.terminate(meta)
         return ClosedOutSession(
             rawSessionId: meta.sessionId,
             cwd: meta.cwd,
@@ -1100,6 +1109,10 @@ private final class LiveProcessBox: @unchecked Sendable {
     private func currentMeta() -> ClaudeSessionSupervisor.SessionMeta {
         stateLock.lock()
         defer { stateLock.unlock() }
+        return metaWhileLocked()
+    }
+
+    private func metaWhileLocked() -> ClaudeSessionSupervisor.SessionMeta {
         let queued: [ClaudeSessionSupervisor.QueuedPromptRecord] = queuedPrompts.map { item in
             ClaudeSessionSupervisor.QueuedPromptRecord(
                 id: item.id,
@@ -1552,10 +1565,10 @@ private final class LiveProcessBox: @unchecked Sendable {
     /// directory, so a reattach on the next HUD launch can never resurrect it as a ghost chat.
     func shutdown() {
         stateLock.lock()
+        let meta = metaWhileLocked()
         isClosed = true
         isRunningTurn = false
         pendingControl = nil
-        let pid = childPid
         let fd = detached?.stdinFD ?? -1
         childPid = 0
         detached = nil
@@ -1564,10 +1577,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         if fd >= 0 {
             close(fd)
         }
-        if pid > 0 {
-            ClaudeSessionSupervisor.shared.terminate(pid: pid)
-        }
-        ClaudeSessionSupervisor.shared.discard(sessionId: rawSessionId)
+        ClaudeSessionSupervisor.shared.terminate(meta)
     }
 
     deinit {
@@ -1790,7 +1800,7 @@ private final class LiveProcessBox: @unchecked Sendable {
             guard let box = self else { return }
             box.finishReplayIfNeeded()
             let errStr = Self.tailText(atPath: stderrPath, maxBytes: 4096)
-            box.handleProcessExit(status: box.isClosedNow ? 0 : 1, stderr: errStr)
+            box.handleProcessExit(pid: handle.pid, status: box.isClosedNow ? 0 : 1, stderr: errStr)
         }
     }
 
@@ -2042,7 +2052,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         }
     }
 
-    private func handleProcessExit(status: Int32, stderr: String) {
+    private func handleProcessExit(pid: Int32, status: Int32, stderr: String) {
         stateLock.lock()
         let wasRunning = isRunningTurn
         isRunningTurn = false
@@ -2063,7 +2073,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         stateLock.unlock()
         // The outcome of this session has been reported from here, so its state directory must not
         // be reconciled a second time on the next HUD launch.
-        ClaudeSessionSupervisor.shared.discard(sessionId: rawSessionId)
+        ClaudeSessionSupervisor.shared.discard(sessionId: rawSessionId, pid: pid)
         ClaudeCodeRuntime.shared.notifyMonitorChanged()
     }
 

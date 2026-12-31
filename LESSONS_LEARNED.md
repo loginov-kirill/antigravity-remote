@@ -619,3 +619,14 @@
   - Resolve `brain/<id>` (transcripts, artifacts, and `/brain/` -> `/vault/brain/` media paths) and `conversations/<id>.db` across live store roots first and `<root>/vault` second (`contentDataDirs` / `_content_roots` / `transcriptFiles` + `StepStore`), ignoring non-absolute `app_data_dir` column tokens such as `"antigravity"`.
   - Never return an empty stream merely because `transcript.jsonl` is absent: hydrate unflushed `USER_INPUT` (`step_type = 14`, protobuf field `19.2` / `19.3.1` + `5.1.1`) and `ERROR_MESSAGE` (`step_type = 17`) rows directly from `conversations/<id>.db` (`immutable=1` when no pending WAL), and fall back to `conversations_fts` (`chunk_index >= 0`) for pre-vault pruned threads.
   - Whenever an idle conversation (`!isRunningNow`, no pending questions or queued messages, `>= 15s` elapsed since prompt timestamp/mtime so fresh sends never flicker) ends on a `user` message with zero planner steps and no `ERROR_MESSAGE`, surface an actionable `"Turn stopped before answering"` `agentError` card (`ErrorCard` in Pod) so 1-tap `Retry` and cross-engine handoff are always available.
+
+## 60. Idle `claude` Processes Outliving The HUD That Ended Them (`ClaudeSessionSupervisor.swift`, `ClaudeCodeRuntime.swift`)
+- **Symptom:** Several idle HUD-started `claude` processes with parent pid 1, while the supervisor state folder was empty, so nothing could ever find or end them again.
+- **Root causes:**
+  1. `terminate` sent SIGTERM and the caller deleted the record in the same breath. The CLI installs its own SIGTERM handler and can stay in its event loop after it, so a survivor had no record.
+  2. The state directory is keyed by session id, but the session id outlives the process. After an effort change the reader of the old process woke up a moment later and wiped the directory that by then belonged to the new one.
+  3. A reattach that could not reopen the pipe, and a message that arrived before the reattach reached that session, both dropped or overwrote the record of a process that was still running.
+  4. A child that exits stays a zombie until it is collected, and `kill(pid, 0)` keeps answering for it.
+- **Rules for Future Changes:**
+  - A record is deleted only once its process is confirmed gone. Deleting one always names the pid it belongs to.
+  - Signal a recorded process only when pid, start time and command line all match, and check again right before SIGKILL.

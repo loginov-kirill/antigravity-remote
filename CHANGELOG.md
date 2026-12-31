@@ -144,6 +144,14 @@ cloud. The phone also stops depending on the Mac being awake.
   never resumed a second time in Terminal, because two processes writing one
   transcript corrupt it. The Mac beeps instead. Setting the default
   `openClaudeChatsInPodV1` to `false` turns the Pod step off.
+- **Finished Claude Code processes no longer pile up.** The HUD asked an idle
+  session to quit, forgot it at once and never looked again, while the CLI can
+  catch that request and stay. It now checks, kills the process after 10 seconds
+  if it is still there, and remembers it across a HUD restart until it is gone.
+  A process is only touched when its pid, start time and command all match the
+  record. Changing the effort of a chat also no longer wipes the record of the
+  process that replaced the old one, and a session that dies on its own is
+  noticed right away instead of showing as running.
 
 ### Desktop and phone cockpit (`agent-pod`)
 

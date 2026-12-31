@@ -12,6 +12,7 @@ Native, ultra-lightweight macOS Mission Control (`Swift` + `SwiftUI` + `AppKit` 
 - **Claude Code Chats Open in Pod**:
   - Clicking a Claude Code chat asks the local Pod daemon (`127.0.0.1:7717`) for it and shows it in `Pod.app` over an `agentpod://session/<id>` link. Without Pod, or for a chat Pod does not have, it falls back to Claude Desktop or `claude --resume` in Terminal, but never resumes a session that is still working.
   - `defaults write com.solotounicorn.AntigravityHUD openClaudeChatsInPodV1 -bool false` turns the Pod step off.
+  - Sessions started from the phone run detached and survive a HUD restart. One that sat idle for 15 minutes is asked to quit, and killed after 10 more seconds if it does not.
   - **Open Cockpit** in the menu and in the drawer brings Pod forward. New chats, accounts, quotas and automations live there, not in the HUD.
 - **Zero-Locking Real-Time Agent Telemetry**:
   - Opens `~/.gemini/antigravity/conversation_summaries.db` in `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX` mode and subscribes to kernel `kqueue` WAL write events via `DispatchSource`.
