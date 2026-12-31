@@ -27,6 +27,7 @@ declare global {
 function Splash({ text }: { text: string }) {
   return (
     <div className="splash">
+      <img src="/icon.svg" alt="" width={56} height={56} />
       <div className="splash-mark" aria-hidden="true">
         <i />
         <i />

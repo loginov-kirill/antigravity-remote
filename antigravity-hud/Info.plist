@@ -13,9 +13,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Showcaller Notch</string>
+    <string>Agentwhistle Notch</string>
     <key>CFBundleDisplayName</key>
-    <string>Showcaller Notch</string>
+    <string>Agentwhistle Notch</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -31,13 +31,13 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Showcaller Notch uses the local network so your Apple Watch and iPhone can monitor active agents and send voice replies.</string>
+    <string>Agentwhistle Notch uses the local network so your Apple Watch and iPhone can monitor active agents and send voice replies.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Showcaller Notch opens Terminal to resume a Claude Code session where you left it.</string>
+    <string>Agentwhistle Notch opens Terminal to resume a Claude Code session where you left it.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Showcaller Notch uses your microphone to listen for your wake word and dictate new chat messages hands-free.</string>
+    <string>Agentwhistle Notch uses your microphone to listen for your wake word and dictate new chat messages hands-free.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Showcaller Notch uses speech recognition to detect your wake word and transcribe voice commands into text for Antigravity chats.</string>
+    <string>Agentwhistle Notch uses speech recognition to detect your wake word and transcribe voice commands into text for Antigravity chats.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_antigravity-hud._tcp</string>

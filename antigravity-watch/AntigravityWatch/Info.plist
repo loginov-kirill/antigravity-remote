@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Showcaller</string>
+    <string>Agentwhistle</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -21,7 +21,7 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Showcaller uses the Apple Watch microphone to record voice instructions and send them directly to your Mac chat.</string>
+    <string>Agentwhistle uses the Apple Watch microphone to record voice instructions and send them directly to your Mac chat.</string>
     <key>WKApplication</key>
     <true/>
     <key>WKCompanionAppBundleIdentifier</key>
@@ -29,7 +29,7 @@
     <key>WKRunsIndependentlyOfCompanionApp</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Showcaller connects to your Mac over the local network to display agent status and send voice messages to chat.</string>
+    <string>Agentwhistle connects to your Mac over the local network to display agent status and send voice messages to chat.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_antigravity-hud._tcp</string>

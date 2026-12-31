@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 
 // Mirror DEFAULT_PORT and PRODUCT_NAME in @pod/protocol, which is TypeScript and cannot be imported here.
 const DEFAULT_PORT = 7717;
-const PRODUCT_NAME = 'Showcaller';
+const PRODUCT_NAME = 'Agentwhistle';
 const REQUEST_TIMEOUT_MS = 5000;
 
 const HELP = `${PRODUCT_NAME}: a local cockpit for parallel Claude Code sessions.

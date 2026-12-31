@@ -38,21 +38,51 @@ enum Theme {
     static let widgetHighlight = NSColor(srgbRed: 222 / 255, green: 220 / 255, blue: 209 / 255, alpha: 0.09)
 }
 
-/// The three dots of the app icon, drawn in code.
-final class BrandDotsView: NSView {
-    override var intrinsicContentSize: NSSize { NSSize(width: 56, height: 50) }
+/// The whistle of the app icon, drawn in code in the 64 unit space of `icon.svg`.
+enum BrandGlyph {
+    /// The part of the icon the drawing covers: the plate's empty margin is left out.
+    private static let bounds = CGRect(x: 7, y: 7.5, width: 50, height: 53)
 
-    override func draw(_ dirtyRect: NSRect) {
-        let unit = min(bounds.width / 56, bounds.height / 50)
-        let diameter = 18 * unit
-        let dots: [(NSColor, CGFloat, CGFloat)] = [
-            (Theme.blue, 6, 28),
-            (Theme.amber, 32, 28),
-            (Theme.green, 19, 4),
-        ]
-        for (color, x, y) in dots {
-            color.setFill()
-            NSBezierPath(ovalIn: NSRect(x: x * unit, y: y * unit, width: diameter, height: diameter)).fill()
+    /// Not tied to the main actor: AppKit may draw a menu bar image on whatever thread it likes.
+    /// - Parameter dots: Colours of the three dots of sound. Empty draws the whistle alone.
+    static func draw(in rect: CGRect, whistle: NSColor, dots: [NSColor], outlined: Bool = false) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let source = dots.isEmpty ? CGRect(x: 7, y: 24, width: 50, height: 37) : bounds
+        let unit = min(rect.width / source.width, rect.height / source.height)
+        context.saveGState()
+        // The SVG counts downwards from the top left corner.
+        context.translateBy(x: rect.midX - source.midX * unit, y: rect.midY + source.midY * unit)
+        context.scaleBy(x: unit, y: -unit)
+        for (color, dot) in zip(dots, [(14.8, 18.6, 3.4), (26.2, 12.6, 4.4), (38.8, 15.7, 5.4)]) {
+            context.setFillColor(color.cgColor)
+            context.fillEllipse(in: CGRect(x: dot.0 - dot.2, y: dot.1 - dot.2, width: dot.2 * 2, height: dot.2 * 2))
         }
+        context.translateBy(x: 32, y: 36)
+        context.rotate(by: -16 * .pi / 180)
+        context.translateBy(x: -31.6, y: -29.6)
+        let mouthpiece = CGPath(roundedRect: CGRect(x: 9, y: 22.5, width: 30, height: 14), cornerWidth: 3, cornerHeight: 3, transform: nil)
+        let body = mouthpiece.union(CGPath(ellipseIn: CGRect(x: 25, y: 22.5, width: 29, height: 29), transform: nil))
+        if outlined {
+            context.setStrokeColor(whistle.cgColor)
+            context.setLineWidth(1.2 / unit)
+            context.addPath(body)
+            context.strokePath()
+        } else {
+            let slit = CGMutablePath()
+            slit.addLines(between: [CGPoint(x: 26.6, y: 21.9), CGPoint(x: 32, y: 21.9), CGPoint(x: 29.3, y: 29.8), CGPoint(x: 23.9, y: 29.8)])
+            slit.closeSubpath()
+            let hole = CGPath(ellipseIn: CGRect(x: 33.8, y: 31.3, width: 11.4, height: 11.4), transform: nil)
+            context.setFillColor(whistle.cgColor)
+            context.addPath(body.subtracting(slit).subtracting(hole))
+            context.fillPath()
+        }
+        context.restoreGState()
+    }
+}
+
+/// The mark of the status widget: the whistle and its three dots.
+final class BrandMarkView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        BrandGlyph.draw(in: bounds, whistle: Theme.primaryText, dots: [Theme.blue, Theme.amber, Theme.green])
     }
 }

@@ -1,4 +1,4 @@
-# Releasing Showcaller
+# Releasing Agentwhistle
 
 Versions live in eight places across two build systems: the Xcode project that
 builds the iPhone app, its three extensions and the watch app, and a plain

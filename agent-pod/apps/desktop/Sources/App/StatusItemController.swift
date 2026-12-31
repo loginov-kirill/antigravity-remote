@@ -91,36 +91,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         button.setAccessibilityLabel(description)
     }
 
-    /// A template image: three dots in a row. Hollow while the daemon is away, and with a short
-    /// bar underneath while sessions are running.
+    /// A template image: the whistle. An outline while the daemon is away, and with its dots of
+    /// sound while sessions are running.
     /// Not tied to the main actor: AppKit may call the drawing block on whatever thread draws the image.
     private nonisolated static func icon(isRunning: Bool, isOffline: Bool) -> NSImage {
-        let image = NSImage(size: NSSize(width: 20, height: 16), flipped: false) { rect in
-            let diameter: CGFloat = 4.5
-            let gap: CGFloat = 2.5
-            let width = diameter * 3 + gap * 2
-            let left = (rect.width - width) / 2
-            let centerY = isRunning ? rect.midY + 1.5 : rect.midY
-            NSColor.black.set()
-            for index in 0..<3 {
-                let dot = NSRect(
-                    x: left + CGFloat(index) * (diameter + gap),
-                    y: centerY - diameter / 2,
-                    width: diameter,
-                    height: diameter
-                )
-                if isOffline {
-                    let ring = NSBezierPath(ovalIn: dot.insetBy(dx: 0.55, dy: 0.55))
-                    ring.lineWidth = 1.1
-                    ring.stroke()
-                } else {
-                    NSBezierPath(ovalIn: dot).fill()
-                }
-            }
-            if isRunning {
-                let bar = NSRect(x: rect.midX - 3.5, y: centerY - diameter / 2 - 4, width: 7, height: 1.6)
-                NSBezierPath(roundedRect: bar, xRadius: 0.8, yRadius: 0.8).fill()
-            }
+        let image = NSImage(size: NSSize(width: 20, height: 17), flipped: false) { rect in
+            BrandGlyph.draw(
+                in: rect.insetBy(dx: 0.5, dy: 0.5),
+                whistle: .black,
+                dots: isRunning ? [.black, .black, .black] : [],
+                outlined: isOffline
+            )
             return true
         }
         image.isTemplate = true

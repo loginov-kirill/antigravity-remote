@@ -1,6 +1,6 @@
-# Contributing to Showcaller
+# Contributing to Agentwhistle
 
-Thank you for your interest in contributing to **Showcaller**!
+Thank you for your interest in contributing to **Agentwhistle**!
 
 ## Engineering Principles
 

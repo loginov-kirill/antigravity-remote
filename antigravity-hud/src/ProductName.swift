@@ -5,7 +5,7 @@
 /// repeats the words as literals, and `ProductNameTests` fails when they differ.
 enum ProductName {
     /// The product, and the cockpit app and web page.
-    static let display = "Showcaller"
+    static let display = "Agentwhistle"
     /// This app. It needs its own name wherever macOS lists it next to the cockpit app.
     static let notchApp = "\(display) Notch"
 }

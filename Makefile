@@ -158,6 +158,6 @@ pod-app:
 # first: the app stops the daemon it started, and a session started from Pod
 # runs as a child of that daemon.
 pod-install-app: pod-app
-	rm -rf /Applications/Pod.app
-	cp -R agent-pod/apps/desktop/build/Pod.app /Applications/Pod.app
-	@echo "Installed /Applications/Pod.app (daemon from $(CURDIR)/agent-pod)"
+	rm -rf /Applications/Pod.app /Applications/Agentwhistle.app
+	cp -R agent-pod/apps/desktop/build/Agentwhistle.app /Applications/Agentwhistle.app
+	@echo "Installed /Applications/Agentwhistle.app (daemon from $(CURDIR)/agent-pod)"

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 # Mirrors `ProductName.display` in Shared/Logic/ProductName.swift, see tests/test_product_name.py.
-PRODUCT_NAME = "Showcaller"
+PRODUCT_NAME = "Agentwhistle"
 OUT_DIR = Path(__file__).resolve().parent
 
 UUID_LIST = "11111111-1111-4111-8111-111111111101"

@@ -269,22 +269,7 @@
   flex: 1;
 }
 .wb-mark {
-  display: flex;
-  gap: 7px;
-}
-.wb-mark i {
-  width: 9px;
-  height: 9px;
-  border-radius: 9999px;
-}
-.wb-mark i:nth-child(1) {
-  background: var(--pod-mark-1);
-}
-.wb-mark i:nth-child(2) {
-  background: var(--pod-mark-2);
-}
-.wb-mark i:nth-child(3) {
-  background: var(--pod-mark-3);
+  display: block;
 }
 .wb-welcome-head {
   display: flex;

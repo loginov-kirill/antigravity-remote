@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cut a release of Showcaller in one command, instead of hand-editing
+# Cut a release of Agentwhistle in one command, instead of hand-editing
 # six Info.plist files and a pbxproj and hoping they agree.
 #
 #   ./scripts/agy-release.sh 1.1.0            dry run, prints the full diff
@@ -38,7 +38,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 # The name people read. tests/test_product_name.py keeps it equal to the apps.
-PRODUCT_NAME="Showcaller"
+PRODUCT_NAME="Agentwhistle"
 PBXPROJ="antigravity-watch/AntigravityWatch.xcodeproj/project.pbxproj"
 HUD_PLIST="antigravity-hud/Info.plist"
 CHANGELOG="CHANGELOG.md"

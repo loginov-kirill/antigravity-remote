@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Showcaller: steer your coding agents from your phone</title>
+<title>Agentwhistle: steer your coding agents from your phone</title>
 <meta name="description" content="A native Swift companion suite for Google Antigravity and Claude Code. Answer an agent's question, approve a tool call or read a diff from your iPhone, Apple Watch, the MacBook notch, or a web cockpit that also installs on Android. Your Mac talks to your phone directly, with no vendor relay in the middle.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0E0F12">
 <link rel="icon" href="assets/app-icon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/app-icon.png">
 <link rel="stylesheet" href="styles.css">
-<meta property="og:title" content="Showcaller">
+<meta property="og:title" content="Agentwhistle">
 <meta property="og:description" content="Answer your coding agents from your iPhone, your Apple Watch, the MacBook notch, or a browser tab.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="assets/app-icon.png">
@@ -22,7 +22,7 @@
 <header class="topbar">
   <a class="topbar-brand" href="#top">
     <img src="assets/app-icon.png" alt="" width="1024" height="1024" aria-hidden="true">
-    <span>Showcaller</span>
+    <span>Agentwhistle</span>
   </a>
   <a class="topbar-link" href="https://github.com/loginov-kirill/antigravity-remote">GitHub</a>
 </header>
@@ -31,10 +31,10 @@
 
 <section class="hero" id="top">
   <img class="hero-icon" src="assets/app-icon.png" width="1024" height="1024"
-       alt="Showcaller app icon">
+       alt="Agentwhistle app icon">
   <h1>Answer your coding agents without walking back to your desk.</h1>
   <p class="hero-sub">
-    Showcaller is a native Swift companion suite for Google Antigravity and Claude Code.
+    Agentwhistle is a native Swift companion suite for Google Antigravity and Claude Code.
     It puts the agent that is waiting on you on your iPhone, your Apple Watch, the MacBook notch,
     and a local web cockpit, so a one-tap answer does not cost you a trip to the keyboard.
   </p>
@@ -184,69 +184,69 @@
   </p>
   <div class="table-wrap">
     <table>
-      <caption class="visually-hidden">Web QR dashboard compared with Showcaller</caption>
+      <caption class="visually-hidden">Web QR dashboard compared with Agentwhistle</caption>
       <thead>
         <tr>
           <th scope="col">Capability</th>
           <th scope="col">Web QR dashboard</th>
-          <th scope="col">Showcaller</th>
+          <th scope="col">Agentwhistle</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <th scope="row">UI runtime</th>
           <td data-label="Web QR dashboard">Mobile browser tab, evicted when backgrounded</td>
-          <td data-label="Showcaller">Native SwiftUI at 120Hz</td>
+          <td data-label="Agentwhistle">Native SwiftUI at 120Hz</td>
         </tr>
         <tr>
           <th scope="row">Reconnect after the Mac wakes</th>
           <td data-label="Web QR dashboard">Rescan the QR when the tunnel URL rotates</td>
-          <td data-label="Showcaller">Automatic, through an AES-256-GCM rendezvous beacon</td>
+          <td data-label="Agentwhistle">Automatic, through an AES-256-GCM rendezvous beacon</td>
         </tr>
         <tr>
           <th scope="row">Apple Watch</th>
           <td data-label="Web QR dashboard">None</td>
-          <td data-label="Showcaller">Native watchOS app, haptics, voice reply</td>
+          <td data-label="Agentwhistle">Native watchOS app, haptics, voice reply</td>
         </tr>
         <tr>
           <th scope="row">Lock Screen and Dynamic Island</th>
           <td data-label="Web QR dashboard">None</td>
-          <td data-label="Showcaller">Live Activities and interactive widgets</td>
+          <td data-label="Agentwhistle">Live Activities and interactive widgets</td>
         </tr>
         <tr>
           <th scope="row">Sharing into a chat</th>
           <td data-label="Web QR dashboard">Copy and paste by hand</td>
-          <td data-label="Showcaller">iOS Share Extension and Siri intents</td>
+          <td data-label="Agentwhistle">iOS Share Extension and Siri intents</td>
         </tr>
         <tr>
           <th scope="row">Desktop footprint</th>
           <td data-label="Web QR dashboard">A browser tab</td>
-          <td data-label="Showcaller">Notch or screen-edge status strip, driven by file system events</td>
+          <td data-label="Agentwhistle">Notch or screen-edge status strip, driven by file system events</td>
         </tr>
         <tr>
           <th scope="row">Localhost previews on cellular</th>
           <td data-label="Web QR dashboard">Manual port forwarding</td>
-          <td data-label="Showcaller">One tap HTTPS tunnel to any listening port</td>
+          <td data-label="Agentwhistle">One tap HTTPS tunnel to any listening port</td>
         </tr>
         <tr>
           <th scope="row">Slash commands</th>
           <td data-label="Web QR dashboard">Raw text input</td>
-          <td data-label="Showcaller">Native chips for your own installed commands, plus Send Now</td>
+          <td data-label="Agentwhistle">Native chips for your own installed commands, plus Send Now</td>
         </tr>
         <tr>
           <th scope="row">Crash recovery</th>
           <td data-label="Web QR dashboard">Retry on the desktop only</td>
-          <td data-label="Showcaller">Three-tier Retry from the phone, resuming without a duplicate prompt</td>
+          <td data-label="Agentwhistle">Three-tier Retry from the phone, resuming without a duplicate prompt</td>
         </tr>
         <tr>
           <th scope="row">Second agent runtime</th>
           <td data-label="Web QR dashboard">None</td>
-          <td data-label="Showcaller">Claude Code CLI as a first-class engine, one tap handoff</td>
+          <td data-label="Agentwhistle">Claude Code CLI as a first-class engine, one tap handoff</td>
         </tr>
         <tr>
           <th scope="row">Mac asleep or lid closed</th>
           <td data-label="Web QR dashboard">Dashboard goes dark</td>
-          <td data-label="Showcaller">Falls over to your own cloud bridge if you run one</td>
+          <td data-label="Agentwhistle">Falls over to your own cloud bridge if you run one</td>
         </tr>
       </tbody>
     </table>
@@ -413,7 +413,7 @@
     <a href="https://solotounicorn.com">solotounicorn.com</a>
   </p>
   <p class="disclaimer">
-    Showcaller used to be called Antigravity Remote, and the repository keeps that name. It is an
+    Agentwhistle used to be called Antigravity Remote, and the repository keeps that name. It is an
     independent, community-built open source companion project. It is not
     affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.
   </p>

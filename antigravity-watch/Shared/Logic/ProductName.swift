@@ -5,7 +5,7 @@
 /// text has to be a literal too, so it says "the app" and leaves the name out. `ProductNameTests`
 /// checks both.
 public enum ProductName {
-    public static let display = "Showcaller"
+    public static let display = "Agentwhistle"
     /// The app that runs in the notch of the Mac. This is the name the Mac shows for it.
     public static let notchApp = "\(display) Notch"
 }

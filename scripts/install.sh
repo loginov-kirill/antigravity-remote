@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command install for the macOS side of Showcaller: checks what the
+# One-command install for the macOS side of Agentwhistle: checks what the
 # machine needs, builds the notch app (AntigravityHUD.app) from source, and puts it in /Applications.
 #
 #   curl -fsSL https://raw.githubusercontent.com/loginov-kirill/antigravity-remote/main/scripts/install.sh | bash
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 # The name people read. tests/test_product_name.py keeps it equal to the apps.
-PRODUCT_NAME="Showcaller"
+PRODUCT_NAME="Agentwhistle"
 AGY_SRC="${AGY_SRC:-$HOME/antigravity-remote}"
 REPO_URL="${AGY_REPO_URL:-https://github.com/loginov-kirill/antigravity-remote.git}"
 FORCE=0

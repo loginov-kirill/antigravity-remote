@@ -7,13 +7,7 @@ import { ui, useUi } from '../../state/ui.ts';
 import { Fleet } from './Fleet.tsx';
 
 function Mark() {
-  return (
-    <div className="wb-mark" aria-hidden="true">
-      <i />
-      <i />
-      <i />
-    </div>
-  );
+  return <img className="wb-mark" src="/icon.svg" alt="" width={48} height={48} />;
 }
 
 const CLAUDE_INSTALL_URL = 'https://docs.claude.com/en/docs/claude-code';

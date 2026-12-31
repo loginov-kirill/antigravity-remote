@@ -18,13 +18,13 @@ final class HudStripView: NSView {
     }
 
     private static let padding: CGFloat = 8
-    private static let markWidth: CGFloat = 15
+    private static let markWidth: CGFloat = 17
     private static let dotDiameter: CGFloat = 7
     private static let dotTextGap: CGFloat = 5
     /// Room between two counters, with the middle dot separator in the middle of it.
     private static let cellGap: CGFloat = 11
 
-    private let mark = BrandDotsView()
+    private let mark = BrandMarkView()
     private var cells: [Cell] = []
     private var isReachable = false
     private var dragOrigin: NSPoint?
@@ -69,7 +69,7 @@ final class HudStripView: NSView {
         x += HudStripView.padding - HudStripView.cellGap
         cells = built
         measuredWidth = x.rounded()
-        mark.frame = NSRect(x: HudStripView.padding, y: (height - 13) / 2, width: HudStripView.markWidth, height: 13)
+        mark.frame = NSRect(x: HudStripView.padding, y: (height - 17) / 2, width: HudStripView.markWidth, height: 17)
         mark.alphaValue = isReachable ? 1 : 0.45
         needsDisplay = true
         return measuredWidth

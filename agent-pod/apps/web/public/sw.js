@@ -3,7 +3,7 @@
 // tapped. Nothing is cached here; the page always comes from the daemon.
 
 // Mirrors PRODUCT_NAME in @pod/protocol, which this file cannot import.
-var PRODUCT_NAME = 'Showcaller';
+var PRODUCT_NAME = 'Agentwhistle';
 
 self.addEventListener('install', function () {
   self.skipWaiting();

@@ -1,16 +1,16 @@
-# Showcaller cockpit
+# Agentwhistle cockpit
 
 A cockpit for running many Claude Code sessions at once. Each session can work in its own git
 worktree, so agents do not step on each other. You get a compact sidebar with color labels, a chat
 view, a diff review with notes for the agent, a terminal, and the same screens on your phone over
 Tailscale.
 
-Showcaller does not reimplement Claude Code. Every session runs the `claude` CLI installed on your machine
+Agentwhistle does not reimplement Claude Code. Every session runs the `claude` CLI installed on your machine
 through the official Claude Agent SDK, with the standard Claude Code system prompt and your own
-settings, CLAUDE.md files, hooks, skills and MCP servers. What you get in Showcaller is what you get in the
+settings, CLAUDE.md files, hooks, skills and MCP servers. What you get in Agentwhistle is what you get in the
 terminal, with a different window around it.
 
-If Google Antigravity is installed, its conversations show up in Showcaller too, next to the Claude Code
+If Google Antigravity is installed, its conversations show up in Agentwhistle too, next to the Claude Code
 sessions, and can be steered from the same screens while the app runs. See "Antigravity" below.
 
 ## What is inside
@@ -54,7 +54,7 @@ To build and open the Mac app instead:
 
 ```bash
 make -C apps/desktop app
-open apps/desktop/build/Pod.app
+open apps/desktop/build/Agentwhistle.app
 ```
 
 The Mac app starts the daemon by itself when it is not running and pairs automatically. Run
@@ -72,15 +72,15 @@ the port with `5273`.
 
 ## Phone access over Tailscale
 
-Showcaller listens on loopback only. To reach it from your phone:
+Agentwhistle listens on loopback only. To reach it from your phone:
 
-1. Open Settings, Remote access, and turn on "Reachable over Tailscale". Showcaller then also listens on
+1. Open Settings, Remote access, and turn on "Reachable over Tailscale". Agentwhistle then also listens on
    this Mac's Tailscale address, and nowhere else.
 2. Scan the QR code with the phone camera, or open the Tailscale link it shows. The phone must be on
    the same tailnet, which on Android and iPhone means the Tailscale app, signed in and connected.
    Without it, the only way in is the same Wi-Fi as the Mac with "Reachable on the local network" on.
 3. On an iPhone or iPad, tap the host name at the top of the page, choose "Add to Home Screen" and
-   follow the three steps. The icon opens Showcaller already paired. While those steps are on screen the
+   follow the three steps. The icon opens Agentwhistle already paired. While those steps are on screen the
    page address carries the pairing link, so do not share the page from that screen.
 
 There is no cloud relay. Traffic goes from the phone to the Mac inside your tailnet, which encrypts
@@ -95,14 +95,14 @@ certificate in front of the daemon, on a name only your tailnet resolves:
 1. In the Tailscale admin console, open DNS and turn on MagicDNS, then HTTPS Certificates.
 2. On this Mac, run `tailscale serve --bg 7717`. On a Mac App Store install the command lives at
    `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Use `tailscale serve reset` to undo it.
-3. Showcaller notices within half a minute and puts `https://<this-mac>.<tailnet>.ts.net` at the top of the
+3. Agentwhistle notices within half a minute and puts `https://<this-mac>.<tailnet>.ts.net` at the top of the
    pairing links and into the QR code. Nothing is exposed to the internet: that is `tailscale funnel`,
-   which Showcaller never asks for.
+   which Agentwhistle never asks for.
 
-On that address an Android phone can install Showcaller: tap the host name at the top of the page and press
-"Install Showcaller". The installed app is part of Chrome's profile and shares the pairing with the tab it
+On that address an Android phone can install Agentwhistle: tap the host name at the top of the page and press
+"Install Agentwhistle". The installed app is part of Chrome's profile and shares the pairing with the tab it
 came from, so it opens paired and there is nothing to carry in the address. Push notifications then
-work with the app closed, over the same Web Push an iPhone gets when it installs Showcaller this way. The
+work with the app closed, over the same Web Push an iPhone gets when it installs Agentwhistle this way. The
 native AntigravityRemote app is a separate thing and uses Apple's own push instead.
 
 A scheme change makes a new browser origin, so the pairing of each device is stored once per address.
@@ -131,7 +131,7 @@ Every phone and every browser pairs one more time when it moves from the http li
   script (for example `npm install`) and a list of files to copy (for example `.env`) prepare each
   new worktree.
 - Permission prompts, questions from the agent and plan approvals show up as cards in the chat and as
-  "Waiting for reply" in every list. The default permission mode is "Ask". Showcaller never turns on bypass
+  "Waiting for reply" in every list. The default permission mode is "Ask". Agentwhistle never turns on bypass
   by itself.
 - Send while the agent is working: the message is queued for when the turn ends, or use "Now" to
   stop the turn and start on your message at once. Stop interrupts the turn and keeps the queue.
@@ -158,7 +158,7 @@ Every phone and every browser pairs one more time when it moves from the http li
 - A project can name a check command (for example `npm test`). It runs in the session's workspace
   after every finished turn, and the session bar shows a green or red pill with the output. "Run
   check" in the session menu runs it on demand.
-- Before every turn that starts with uncommitted changes, Showcaller copies those files aside. "Checkpoints"
+- Before every turn that starts with uncommitted changes, Agentwhistle copies those files aside. "Checkpoints"
   in the session menu lists them and puts them back. Only files are restored; commits, branches and
   the conversation stay as they are.
 - Saved prompts live on the project and appear next to the composer's plus button. Picking one puts
@@ -170,33 +170,33 @@ Every phone and every browser pairs one more time when it moves from the http li
 
 ## Antigravity
 
-Antigravity has no command line or API for its agent: the agent lives inside the desktop app. Showcaller
+Antigravity has no command line or API for its agent: the agent lives inside the desktop app. Agentwhistle
 therefore does not run it. It reads what the app writes to disk and drives the app itself, the way
 a person would, so the agent keeps the full harness of the desktop app.
 
-- Conversations of the last two weeks appear as sessions with an orbit mark, under the Showcaller project
-  whose folder they work in. A folder Showcaller does not know yet is added as a project. Conversations
+- Conversations of the last two weeks appear as sessions with an orbit mark, under the Agentwhistle project
+  whose folder they work in. A folder Agentwhistle does not know yet is added as a project. Conversations
   outside any folder go under Chats. Subagent conversations are not listed; they count into the
   "+N" badge of their parent.
 - The sidebar and the inbox show the same phases as for Claude Code: working, waiting for your
   answer, done and unread, failed. A question the agent asks shows up as a card and can be answered
-  from Showcaller, including from the phone.
+  from Agentwhistle, including from the phone.
 - Opening a conversation loads its transcript: your messages, the agent's thinking and answers,
   every tool call with its output. Live conversations stay in step with the app.
 - Sending a message, stopping, retrying a failed turn, "Send now" on a queued message, and the
-  model pick in the composer all go to the running app. Showcaller's own queue shows what the app has
+  model pick in the composer all go to the running app. Agentwhistle's own queue shows what the app has
   queued. The app has to be running for these; reading works without it.
 - "Open in Antigravity" in the session menu shows the conversation in the app.
 - New sessions: the "New session" dialog offers Antigravity as the agent once its data folder is on
   this Mac. The project folder has to be open in Antigravity as a project already.
-- Deleting such a session in Showcaller only forgets it here. The conversation stays in the app.
+- Deleting such a session in Agentwhistle only forgets it here. The conversation stays in the app.
 - The mirror can be turned off in Settings, General. Mirrored sessions are removed then and come
   back when it is turned on again.
 
-What Showcaller reads: `~/.gemini/antigravity/conversation_summaries.db` (read-only), the transcript files
+What Agentwhistle reads: `~/.gemini/antigravity/conversation_summaries.db` (read-only), the transcript files
 under `~/.gemini/antigravity/brain/<conversation>/.system_generated/logs`, the per-conversation
-annotations, and the project configs under `~/.gemini/config/projects`. Showcaller never writes to any of
-them. What Showcaller drives: the app window over the DevTools protocol the app has open on loopback, and
+annotations, and the project configs under `~/.gemini/config/projects`. Agentwhistle never writes to any of
+them. What Agentwhistle drives: the app window over the DevTools protocol the app has open on loopback, and
 a few calls of the app's own language server (mark as read, pin, archive, retry). These are private
 interfaces of the app and can change with an update of Antigravity.
 
@@ -252,7 +252,7 @@ own push service.
 Settings, Notifications, "Push notifications on this device" subscribes the phone through its
 browser's push service (Apple's or Google's). The daemon then sends a push when a session waits for
 a reply, finished or failed, under the same event switches as the webhook, and a tap on it opens that
-session. On iPhone and iPad this works for the Home Screen app only, so install Showcaller first.
+session. On iPhone and iPad this works for the Home Screen app only, so install Agentwhistle first.
 
 What leaves the machine is the title and one short line, with file paths, the pairing token and
 email addresses removed, encrypted for that one device as the Web Push protocol requires. The push
@@ -262,20 +262,20 @@ other state. A test button in the settings sends one to every subscribed device.
 ## Data and privacy
 
 Everything stays on your machine under `~/.agent-pod`: the pairing token, settings, the list of
-projects and sessions, Showcaller's copy of the transcripts, the checkpoint copies of changed files, and
-worktrees. Claude Code keeps its own conversation files under `~/.claude` as usual, and Showcaller never
-deletes them. Showcaller sends nothing anywhere except what Claude Code itself sends to Anthropic, the
+projects and sessions, Agentwhistle's copy of the transcripts, the checkpoint copies of changed files, and
+worktrees. Claude Code keeps its own conversation files under `~/.claude` as usual, and Agentwhistle never
+deletes them. Agentwhistle sends nothing anywhere except what Claude Code itself sends to Anthropic, the
 optional webhook you configure, and the push notifications you subscribe a phone to.
 
 Versions before January 2027 could write a transcript file out of order. The daemon sorts such files
 once, in the background after it starts, and keeps every original untouched in
-`~/.agent-pod/transcripts-backup`, one file per repaired session. Showcaller never deletes these backups, not
+`~/.agent-pod/transcripts-backup`, one file per repaired session. Agentwhistle never deletes these backups, not
 even when you delete the session. Keep the folder for 30 days after the repair. If your older chats
 look right by then, delete the whole folder by hand.
 
 Dictation is the one part that leaves the machine without Claude Code: the microphone button uses
 the browser's speech recognition, so Safari and Chrome hand that audio to Apple's or Google's
-service, the same one the on-screen keyboard's microphone uses. Nothing is recorded by Showcaller, and the
+service, the same one the on-screen keyboard's microphone uses. Nothing is recorded by Agentwhistle, and the
 button is absent where the browser has no recognizer.
 
 The theme setting has a "System" choice that follows the appearance of each device the page is open
@@ -285,7 +285,7 @@ Read `docs/SECURITY.md` before turning on remote access.
 
 ## A note on accounts
 
-Showcaller uses your own Claude Code installation and login on your own machine. It is a personal tool. If
+Agentwhistle uses your own Claude Code installation and login on your own machine. It is a personal tool. If
 you ever plan to distribute something built on the Agent SDK to other people, read Anthropic's terms
 first: products for third parties are expected to use API keys, not claude.ai logins.
 

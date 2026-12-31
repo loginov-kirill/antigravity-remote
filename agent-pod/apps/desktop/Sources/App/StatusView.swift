@@ -5,7 +5,7 @@ import AppKit
 final class StatusView: NSView {
     var onRetry: (() -> Void)?
 
-    private let dots = BrandDotsView()
+    private let mark = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
@@ -47,14 +47,20 @@ final class StatusView: NSView {
         retryButton.target = self
         retryButton.action = #selector(retry(_:))
 
+        mark.image = NSApp.applicationIconImage
+        mark.imageScaling = .scaleProportionallyUpOrDown
+        mark.setAccessibilityElement(false)
+        mark.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 84).isActive = true
+
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [dots, titleLabel, messageLabel, spinner, logLabel, retryButton] as [NSView] {
+        for view in [mark, titleLabel, messageLabel, spinner, logLabel, retryButton] as [NSView] {
             stack.addArrangedSubview(view)
         }
-        stack.setCustomSpacing(18, after: dots)
+        stack.setCustomSpacing(18, after: mark)
         stack.setCustomSpacing(14, after: messageLabel)
         stack.setCustomSpacing(18, after: logLabel)
         addSubview(stack)

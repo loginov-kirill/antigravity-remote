@@ -28,7 +28,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The name people read. tests/test_product_name.py keeps it equal to the apps.
-PRODUCT_NAME="Showcaller"
+PRODUCT_NAME="Agentwhistle"
 PROJECT="$REPO_ROOT/antigravity-watch/AntigravityWatch.xcodeproj"
 SCHEME="AntigravityRemote"
 APP_NAME="AntigravityRemote.app"

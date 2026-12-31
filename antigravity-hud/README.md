@@ -1,6 +1,6 @@
-# Showcaller Notch & Bridge Server (macOS)
+# Agentwhistle Notch & Bridge Server (macOS)
 
-Native, ultra-lightweight macOS Mission Control (`Swift` + `SwiftUI` + `AppKit` + `SQLite3` + `CryptoKit`) that docks directly into the MacBook Notch / Menu Bar (or any screen edge) and acts as the encrypted local + internet bridge for **Showcaller** on iPhone and Apple Watch.
+Native, ultra-lightweight macOS Mission Control (`Swift` + `SwiftUI` + `AppKit` + `SQLite3` + `CryptoKit`) that docks directly into the MacBook Notch / Menu Bar (or any screen edge) and acts as the encrypted local + internet bridge for **Agentwhistle** on iPhone and Apple Watch.
 
 ---
 
@@ -10,7 +10,7 @@ Native, ultra-lightweight macOS Mission Control (`Swift` + `SwiftUI` + `AppKit` 
   - Docks a pixel-aligned 3-status counter (`Running` · `Waiting for Input` · `Completed`) into the 38pt MacBook Notch / Menu-Bar band or any screen edge (`Top`, `Left`, `Right`, `Bottom`, or `Floating` non-activating `NSPanel`).
   - Clicking a status counter cycles directly to the corresponding Google Antigravity window; hovering unfolds the full interactive drawer without stealing keyboard focus.
 - **Claude Code Chats Open in the Cockpit**:
-  - Clicking a Claude Code chat asks the local cockpit daemon (`127.0.0.1:7717`) for it and shows it in `Pod.app` over an `agentpod://session/<id>` link. Without the cockpit, or for a chat it does not have, it falls back to Claude Desktop or `claude --resume` in Terminal, but never resumes a session that is still working.
+  - Clicking a Claude Code chat asks the local cockpit daemon (`127.0.0.1:7717`) for it and shows it in `Agentwhistle.app` over an `agentpod://session/<id>` link. Without the cockpit, or for a chat it does not have, it falls back to Claude Desktop or `claude --resume` in Terminal, but never resumes a session that is still working.
   - `defaults write com.solotounicorn.AntigravityHUD openClaudeChatsInPodV1 -bool false` turns the cockpit step off.
   - Sessions started from the phone run detached and survive a notch app restart. One that sat idle for 15 minutes is asked to quit, and killed after 10 more seconds if it does not.
   - **Open Cockpit** in the menu and in the drawer brings the cockpit forward. New chats, accounts, quotas and automations live there, not in the notch app.

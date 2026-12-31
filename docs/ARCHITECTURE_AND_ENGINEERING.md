@@ -1,6 +1,6 @@
 # Architecture & Systems Engineering Deep Dive
 
-**Showcaller** was built from daily heavy usage orchestrating 10+ parallel autonomous coding agents in **Google Antigravity**. While web-based QR dashboards work for occasional glances, steering multi-agent workflows away from your desk demands sub-second native responsiveness, zero-QR cellular reconnects, Lock Screen Live Activities, Apple Watch haptics, and zero desktop CPU overhead.
+**Agentwhistle** was built from daily heavy usage orchestrating 10+ parallel autonomous coding agents in **Google Antigravity**. While web-based QR dashboards work for occasional glances, steering multi-agent workflows away from your desk demands sub-second native responsiveness, zero-QR cellular reconnects, Lock Screen Live Activities, Apple Watch haptics, and zero desktop CPU overhead.
 
 Below is an overview of the core architecture and key systems-engineering challenges solved across macOS, iOS, and watchOS.
 

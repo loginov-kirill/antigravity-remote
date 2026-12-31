@@ -17,7 +17,7 @@ const older =
   current[0] < MIN_NODE[0] || (current[0] === MIN_NODE[0] && current[1] < MIN_NODE[1]);
 if (older) {
   console.warn(
-    `\n  Showcaller needs Node 22.5 or newer. This is Node ${process.versions.node}.\n` +
+    `\n  Agentwhistle needs Node 22.5 or newer. This is Node ${process.versions.node}.\n` +
       '  Install a newer one (nvm install 22, or https://nodejs.org) and run npm install again.\n',
   );
 }

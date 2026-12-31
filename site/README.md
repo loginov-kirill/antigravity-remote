@@ -1,6 +1,6 @@
 # Landing page
 
-The public page for Showcaller. Plain static HTML and CSS, no build step, no npm, no
+The public page for Agentwhistle. Plain static HTML and CSS, no build step, no npm, no
 external fonts or CDNs. It renders correctly with the network off.
 
 ```

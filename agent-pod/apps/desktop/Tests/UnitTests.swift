@@ -28,6 +28,8 @@ private func testProductName() throws {
     for key in ["CFBundleDisplayName", "CFBundleName"] {
         Check.equal(plist?[key] as? String, ProductName.display, "\(key) in Info.template.plist")
     }
+    let makefile = try String(contentsOf: template.deletingLastPathComponent().appendingPathComponent("Makefile"), encoding: .utf8)
+    Check.equal(makefile.contains("\nBUNDLE_NAME := \(ProductName.display)\n"), true, "BUNDLE_NAME in the Makefile")
 }
 
 @MainActor

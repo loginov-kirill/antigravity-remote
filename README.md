@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="docs/assets/app-icon.png" alt="Showcaller Icon" width="128" height="128" />
+  <img src="docs/assets/app-icon.png" alt="Agentwhistle Icon" width="128" height="128" />
 
-  <h1>Showcaller</h1>
+  <h1>Agentwhistle</h1>
   <p><strong>Native iOS, Apple Watch, Dynamic Island &amp; macOS Notch Mission Control for Google Antigravity and Claude Code</strong></p>
 
   <p>
@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="#why-showcaller">Why We Built This</a> ·
+    <a href="#why-agentwhistle">Why We Built This</a> ·
     <a href="#native-screenshots">Screenshots</a> ·
     <a href="#architecture--security">Architecture &amp; Zero-QR Crypto</a> ·
     <a href="#quick-start">Quick Start</a> ·
@@ -20,9 +20,9 @@
   </p>
 </div>
 
-> Showcaller used to be called Antigravity Remote. Folders, Xcode targets, bundle identifiers, app
+> Agentwhistle used to be called Antigravity Remote. Folders, Xcode targets, bundle identifiers, app
 > files and this repository keep their old names, because installed apps, their permissions and their
-> saved settings are tied to them. `antigravity-hud` is Showcaller Notch, the app in the notch of the
+> saved settings are tied to them. `antigravity-hud` is Agentwhistle Notch, the app in the notch of the
 > Mac. `antigravity-watch` holds the iPhone and Watch apps. `agent-pod` is the cockpit, a window on
 > the Mac and a web page on the phone.
 
@@ -39,15 +39,15 @@
 
 ---
 
-## Why Showcaller?
+## Why Agentwhistle?
 
 When you orchestrate **10+ parallel autonomous coding agents** in **Google Antigravity** (`Gemini 4 Carbon`, `Neon`, `Helium`, `/goal`, and subagent swarms) and in **Claude Code**, your bottleneck shifts from writing code to **human-in-the-loop steering away from your desk**: answering `ask_question` prompts, approving tool permissions and plans, reviewing diffs, unblocking terminal errors, and checking localhost dev previews on the go.
 
 Browser-based QR remote dashboards break down in real daily mobile usage: mobile Safari tabs get evicted in the background, Cloudflare Quick Tunnel URLs rotate whenever your Mac wakes from sleep, and web wrappers lack Lock Screen Live Activities, Apple Watch haptics, iOS Share Sheet routing, and 120Hz native scrolling.
 
-**Showcaller** is a **100% native Swift / SwiftUI / AppKit / WidgetKit / ActivityKit / WatchKit** companion ecosystem (~86,000 LOC of Swift, zero Electron, no third-party relay carrying your prompts):
+**Agentwhistle** is a **100% native Swift / SwiftUI / AppKit / WidgetKit / ActivityKit / WatchKit** companion ecosystem (~86,000 LOC of Swift, zero Electron, no third-party relay carrying your prompts):
 
-| Capability | Web QR Remote Dashboard | **Showcaller (Native Suite)** |
+| Capability | Web QR Remote Dashboard | **Agentwhistle (Native Suite)** |
 | :--- | :---: | :---: |
 | **UI Runtime** | Mobile browser tab | **100% Native SwiftUI (`120Hz` ProMotion)** |
 | **Cellular Reconnect After Mac Wake** | Re-scan QR when tunnel URL rotates | **Automatic (`AES-256-GCM` Zero-QR Rendezvous)** |
@@ -187,4 +187,4 @@ make pod-pair   # prints the pairing link (it carries a secret token, treat it l
 
 Released under the [MIT License](LICENSE). Built by [Kirill Loginov](https://solotounicorn.com) ([@solotounicorn](https://x.com/solotounicorn)).
 
-*Disclaimer: Showcaller is an independent, community-built open-source companion project and is not affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.*
+*Disclaimer: Agentwhistle is an independent, community-built open-source companion project and is not affiliated with, sponsored by, or endorsed by Google LLC or Google DeepMind.*
