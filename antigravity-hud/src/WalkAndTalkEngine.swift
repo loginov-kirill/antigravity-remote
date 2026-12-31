@@ -1712,10 +1712,11 @@ final class WalkAndTalkEngine: ObservableObject {
                     skip: false
                 )
                 if isClaude {
-                    _ = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                    _ = await ClaudeCodeMonitor.shared.answerPendingQuestion(
                         chatId: targetChatId,
                         answers: [answerItem],
-                        action: "submit"
+                        action: "submit",
+                        questionId: stream.pendingQuestions.first?["questionId"] as? String
                     )
                 } else {
                     _ = await monitor.answerPendingQuestion(
@@ -1783,7 +1784,7 @@ final class WalkAndTalkEngine: ObservableObject {
             let targetChatId = resolveTargetChatId(suggestedChatId: action.chatId, projectName: action.projectName, preferWaiting: false)
             guard !targetChatId.isEmpty else { return }
             if ClaudeCodeMonitor.isClaudeChatId(targetChatId) {
-                _ = ClaudeCodeMonitor.shared.stopConversation(chatId: targetChatId)
+                _ = await ClaudeCodeMonitor.shared.stopConversation(chatId: targetChatId)
             } else {
                 _ = await monitor.stopConversation(conversationId: targetChatId, projectId: action.projectId)
             }

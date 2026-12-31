@@ -2860,7 +2860,7 @@ struct ChatCardView: View {
             if isCloud {
                 _ = await cloudMonitor.stopConversation(rawChatId: rawId)
             } else if isClaude {
-                _ = ClaudeCodeMonitor.shared.stopConversation(chatId: chatId)
+                _ = await ClaudeCodeMonitor.shared.stopConversation(chatId: chatId)
             } else {
                 _ = await monitor.stopConversation(conversationId: chatId, projectId: projectId)
             }
@@ -2979,7 +2979,7 @@ struct ChatCardView: View {
                     questionId: questionId
                 )
             } else if isClaude {
-                res = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                res = await ClaudeCodeMonitor.shared.answerPendingQuestion(
                     chatId: chatId,
                     answers: [.init(optionIndices: [index], writeIn: "", skip: false)],
                     action: "submit",
@@ -3050,7 +3050,7 @@ struct ChatCardView: View {
                 }
             } else if isClaude {
                 if hasStructuredQuestion {
-                    let ans = ClaudeCodeMonitor.shared.answerPendingQuestion(
+                    let ans = await ClaudeCodeMonitor.shared.answerPendingQuestion(
                         chatId: chatId,
                         answers: [.init(optionIndices: [], writeIn: trimmed, skip: false)],
                         action: "submit",
@@ -3058,7 +3058,7 @@ struct ChatCardView: View {
                     )
                     ok = ans.ok
                     errMsg = ans.error
-                    refused = ans.code != nil
+                    refused = !ans.ok && !ans.allowsMessageInstead
                 }
                 if !ok && !refused {
                     let sendRes = await ClaudeCodeMonitor.shared.sendMessageToConversation(

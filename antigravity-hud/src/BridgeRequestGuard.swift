@@ -21,8 +21,8 @@ enum BridgeRequestSignature {
 /// Remembers recent `Idempotency-Key` values, so a send that the phone repeats over another route
 /// runs once and every copy gets the first result, even while the first is still running.
 ///
-/// Only successful results are kept. After a failure the same key runs again, because that is what
-/// the Retry button is for. The memory does not survive a HUD restart, and the cloud bridge keeps its
+/// Successful results are kept, and so are the ones that say the message may have arrived anyway.
+/// After any other failure the same key runs again, because that is what the Retry button is for. The memory does not survive a HUD restart, and the cloud bridge keeps its
 /// own: a message that reached both runtimes cannot be recognized here.
 struct IdempotencyLedger<Response> {
     enum Admission {
@@ -96,6 +96,17 @@ struct IdempotencyLedger<Response> {
             }
         }
         return entry.waiters
+    }
+
+    /// Field of a failed answer when nobody can say whether the message got through. Running such a
+    /// request again for a repeat over another route could send it twice.
+    static var mayHaveArrivedField: String { "mayHaveArrived" }
+
+    /// Whether a repeat gets this answer instead of a second run.
+    static func isSettled(status: Int, body: Data) -> Bool {
+        if isSuccess(status: status, body: body) { return true }
+        let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        return (object?[mayHaveArrivedField] as? Bool) == true
     }
 
     /// `{"ok": false}` with status 200 is a failure too.

@@ -662,3 +662,12 @@
   - Test `QuestionApproval.approve` against every option list the bridges can emit. The file access prompt offers "Allow directory access" next to "Allow once", which looked like two rival answers and removed the Approve button.
   - The runtime that showed a question travels in the notification (`shownOnCloud`). After a cold launch the app has not learned its runtime yet, so a cloud question goes straight to the cloud address.
   - A message pinned to one runtime always shows why, and "Send to cloud" is a new action with a new key. If the cloud never got it, the first pin and key come back.
+
+## 64. One Writer Per Claude Conversation, Also Across The HUD And Pod (`PodSessionCore.swift`, `PodLive.swift`, `ClaudeCodeMonitor.swift`, `BridgeRequestGuard.swift`)
+- **Symptom:** Answering a chat from the phone while Pod had it open started a second `claude --resume` on the same session id. Both processes append to one transcript and neither sees the turns of the other.
+- **Rules for Future Changes:**
+  - Everything that writes to a Claude chat asks `PodOwnership.route` first, and the status shown for a chat comes from that same owner.
+  - An idle `claude` process owns its session too. Its marker in `~/.claude/sessions` counts when the process started before the marker was last written, otherwise the pid was reused.
+  - A bridge answer of 504 makes the phone try its next route with the same `Idempotency-Key`. A send that may have arrived is therefore answered with 500 plus `mayHaveArrived`, and the ledger replays it.
+  - `URLSessionWebSocketTask` drops the connection on a frame above 1 MB by default, and Pod's first frame carries its whole state. Raise `maximumMessageSize` on every new client.
+  - Pod refuses bodies with unknown fields. `tests/fixtures/pod_request_bodies.json` is checked by both suites, and `make -C antigravity-hud pod-e2e` runs the real client against a second daemon.

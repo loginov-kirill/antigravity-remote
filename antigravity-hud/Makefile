@@ -21,7 +21,7 @@ SRCS = $(wildcard src/*.swift)
 # Pure-logic test runner. It compiles only the sources under test plus the test files, so it
 # builds in seconds, needs no Xcode project and no network, and never links the UI or SQLite.
 TEST_SRCS = $(wildcard tests/*.swift)
-TEST_UNDER_TEST = src/DerivationCore.swift src/AssistantTurn.swift src/DesktopLabelScript.swift src/PairingPage.swift src/BridgeRequestGuard.swift src/PodLinkCore.swift src/ClaudeSessionSupervisor.swift
+TEST_UNDER_TEST = src/DerivationCore.swift src/AssistantTurn.swift src/DesktopLabelScript.swift src/PairingPage.swift src/BridgeRequestGuard.swift src/PodLinkCore.swift src/PodSessionCore.swift src/ClaudeSessionSupervisor.swift
 TEST_BIN = $(BIN_DIR)/agy-logic-tests
 # No -O: the suite is about behaviour, and -Onone keeps the compile under a few seconds.
 TEST_FLAGS = -swift-version 5 -target arm64-apple-macosx14.0 $(SDK_FLAG)
@@ -64,6 +64,22 @@ $(SESSION_HARNESS_BIN): src/ClaudeSessionSupervisor.swift tools/session_supervis
 		src/ClaudeSessionSupervisor.swift tools/session_supervisor_harness.swift -o $(SESSION_HARNESS_BIN)
 
 session-harness: $(SESSION_HARNESS_BIN)
+
+# Not part of `make test`: starts a second Pod daemon with its own home and port, needs `npm ci` in
+# agent-pod. The harness runs inside a bundle so that App Transport Security applies as in the HUD.
+POD_HARNESS_APP = $(BIN_DIR)/PodForwardHarness.app
+POD_HARNESS_BIN = $(POD_HARNESS_APP)/Contents/MacOS/AntigravityHUD
+POD_HARNESS_SRCS = src/DerivationCore.swift src/ClaudeSessionSupervisor.swift src/PodLink.swift src/PodLinkCore.swift src/PodSessionCore.swift src/PodLive.swift tests/TestHarness.swift tools/pod_forward_harness.swift
+
+$(POD_HARNESS_BIN): $(POD_HARNESS_SRCS) Info.plist
+	@mkdir -p $(dir $(POD_HARNESS_BIN))
+	@cp Info.plist $(POD_HARNESS_APP)/Contents/Info.plist
+	@/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.antigravity.pod-forward-harness" $(POD_HARNESS_APP)/Contents/Info.plist
+	SDKROOT= $(SWIFTC) $(TEST_FLAGS) -parse-as-library -framework Cocoa $(POD_HARNESS_SRCS) -o $(POD_HARNESS_BIN)
+
+pod-e2e: $(POD_HARNESS_BIN)
+	node tools/pod_forward_e2e.mjs $(POD_HARNESS_BIN)
+	node tools/pod_forward_e2e.mjs $(POD_HARNESS_BIN) -forwardClaudeChatsToPodV1 "<false/>"
 
 run: $(TARGET)
 	@pkill -x AntigravityHUD 2>/dev/null || true
@@ -111,4 +127,4 @@ restart: install
 		open /Applications/AntigravityHUD.app; \
 	fi
 
-.PHONY: all test session-harness run clean install restart
+.PHONY: all test session-harness pod-e2e run clean install restart

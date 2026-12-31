@@ -2,6 +2,32 @@ import Foundation
 import AppKit
 import Darwin
 
+/// Outcome of sending a message into a chat.
+struct ChatSendResult {
+    let ok: Bool
+    let error: String?
+    /// Nobody can say whether the message got through, so a repeat must not run it again.
+    var mayHaveArrived = false
+}
+
+extension ChatSendResult {
+    init(_ res: (ok: Bool, error: String?)) {
+        self.init(ok: res.ok, error: res.error)
+    }
+
+    init(_ outcome: PodForwardOutcome) {
+        self.init(ok: outcome.ok, error: outcome.error, mayHaveArrived: outcome.mayHaveArrived)
+    }
+}
+
+extension PodForwarder {
+    static let live = PodForwarder(
+        live: .shared,
+        hudIsLive: { ClaudeCodeRuntime.shared.hasLiveProcess(rawSessionId: $0) },
+        isOpenSomewhere: { PodLink.hasOpenProcess(claudeSessionId: $0) }
+    )
+}
+
 /// Unified monitor & session store for all local Claude Code sessions on macOS:
 /// 1. Live warm sessions spawned or resumed by `ClaudeCodeRuntime` (from iPhone, Watch, Mac HUD, Voice, or Web)
 /// 2. CLI & Agent SDK transcripts in `~/.claude/projects/<slug>/<sessionUuid>.jsonl`
@@ -125,6 +151,9 @@ final class ClaudeCodeMonitor: ObservableObject {
     func start() {
         guard pollTimer == nil else { return }
         importLegacyPodArchivedSessionsOnce()
+        PodLive.shared.start { [weak self] in
+            Task { @MainActor in self?.triggerImmediateRefresh() }
+        }
         scan()
         let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.scan() }
@@ -142,6 +171,7 @@ final class ClaudeCodeMonitor: ObservableObject {
     func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
+        PodLive.shared.stop()
     }
 
     private func importLegacyPodArchivedSessionsOnce() {
@@ -210,7 +240,9 @@ final class ClaudeCodeMonitor: ObservableObject {
         let cliExists = ClaudeCodeRuntime.findClaudeExecutable() != nil
         isAvailable = cliExists || snapshot.rootExists || snapshot.transcriptsRootExists
 
-        let liveRuntimeMap = ClaudeCodeRuntime.shared.liveSnapshots()
+        let live = liveChats()
+        let liveRuntimeMap = live.snapshots
+        let podChats = PodLive.shared.lastKnown
         var mergedMap: [String: MergedClaudeRecord] = [:]
         var localMap: [String: String] = [:]
 
@@ -225,8 +257,10 @@ final class ClaudeCodeMonitor: ObservableObject {
                 title: tr.title,
                 cwd: tr.cwd,
                 // Sessions this HUD spawned (phone, Walk & Talk, handoffs) are the person's even though
-                // they also come in through the SDK; only unknown SDK spawners count as agent-launched.
-                isAutomation: tr.isAutomation || (tr.isAgentLaunched && liveRuntimeMap[tr.sessionId] == nil),
+                // they also come in through the SDK, and so are the ones started by hand in Pod; only
+                // unknown SDK spawners count as agent-launched.
+                isAutomation: tr.isAutomation || (tr.isAgentLaunched && liveRuntimeMap[tr.sessionId] == nil
+                    && podChats.session(claudeSessionId: tr.sessionId)?.isAutomation != false),
                 isDesktopArchived: false,
                 stepCount: tr.stepCount,
                 startedAt: tr.startedAt,
@@ -331,7 +365,8 @@ final class ClaudeCodeMonitor: ObservableObject {
                 if existing.title == "Claude Code session" && !liveSnap.titleHint.isEmpty {
                     existing.title = liveSnap.titleHint
                 }
-                if let finished = liveSnap.finishedTurnAt {
+                // A question asked after the chat was dismissed brings it back.
+                if let finished = liveSnap.finishedTurnAt ?? liveSnap.waitingSince {
                     existing.lastTurnEdgeAtMs = max(existing.lastTurnEdgeAtMs, finished.timeIntervalSince1970 * 1000.0)
                 }
                 mergedMap[cid] = existing
@@ -374,7 +409,8 @@ final class ClaudeCodeMonitor: ObservableObject {
         for rec in mergedMap.values {
             if deletedIds.contains(rec.chatId) || isRecordArchived(rec) { continue }
             let liveRuntime = liveRuntimeMap[rec.rawSessionId]
-            guard let phase = resolvePhase(rec, liveRuntime: liveRuntime, now: now, holdSeconds: holdSeconds) else {
+            let podSession = live.podSessions[rec.rawSessionId]
+            guard let phase = resolvePhase(rec, liveRuntime: liveRuntime, podSession: podSession, now: now, holdSeconds: holdSeconds) else {
                 continue
             }
             let dismissedKey = rec.desktopLocalId ?? rec.chatId
@@ -422,6 +458,7 @@ final class ClaudeCodeMonitor: ObservableObject {
     private func resolvePhase(
         _ rec: MergedClaudeRecord,
         liveRuntime: ClaudeCodeRuntime.LiveSessionSnapshot?,
+        podSession: PodSession?,
         now: Date,
         holdSeconds: Int
     ) -> ChatPhase? {
@@ -446,6 +483,12 @@ final class ClaudeCodeMonitor: ObservableObject {
                     return .completed(finishedAt: finished)
                 }
             }
+        }
+
+        // Pod's word is final for its chats: the guesses below would call a turn that was stopped, or
+        // a result that was already read, running or unread again.
+        if let podSession, !PodMirror.transcriptMovedOn(session: podSession, transcriptModifiedAt: rec.lastModifiedAt) {
+            return nil
         }
 
         // Reattach reconciliation: a session closed out after a HUD restart still owes its
@@ -659,6 +702,69 @@ final class ClaudeCodeMonitor: ObservableObject {
         return chat
     }
 
+    // MARK: - Chats Owned By Pod
+
+    /// Live state of every chat that has some, from its one owner: the HUD's runtime or Pod.
+    /// `podSessions` holds all chats Pod speaks for, also the quiet ones.
+    private func liveChats() -> (snapshots: [String: ClaudeCodeRuntime.LiveSessionSnapshot], podSessions: [String: PodSession]) {
+        var snapshots = ClaudeCodeRuntime.shared.liveSnapshots()
+        guard let pod = PodLive.shared.current else { return (snapshots, [:]) }
+        var owned: [String: PodSession] = [:]
+        for rawId in pod.claudeSessionIds {
+            guard let session = podOwned(rawId, in: pod, hudKnowsIt: snapshots[rawId] != nil) else { continue }
+            owned[rawId] = session
+            snapshots[rawId] = Self.snapshot(of: session, in: pod)
+        }
+        return (snapshots, owned)
+    }
+
+    private func liveSnapshot(rawSessionId: String) -> ClaudeCodeRuntime.LiveSessionSnapshot? {
+        let own = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: rawSessionId)
+        guard let pod = PodLive.shared.current,
+              let session = podOwned(rawSessionId, in: pod, hudKnowsIt: own != nil) else { return own }
+        return Self.snapshot(of: session, in: pod)
+    }
+
+    /// The same rule that decides where a reply goes, so the status always comes from the writer.
+    private func podOwned(_ rawId: String, in pod: PodMirror, hudKnowsIt: Bool) -> PodSession? {
+        guard let session = pod.session(claudeSessionId: rawId) else { return nil }
+        let hudIsLive = hudKnowsIt && ClaudeCodeRuntime.shared.hasLiveProcess(rawSessionId: rawId)
+        let route = PodOwnership.route(reach: .reachable(session.phase), hudIsLive: hudIsLive, otherProcessIsLive: false)
+        return route == .pod ? session : nil
+    }
+
+    /// `nil` for a chat with nothing going on, which then reads like any other finished conversation.
+    private static func snapshot(of session: PodSession, in pod: PodMirror) -> ClaudeCodeRuntime.LiveSessionSnapshot? {
+        let display = pod.display(of: session)
+        guard !display.isQuiet || !session.queue.isEmpty else { return nil }
+        let request = display.isWaiting ? pod.openRequests(of: session).first : nil
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return ClaudeCodeRuntime.LiveSessionSnapshot(
+            rawSessionId: session.claudeSessionId,
+            cwd: pod.workspacePath(of: session),
+            titleHint: session.title,
+            isRunningTurn: display.isRunning,
+            isWaitingForUser: display.isWaiting,
+            currentAction: session.activity.isEmpty ? "Working..." : session.activity,
+            liveThinking: "",
+            liveTools: [],
+            activeSubagents: session.subagentCount,
+            streamingAssistantText: "",
+            optimisticMessages: [],
+            queuedMessages: session.queue.map {
+                .init(id: $0.id, text: $0.text, attachmentPaths: [], timestamp: iso.string(from: $0.createdAt))
+            },
+            pendingQuestions: request?.bridgeQuestions ?? [],
+            pendingSummaryText: request?.summaryText,
+            errorText: display.errorText,
+            startedAt: session.lastStartedAt ?? session.updatedAt,
+            lastActivityAt: session.updatedAt,
+            finishedTurnAt: display.finishedAt,
+            waitingSince: request?.createdAt
+        )
+    }
+
     // MARK: - Unified Feed Queries (Used by AntigravityMonitor & WatchBridgeServer)
 
     func fetchIdleChats(includeAutomations: Bool = true) -> [(chat: ChatActivity, isAutomation: Bool)] {
@@ -679,7 +785,7 @@ final class ClaudeCodeMonitor: ObservableObject {
                 return (updated, entry.isAutomation)
             }
         } else {
-            let liveMap = ClaudeCodeRuntime.shared.liveSnapshots()
+            let liveMap = liveChats().snapshots
             var out: [(chat: ChatActivity, isAutomation: Bool)] = []
             out.reserveCapacity(indexedByChatId.count)
 
@@ -728,7 +834,7 @@ final class ClaudeCodeMonitor: ObservableObject {
     }
 
     func fetchArchivedChats() -> [ChatActivity] {
-        let liveMap = ClaudeCodeRuntime.shared.liveSnapshots()
+        let liveMap = liveChats().snapshots
         var out: [ChatActivity] = []
         for rec in indexedByChatId.values where !deletedIds.contains(rec.chatId) && isRecordArchived(rec) {
             var chat = makeActivity(
@@ -758,7 +864,7 @@ final class ClaudeCodeMonitor: ObservableObject {
             return (active, false)
         }
         guard let rec = indexedByChatId[canonicalId] else { return nil }
-        let liveSnap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: rec.rawSessionId)
+        let liveSnap = liveSnapshot(rawSessionId: rec.rawSessionId)
         let chat = makeActivity(
             rec,
             liveRuntime: liveSnap,
@@ -779,7 +885,7 @@ final class ClaudeCodeMonitor: ObservableObject {
             return rec.cwd
         }
         let raw = Self.rawSessionId(chatId)
-        if let snap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: raw), !snap.cwd.isEmpty {
+        if let snap = liveSnapshot(rawSessionId: raw), !snap.cwd.isEmpty {
             return snap.cwd
         }
         return nil
@@ -817,7 +923,7 @@ final class ClaudeCodeMonitor: ObservableObject {
         let canonicalId = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
         let rec = indexedByChatId[canonicalId]
         let resolvedRaw = rec?.rawSessionId ?? raw
-        let liveSnap = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: resolvedRaw)
+        let liveSnap = liveSnapshot(rawSessionId: resolvedRaw)
 
         var parsedMessages: [[String: Any]] = []
         if let path = rec?.transcriptPath ?? reader.locateTranscriptPath(sessionId: resolvedRaw) {
@@ -1063,7 +1169,7 @@ final class ClaudeCodeMonitor: ObservableObject {
         model: String? = nil,
         forceSend: Bool? = nil,
         attachmentPaths: [String] = []
-    ) async -> (ok: Bool, error: String?) {
+    ) async -> ChatSendResult {
         let rawInput = Self.rawSessionId(chatId)
         let canonicalId = (rawInput.hasPrefix("local_") ? desktopLocalToChatId[rawInput] : nil) ?? Self.makeChatId(rawInput)
         let rec = indexedByChatId[canonicalId]
@@ -1083,7 +1189,23 @@ final class ClaudeCodeMonitor: ObservableObject {
                 attachmentPaths: attachmentPaths
             )
             triggerImmediateRefresh()
-            return (created.ok, created.error)
+            return ChatSendResult(ok: created.ok, error: created.error)
+        }
+
+        if AntigravityMonitor.shared.isChatDone(for: canonicalId) {
+            _ = AntigravityMonitor.shared.setChatDone(conversationId: canonicalId, done: false)
+        }
+
+        // Pod keeps the model of each chat. The one in the request is the phone's general choice, which
+        // it adds to every message, so it is not passed on.
+        if let outcome = await PodForwarder.live.send(
+            claudeSessionId: resolvedRaw,
+            text: text,
+            force: forceSend == true,
+            attachmentPaths: attachmentPaths
+        ) {
+            triggerImmediateRefresh()
+            return ChatSendResult(outcome)
         }
 
         let cwd = (rec?.cwd.isEmpty == false)
@@ -1099,10 +1221,6 @@ final class ClaudeCodeMonitor: ObservableObject {
             if let parsedEff = parsed.effort { effort = parsedEff }
         }
 
-        if AntigravityMonitor.shared.isChatDone(for: canonicalId) {
-            _ = AntigravityMonitor.shared.setChatDone(conversationId: canonicalId, done: false)
-        }
-
         let res = await ClaudeCodeRuntime.shared.sendToSession(
             rawSessionId: resolvedRaw,
             cwd: cwd,
@@ -1114,7 +1232,14 @@ final class ClaudeCodeMonitor: ObservableObject {
             attachmentPaths: attachmentPaths
         )
         triggerImmediateRefresh()
-        return res
+        return ChatSendResult(res)
+    }
+
+    /// The Claude Code session behind a chat id, also for a chat still known by its Desktop id.
+    private func resolvedRawId(_ chatId: String) -> String {
+        let raw = Self.rawSessionId(chatId)
+        let canonical = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
+        return indexedByChatId[canonical]?.rawSessionId ?? raw
     }
 
     func answerPendingQuestion(
@@ -1122,10 +1247,17 @@ final class ClaudeCodeMonitor: ObservableObject {
         answers: [AntigravityMonitor.QuestionAnswerItem],
         action: String,
         questionId: String? = nil
-    ) -> AGYDerive.QuestionAnswerResult {
-        let raw = Self.rawSessionId(chatId)
-        let canonical = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
-        let resolvedRaw = indexedByChatId[canonical]?.rawSessionId ?? raw
+    ) async -> AGYDerive.QuestionAnswerResult {
+        let resolvedRaw = resolvedRawId(chatId)
+        if let outcome = await PodForwarder.live.answer(
+            claudeSessionId: resolvedRaw,
+            answers: answers.map { PodAnswer(optionIndices: $0.optionIndices, writeIn: $0.writeIn, skip: $0.skip) },
+            action: action,
+            questionId: questionId
+        ) {
+            triggerImmediateRefresh()
+            return outcome.asAnswer
+        }
         return ClaudeCodeRuntime.shared.answerPending(
             rawSessionId: resolvedRaw,
             answers: answers,
@@ -1134,20 +1266,30 @@ final class ClaudeCodeMonitor: ObservableObject {
         )
     }
 
-    func stopConversation(chatId: String) -> (ok: Bool, error: String?) {
-        let raw = Self.rawSessionId(chatId)
-        let canonical = (raw.hasPrefix("local_") ? desktopLocalToChatId[raw] : nil) ?? Self.makeChatId(raw)
-        let resolvedRaw = indexedByChatId[canonical]?.rawSessionId ?? raw
+    func stopConversation(chatId: String) async -> (ok: Bool, error: String?) {
+        let resolvedRaw = resolvedRawId(chatId)
+        if let outcome = await PodForwarder.live.stop(claudeSessionId: resolvedRaw) {
+            triggerImmediateRefresh()
+            return (outcome.ok, outcome.error)
+        }
         return ClaudeCodeRuntime.shared.stopSession(rawSessionId: resolvedRaw)
     }
 
-    func cancelQueuedMessage(chatId: String, text: String) -> (ok: Bool, error: String?) {
-        let raw = Self.rawSessionId(chatId)
+    func cancelQueuedMessage(chatId: String, text: String) async -> (ok: Bool, error: String?) {
+        let raw = resolvedRawId(chatId)
+        if let outcome = await PodForwarder.live.cancelQueued(claudeSessionId: raw, text: text) {
+            triggerImmediateRefresh()
+            return (outcome.ok, outcome.error)
+        }
         return ClaudeCodeRuntime.shared.cancelQueued(rawSessionId: raw, text: text)
     }
 
-    func sendQueuedMessageNow(chatId: String, text: String) -> (ok: Bool, error: String?) {
-        let raw = Self.rawSessionId(chatId)
+    func sendQueuedMessageNow(chatId: String, text: String) async -> (ok: Bool, error: String?) {
+        let raw = resolvedRawId(chatId)
+        if let outcome = await PodForwarder.live.sendQueuedNow(claudeSessionId: raw, text: text) {
+            triggerImmediateRefresh()
+            return (outcome.ok, outcome.error)
+        }
         return ClaudeCodeRuntime.shared.sendQueuedNow(rawSessionId: raw, text: text)
     }
 
@@ -1221,7 +1363,7 @@ final class ClaudeCodeMonitor: ObservableObject {
         locallySeenAt[cid] = Date()
         noteReconciledCompletionSeen(cid)
         if let idx = items.firstIndex(where: { $0.id == cid }) {
-            let liveWaiting = ClaudeCodeRuntime.shared.snapshot(forRawSessionId: Self.rawSessionId(cid))?.isWaitingForUser == true
+            let liveWaiting = liveSnapshot(rawSessionId: Self.rawSessionId(cid))?.isWaitingForUser == true
             if items[idx].phase.isCompleted || (items[idx].phase == .waitingForUser && !liveWaiting) {
                 items.remove(at: idx)
                 cachedIdleChatsAll = nil
