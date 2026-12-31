@@ -8,7 +8,7 @@ and exposes the exact REST + SSE wire protocol expected by:
   - `AntigravityRemote` (native iOS 17+ app, `iOSBridgeClient.swift`)
   - `AntigravityWatch` (native watchOS 10+ app, `BridgeClient.swift`)
   - `AntigravityWidgets` & `AntigravityShare` (`SharedBridgeAPI` & `SharedRendezvousResolver`)
-  - `Day Copilot` & `Lifelog` cloud orchestrator daemons (`http://127.0.0.1:17389`)
+  - Local helper daemons on the same host (`http://127.0.0.1:17389`)
   - Embedded Mobile Web Dashboard (`GET /`)
 
 Zero third-party Python dependencies required (100% Python 3.10+ stdlib `asyncio` + `sqlite3`).
@@ -193,9 +193,9 @@ CLAUDE_TRANSCRIPT_TURN_STALE_SEC = 600.0
 
 
 def is_harness_authored_user_record(obj: Dict[str, Any]) -> bool:
-    """`True` when the harness wrote this `user` record, not Kirill.
+    """`True` when the harness wrote this `user` record, not the person.
 
-    Rendering those as his own bubble made the phone show a wall of machine text as his last
+    Rendering those as a user bubble made the phone show a wall of machine text as the last
     message, with no sign the agent was still answering underneath it.
     """
     return any(bool(obj.get(flag)) for flag in HARNESS_USER_RECORD_FLAGS)
@@ -6426,7 +6426,7 @@ class AntigravityLinuxBridge:
         `live` means the conversation can still be resumed on this host: it lives in the
         headless `agy` CLI store, in an in-flight session, or in a local Claude Code
         transcript. `vault` is read-only history: archived chats and the mirrored macOS
-        `conversation_summaries.db` snapshot that `sync_mac_to_hetzner.sh` copies over,
+        `conversation_summaries.db` snapshot, if you copied one to this host,
         which has no brain transcript here and therefore cannot be opened live.
         """
         non_archived, archived_list, _ = self._collect_all_chats()
@@ -6481,7 +6481,7 @@ class AntigravityLinuxBridge:
 
         candidates.sort(key=lambda c: (c["modTs"], c["chatId"]), reverse=True)
 
-        # Claude Code history is not mirrored to the cloud host by `sync_mac_to_hetzner.sh`.
+        # Claude Code history is not mirrored to the cloud host.
         # When that store is absent the answer is honestly partial rather than empty.
         missing_source = engine_filter in ("all", "claude_code") and not (self.cfg.claude_dir / "projects").is_dir()
         return candidates, missing_source

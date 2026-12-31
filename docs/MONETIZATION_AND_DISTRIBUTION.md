@@ -76,7 +76,7 @@ mechanical and behaviour-preserving: pull the big nested `VStack`/`HStack` branc
 copes. It has to be verified on CI rather than locally, because the local toolchain compiles both
 files happily.
 
-### Step 1: the $99 that unlocks everything (blocked on Kirill)
+### Step 1: the $99 that unlocks everything (blocking)
 
 Join the Apple Developer Program. Without it there is no App Store, no TestFlight, and no
 notarized Mac download, which means no distribution channel wider than "clone this and run make".
@@ -129,23 +129,9 @@ software from wherever I am".
 - Sponsorship and affiliate income from a dev-tool audience will realistically outearn the app
   itself for the first year. Price that in: the app is the proof, the audience is the asset.
 
-## Keeping Kirill's setup exactly as it is
+## Personal configuration stays out of the product
 
-Nothing in this plan removes a single personal convenience. The rule is that personal
-configuration moves into gitignored local overlays, never into deletions.
-
-| Personal thing | Stays how | 
-| --- | --- |
-| `make phone-ship` / `phone-ota` / `phone-watch` | Untouched. Still the fastest path to his own iPhone, and still faster than TestFlight |
-| `agy-profiles` multi-account routing | Stays. It becomes a documented power feature, not a personal hack |
-| His own `~/Projects` convention, HUD hotkeys, voice wake, Cognee and MCP wiring | Untouched. None of it is in the shipped product's path |
-| `cloud-hetzner` personal cron list (`personal-cfo`, `vocaai-daily-diagnostics`) | Moves out of the public tree into a local config file read at runtime. Same behaviour on his server, and buyers stop reading his private automation inventory in a public repo |
-| The private remote | Keeps carrying anything that should not be public |
-
-One genuine cleanup is worth doing regardless of monetization: `cloud-hetzner/README.md`
-currently lists his entire private automation surface (Telegram, Zalo, WhatsApp, personal finance,
-travel, customs) in a public repository. It is not a secret leak, but it is both an OpSec smell and
-confusing for a buyer trying to understand what the product does.
+Anything specific to one person's machines lives in untracked local files that the code reads when they exist (`~/.config/agy/`, `LocalSigning.xcconfig`, `/etc/antigravity-cloud/cloud.env`). Everything in this repository should work for a stranger who has none of them.
 
 ## Honest numbers
 

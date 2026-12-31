@@ -2,16 +2,29 @@
 """
 Embedded Mobile & Desktop Web Dashboard HTML shell for `agy_linux_bridge.py`.
 
-Serves `GET /` and `GET /index.html` (`bridge.hq.solotounicorn.com`) using the
-Agent Social Studio & HQ Architectural Design System (Architectural Daylight + Graphite Carbon)
-so any mobile or desktop browser can connect with `?token=<BRIDGE_AUTH_TOKEN>`
-alongside the native iOS `AntigravityRemote` and watchOS `AntigravityWatch` apps.
-Strictly 100% English UI per project rules.
+Serves `GET /` and `GET /index.html` so any mobile or desktop browser can connect
+with `?token=<BRIDGE_AUTH_TOKEN>` alongside the native iOS `AntigravityRemote` and
+watchOS `AntigravityWatch` apps. Strictly 100% English UI per project rules.
+
+Three optional environment variables connect the page to other dashboards you host
+next to the bridge. Without them the page stands on its own:
+- `BRIDGE_HQ_URL`: `http(s)` address of your main dashboard, adds the "HQ" links.
+- `BRIDGE_WEB_LABEL`: the small host label at the bottom of the sidebar.
+- `BRIDGE_DOCK_HOST_SUFFIX`: when the page is opened on a hostname with this suffix,
+  it also loads `/__hq_dock.js`, which your reverse proxy has to serve.
 """
 
 from __future__ import annotations
 
-MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
+import html
+import json
+import os
+import re
+from typing import Mapping, Optional
+
+DEFAULT_WEB_LABEL = "self-hosted"
+
+_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
 <html lang="en" data-theme="light" data-surface="app">
 <head>
 <meta charset="utf-8">
@@ -931,7 +944,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     }
     .mobile-bottom-nav {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(@@NAV_COLUMNS@@, minmax(0, 1fr));
       position: fixed;
       left: 0;
       right: 0;
@@ -979,7 +992,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="app-shell" id="appShell">
     <aside class="sidebar" id="appSidebar">
       <div class="sidebar-brand-row">
-        <a href="https://hq.solotounicorn.com" class="topbar-brand" title="Cloud Bridge · Return to HQ">
+        <a href="@@HOME_URL@@" class="topbar-brand" title="Cloud Bridge@@HQ@@ · Return to HQ@@/HQ@@">
           <svg class="brand-monogram-svg" viewBox="0 0 128 128" fill="none" aria-hidden="true">
             <rect width="128" height="128" rx="28" fill="#111315"></rect>
             <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"></rect>
@@ -1027,13 +1040,13 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
               <span class="nav-label">New Conversation</span>
             </span>
           </button>
-          <a class="nav-tab" href="https://hq.solotounicorn.com">
+@@HQ@@          <a class="nav-tab" href="@@HOME_URL@@">
             <span class="nav-tab-left">
               <svg class="nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
               <span class="nav-label">All HQ Boards</span>
             </span>
           </a>
-        </div>
+@@/HQ@@        </div>
 
         <div class="nav-group" id="sidebarProjGroup" style="display:none">
           <div class="nav-group-label">Workspaces</div>
@@ -1050,7 +1063,7 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
         <div class="sidebar-host-wrap">
           <span id="hostTitle" class="host-badge">Antigravity Cloud</span>
-          <span class="brand-tld">bridge.hq.solotounicorn.com</span>
+          <span class="brand-tld">@@WEB_LABEL@@</span>
         </div>
       </div>
     </aside>
@@ -1064,8 +1077,8 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
           <span class="breadcrumb-group">Cloud Bridge</span>
           <span class="breadcrumb-sep">/</span>
           <span class="breadcrumb-current" id="breadcrumbCurrent">Active &amp; Recent</span>
-          <a href="https://hq.solotounicorn.com" class="nav-hq-link hide-sm" title="Return to HQ Command Center">&larr; HQ</a>
-        </div>
+@@HQ@@          <a href="@@HOME_URL@@" class="nav-hq-link hide-sm" title="Return to HQ Command Center">&larr; HQ</a>
+@@/HQ@@        </div>
         <div class="nav-right">
           <span class="pill" title="Bridge connection status">
             <span id="connDot" class="dot off"></span>
@@ -1092,8 +1105,8 @@ MOBILE_WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     <button type="button" class="mobile-nav-item active" id="mob-tab-active" onclick="setTab('active')">Active</button>
     <button type="button" class="mobile-nav-item" id="mob-tab-projects" onclick="setTab('projects')">Projects</button>
     <button type="button" class="mobile-nav-item" onclick="openNewChat()">+ New</button>
-    <a class="mobile-nav-item" href="https://hq.solotounicorn.com">HQ</a>
-  </nav>
+@@HQ@@    <a class="mobile-nav-item" href="@@HOME_URL@@">HQ</a>
+@@/HQ@@  </nav>
 </div>
 
 <div id="detail" onclick="if(event.target===this)closeChat()">
@@ -1621,14 +1634,44 @@ window.addEventListener('scroll', () => {
 setInterval(() => { if (openChatId) pollChatMessages(); }, 2000);
 refreshStatus();
 connectSSE();
-
-if (window.location.hostname.endsWith('.solotounicorn.com')) {
+@@DOCK@@
+if (window.location.hostname.endsWith(@@DOCK_HOST_SUFFIX@@)) {
   const dockScript = document.createElement('script');
   dockScript.src = '/__hq_dock.js';
   dockScript.defer = true;
   document.body.appendChild(dockScript);
 }
-</script>
+@@/DOCK@@</script>
 </body>
 </html>
 """
+
+
+def _section(page: str, name: str, keep: bool) -> str:
+    """Keep or drop every `@@NAME@@...@@/NAME@@` block, removing the markers either way."""
+    pattern = re.compile(rf"@@{name}@@(.*?)@@/{name}@@", re.DOTALL)
+    return pattern.sub(lambda match: match.group(1) if keep else "", page)
+
+
+def render_dashboard_html(env: Optional[Mapping[str, str]] = None) -> str:
+    """Fill the page from the optional `BRIDGE_*` variables described in the module docstring."""
+    source = os.environ if env is None else env
+    hq_url = source.get("BRIDGE_HQ_URL", "").strip()
+    if not hq_url.startswith(("https://", "http://")):
+        hq_url = ""
+    label = source.get("BRIDGE_WEB_LABEL", "").strip() or DEFAULT_WEB_LABEL
+    dock_suffix = source.get("BRIDGE_DOCK_HOST_SUFFIX", "").strip()
+
+    page = _section(_DASHBOARD_TEMPLATE, "HQ", bool(hq_url))
+    page = _section(page, "DOCK", bool(dock_suffix))
+    # `<` is escaped so the value can never close the surrounding script element.
+    suffix_literal = json.dumps(dock_suffix).replace("<", "\\u003c")
+    return (
+        page.replace("@@HOME_URL@@", html.escape(hq_url or "/", quote=True))
+        .replace("@@NAV_COLUMNS@@", "4" if hq_url else "3")
+        .replace("@@WEB_LABEL@@", html.escape(label, quote=True))
+        .replace("@@DOCK_HOST_SUFFIX@@", suffix_literal)
+    )
+
+
+MOBILE_WEB_DASHBOARD_HTML = render_dashboard_html()

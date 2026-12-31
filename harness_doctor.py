@@ -7,17 +7,22 @@ Antigravity agent harness:
   - Core Antigravity runtime (`language_server_real`), SQLite WAL & storage bloat
   - Rule-file byte-cap guard (`GEMINI.md` / `AGENTS.md` vs 20 KB soft / 24 KB hard cap)
   - Lifecycle hooks (`~/.gemini/config/hooks.json` GUI PATH & script validation)
-  - Local daemons (`:17389` AntigravityHUD, `:17420` Lifelog, `:17435` DayCopilot,
-    `:9222` Unified Agent Chrome, `:11434` Ollama, BrowserRecorder)
-  - Knowledge base & RAG (`cognee-memory` Kuzu exclusive file locks, CPU runaway
-    workers, and sync storm / nightly exit telemetry)
+  - Local daemons (`:17389` AntigravityHUD, `:11434` Ollama)
   - All configured MCP servers (`mcp_config.json` stdio binaries + remote JSON-RPC
     handshake probes)
-  - External API tokens & local anti-ban circuit breakers (Google Workspace & GSC
-    OAuth grants, Todoist, Customs Declarant, Telegram Bot + TDLib `td.binlog`
-    lock holder, Growth Analytics, Stores Monetization, and local-only social
-    `automationBlocked` circuit-breaker states with zero browser/network scraping)
   - macOS user `LaunchAgents` exit codes & runaway error logs
+
+Checks for your own daemons and accounts live outside this repository, in an optional
+file at `~/.config/agy/harness_doctor_local.py` (or wherever `HARNESS_DOCTOR_LOCAL`
+points). It is ordinary Python with one entry point:
+
+  from harness_doctor import CheckResult, STATUS_PASS
+
+  def build_checks(ctx):      # ctx: home, procs, mcp_servers, offline
+      return [lambda: [CheckResult("daemons", "my_daemon", STATUS_PASS, "online")]]
+
+Every returned callable runs concurrently with the built-in checks and returns a list
+of `CheckResult`. A missing file is fine, a broken one shows up as a WARN.
 
 Usage:
   ./harness_doctor.py                # Full live diagnostic (< 3s typical)
@@ -32,6 +37,7 @@ import argparse
 import concurrent.futures
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -241,65 +247,6 @@ def http_json_probe(
         return 0, {}, str(exc)[:260], ms
 
 
-def lsof_pids(target_path: Path, timeout: float = 1.5) -> List[int]:
-    """Return PIDs currently holding `target_path` open."""
-    if not target_path.exists():
-        return []
-    try:
-        out = subprocess.check_output(
-            ["lsof", "-t", str(target_path)],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=timeout,
-        ).strip()
-    except Exception:
-        return []
-    pids: List[int] = []
-    for ln in out.splitlines():
-        try:
-            pids.append(int(ln.strip()))
-        except ValueError:
-            continue
-    return pids
-
-
-def read_tail_text(path: Path, max_bytes: int = 32_768) -> str:
-    if not path.is_file():
-        return ""
-    try:
-        size = path.stat().st_size
-        with path.open("rb") as fh:
-            if size > max_bytes:
-                fh.seek(size - max_bytes)
-            return fh.read().decode("utf-8", errors="replace")
-    except Exception:
-        return ""
-
-
-def parse_dotenv_file(path: Path) -> Dict[str, str]:
-    env_map: Dict[str, str] = {}
-    if not path.is_file():
-        return env_map
-    try:
-        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("export "):
-                line = line[7:].strip()
-            if "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            k = k.strip()
-            v = v.strip()
-            if len(v) >= 2 and ((v[0] == v[-1] == '"') or (v[0] == v[-1] == "'")):
-                v = v[1:-1]
-            env_map[k] = v
-    except Exception:
-        pass
-    return env_map
-
-
 def count_dir_entries_fast(path: Path) -> int:
     if not path.is_dir():
         return 0
@@ -308,21 +255,6 @@ def count_dir_entries_fast(path: Path) -> int:
             return sum(1 for _ in it)
     except OSError:
         return 0
-
-
-def parse_iso_timestamp(ts_str: Optional[str]) -> Optional[dt.datetime]:
-    if not ts_str or not isinstance(ts_str, str):
-        return None
-    clean = ts_str.strip()
-    if clean.endswith("Z"):
-        clean = clean[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(clean)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
-        return parsed
-    except ValueError:
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -718,270 +650,6 @@ def check_daemon_hud(procs: Sequence[ProcessEntry]) -> CheckResult:
     )
 
 
-def check_daemon_lifelog(home: Path) -> CheckResult:
-    """Check `:17420` Lifelog daemon, iPhone sync heartbeat, and audit anomaly count."""
-    code, data, raw, ms = http_json_probe("http://127.0.0.1:17420/api/v1/status", timeout=2.2)
-    if code != 200 or not data.get("ok"):
-        return CheckResult(
-            category="daemons",
-            name="lifelog:17420",
-            status=STATUS_FAIL,
-            summary=f"Unreachable (HTTP {code}, {ms:.0f}ms): {raw[:120]}",
-            latency_ms=ms,
-            fix_hint="Check `~/Library/Application Support/Lifelog/logs/daemon.err.log`.",
-        )
-
-    anomalies_24h = int(data.get("audit_anomalies_last_24h") or 0)
-    has_tunnel = bool(data.get("tunnel_url"))
-    hb = str(data.get("last_heartbeat_at") or "")
-    err_log = home / "Library" / "Application Support" / "Lifelog" / "logs" / "daemon.err.log"
-    err_tail = read_tail_text(err_log, 8192)
-    has_tmp_race = "daemon_state.tmp" in err_tail
-
-    st = STATUS_PASS
-    notes: List[str] = []
-    if anomalies_24h > 100:
-        st = STATUS_WARN
-        notes.append(f"{anomalies_24h} audit anomalies/24h (suppressed/duplicate advisor loop)")
-    if has_tmp_race:
-        st = STATUS_WARN
-        notes.append("concurrent _save_state() daemon_state.tmp race in daemon.err.log")
-
-    note_str = f" [{'; '.join(notes)}]" if notes else ""
-    return CheckResult(
-        category="daemons",
-        name="lifelog:17420",
-        status=st,
-        summary=(
-            f"Online in {ms:.0f}ms (tunnel={'up' if has_tunnel else 'off'}, "
-            f"last_hb={hb[-8:] if hb else 'n/a'}, anomalies_24h={anomalies_24h}){note_str}"
-        ),
-        latency_ms=ms,
-        details={
-            "latency_ms": round(ms, 1),
-            "tunnel_up": has_tunnel,
-            "last_heartbeat_at": hb,
-            "audit_anomalies_last_24h": anomalies_24h,
-            "save_state_tmp_race": has_tmp_race,
-        },
-        fix_hint=(
-            "Use unique per-thread temp file (`daemon_state.<tid>.tmp`) + threading.Lock in `lifelog_daemon._save_state()`, "
-            "and isolate pytest runs from live Lifelog `ops_notify`."
-            if st == STATUS_WARN else ""
-        ),
-    )
-
-
-def check_daemon_day_copilot(home: Path, procs: Sequence[ProcessEntry]) -> CheckResult:
-    """Check `:17435` DayCopilot daemon latency, tick freshness, SQLite lock storms, and zombie children."""
-    dc_procs = [p for p in procs if "day_copilot" in p.command and "daemon" in p.command]
-    dc_pid = dc_procs[0].pid if dc_procs else 0
-    zombies = [p for p in procs if dc_pid and p.ppid == dc_pid and "<defunct>" in p.command]
-
-    app_dir = home / "Library" / "Application Support" / "DayCopilot"
-    daemon_log_tail = read_tail_text(app_dir / "daemon.log", 24_576)
-    recent_db_locks = daemon_log_tail.count("database is locked")
-    recent_broken_pipes = daemon_log_tail.count("Broken pipe")
-    err_log = app_dir / "launchd.err.log"
-    err_log_mb = (err_log.stat().st_size / (1024.0 * 1024.0)) if err_log.is_file() else 0.0
-
-    code, data, raw, ms = http_json_probe("http://127.0.0.1:17435/api/v1/health", timeout=2.5)
-    if code != 200 or not data.get("ok"):
-        return CheckResult(
-            category="daemons",
-            name="day_copilot:17435",
-            status=STATUS_FAIL,
-            summary=(
-                f"HTTP health timed out / failed ({ms:.0f}ms, HTTP {code}); "
-                f"recent log locks={recent_db_locks}, broken_pipes={recent_broken_pipes}, err_log={err_log_mb:.1f}MB"
-            ),
-            latency_ms=ms,
-            details={
-                "pid": dc_pid,
-                "http_code": code,
-                "latency_ms": round(ms, 1),
-                "recent_db_locks": recent_db_locks,
-                "recent_broken_pipes": recent_broken_pipes,
-                "err_log_mb": round(err_log_mb, 2),
-                "zombie_children": len(zombies),
-            },
-            fix_hint=(
-                "DayCopilot `/api/v1/health` blocks on synchronous `:17389/api/status` + locked `day_copilot.sqlite`; "
-                "enable WAL `busy_timeout=5000`, decouple health from bridge RPC, and add timeout on Cognee/TDLib worker calls."
-            ),
-        )
-
-    now = dt.datetime.now().astimezone()
-    last_tick_str = str(data.get("last_tick_at") or "")
-    last_tick_dt = parse_iso_timestamp(last_tick_str)
-    tick_age_sec = (now - last_tick_dt).total_seconds() if last_tick_dt else -1.0
-    bridge_seen = bool(data.get("antigravity_bridge_online"))
-
-    issues: List[str] = []
-    st = STATUS_PASS
-    if tick_age_sec > 300:
-        st = STATUS_FAIL
-        issues.append(f"tick frozen {tick_age_sec / 60.0:.1f}m ago ({last_tick_str})")
-    elif tick_age_sec > 150:
-        st = STATUS_WARN
-        issues.append(f"tick delayed {tick_age_sec:.0f}s")
-
-    if ms > 1200.0:
-        if st == STATUS_PASS:
-            st = STATUS_WARN
-        issues.append(f"slow health {ms:.0f}ms")
-    if not bridge_seen:
-        if st == STATUS_PASS:
-            st = STATUS_WARN
-        issues.append("antigravity_bridge_online=false (2s /api/status timeout)")
-    if recent_db_locks > 0 or recent_broken_pipes > 3:
-        if st == STATUS_PASS:
-            st = STATUS_WARN
-        issues.append(f"SQLite locks={recent_db_locks}, broken_pipes={recent_broken_pipes}")
-    if zombies:
-        if st == STATUS_PASS:
-            st = STATUS_WARN
-        issues.append(f"{len(zombies)} <defunct> child")
-
-    issue_str = f" [{'; '.join(issues)}]" if issues else ""
-    return CheckResult(
-        category="daemons",
-        name="day_copilot:17435",
-        status=st,
-        summary=f"PID {data.get('pid')} responded in {ms:.0f}ms{issue_str}",
-        latency_ms=ms,
-        details={
-            "pid": data.get("pid"),
-            "latency_ms": round(ms, 1),
-            "last_tick_at": last_tick_str,
-            "tick_age_sec": round(tick_age_sec, 1),
-            "antigravity_bridge_online": bridge_seen,
-            "pending_voice_tasks": data.get("pending_voice_tasks_count"),
-            "recent_db_locks": recent_db_locks,
-            "recent_broken_pipes": recent_broken_pipes,
-            "err_log_mb": round(err_log_mb, 2),
-            "zombie_children": len(zombies),
-        },
-        fix_hint=(
-            "Main daemon loop starved by synchronous TDLib/Cognee calls & SQLite lock contention; "
-            "switch `is_online()` to `/api/health`, set SQLite `busy_timeout=5000`, and guard `BrokenPipeError` in `_send_json`."
-            if st != STATUS_PASS else ""
-        ),
-    )
-
-
-def check_agent_chrome_and_recorder(home: Path, procs: Sequence[ProcessEntry]) -> List[CheckResult]:
-    """Check `:9222` Unified Agent Chrome tabs/CPU and BrowserRecorder health."""
-    results: List[CheckResult] = []
-    v_code, v_data, v_raw, v_ms = http_json_probe("http://127.0.0.1:9222/json/version", timeout=1.8)
-    if v_code != 200:
-        results.append(
-            CheckResult(
-                category="daemons",
-                name="agent_chrome:9222",
-                status=STATUS_FAIL,
-                summary=f"Unified Agent Chrome (:9222) offline (HTTP {v_code}): {v_raw[:100]}",
-                latency_ms=v_ms,
-                fix_hint="Launch Unified Agent Chrome on 127.0.0.1:9222 (`~/.config/google-flow-chrome`).",
-            )
-        )
-    else:
-        l_code, l_obj, _, l_ms = http_json_probe("http://127.0.0.1:9222/json/list", timeout=1.8)
-        targets = l_obj.get("data", []) if isinstance(l_obj.get("data"), list) else []
-        pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page"]
-        captchas = [
-            t for t in targets
-            if isinstance(t, dict) and "recaptcha" in str(t.get("url", "")).lower()
-        ]
-        social_linger: List[str] = []
-        for p in pages:
-            u = str(p.get("url") or "").lower()
-            for dom in ("x.com", "twitter.com", "linkedin.com", "facebook.com"):
-                if dom in u and dom not in social_linger:
-                    social_linger.append(dom)
-
-        chrome_9222_procs = [p for p in procs if "google-flow-chrome" in p.command or "remote-debugging-port=9222" in p.command]
-        chrome_cpu = sum(p.cpu_pct for p in chrome_9222_procs)
-        chrome_rss_mb = sum(p.rss_kb for p in chrome_9222_procs) / 1024.0
-
-        st = STATUS_PASS
-        notes: List[str] = []
-        if len(pages) > 10:
-            st = STATUS_WARN
-            notes.append(f"{len(pages)} unclosed page tabs with timer-throttling disabled")
-        if social_linger:
-            st = STATUS_WARN
-            notes.append(f"lingering social tabs ({', '.join(social_linger)}) trigger idle screen recordings")
-        if captchas:
-            st = STATUS_WARN
-            notes.append(f"{len(captchas)} reCAPTCHA iframe(s) mounted")
-
-        note_str = f" [{'; '.join(notes)}]" if notes else ""
-        results.append(
-            CheckResult(
-                category="daemons",
-                name="agent_chrome:9222",
-                status=st,
-                summary=(
-                    f"{v_data.get('Browser', 'Chrome')} online ({len(pages)} page tabs, "
-                    f"{len(targets)} targets, CPU {chrome_cpu:.1f}%, RSS {chrome_rss_mb:.0f} MB){note_str}"
-                ),
-                latency_ms=v_ms + l_ms,
-                details={
-                    "browser": v_data.get("Browser"),
-                    "page_tabs_count": len(pages),
-                    "total_targets_count": len(targets),
-                    "lingering_social_domains": social_linger,
-                    "recaptcha_iframes": len(captchas),
-                    "cpu_pct": round(chrome_cpu, 1),
-                    "rss_mb": round(chrome_rss_mb, 1),
-                },
-                fix_hint=(
-                    "Close idle background tabs after MCP runs so `--disable-background-timer-throttling` and BrowserRecorder stay near 0% idle CPU."
-                    if st == STATUS_WARN else ""
-                ),
-            )
-        )
-
-    # BrowserRecorder & Tray check
-    t1 = time.perf_counter()
-    rec_procs = [p for p in procs if "recorder_daemon.mjs" in p.command]
-    tray_procs = [p for p in procs if "BrowserRecorderTray" in p.command]
-    rec_log = home / "Projects" / "social-media" / ".locks" / "logs" / "browser_recorder.log"
-    rec_tail = read_tail_text(rec_log, 16_384)
-    has_listener_leak = "MaxListenersExceededWarning" in rec_tail
-
-    if not rec_procs or not tray_procs:
-        rst = STATUS_WARN
-        rsum = f"recorder={'up' if rec_procs else 'DOWN'}, focus_guard_tray={'up' if tray_procs else 'DOWN'}"
-    elif has_listener_leak:
-        rst = STATUS_WARN
-        rsum = f"Recorder PID {rec_procs[0].pid} + FocusGuard Tray PID {tray_procs[0].pid} online [Socket MaxListenersExceededWarning in log]"
-    else:
-        rst = STATUS_PASS
-        rsum = f"Recorder PID {rec_procs[0].pid} + FocusGuard Tray PID {tray_procs[0].pid} online"
-
-    results.append(
-        CheckResult(
-            category="daemons",
-            name="browser_recorder",
-            status=rst,
-            summary=rsum,
-            latency_ms=(time.perf_counter() - t1) * 1000.0,
-            details={
-                "recorder_running": bool(rec_procs),
-                "tray_running": bool(tray_procs),
-                "socket_listener_leak_warning": has_listener_leak,
-            },
-            fix_hint=(
-                "Skip recording idle 0-click social/auth background tabs in `recorder_daemon.mjs` and detach socket `drain` listeners."
-                if has_listener_leak else ""
-            ),
-        )
-    )
-    return results
-
-
 def check_daemon_ollama() -> CheckResult:
     """Check `:11434` local Ollama model server."""
     code, data, raw, ms = http_json_probe("http://127.0.0.1:11434/api/tags", timeout=1.8)
@@ -1002,109 +670,6 @@ def check_daemon_ollama() -> CheckResult:
         summary=f"Online in {ms:.0f}ms ({len(models)} local models: {', '.join(models[:3])})",
         latency_ms=ms,
         details={"models": models},
-    )
-
-
-def check_cognee_rag(home: Path, procs: Sequence[ProcessEntry]) -> CheckResult:
-    """Audit `cognee-memory` Kuzu exclusive file lock contention, worker CPU/RSS, and 24h sync history."""
-    t0 = time.perf_counter()
-    cog_dir = home / ".gemini" / "antigravity" / "scratch" / "cognee-memory"
-    if not cog_dir.is_dir():
-        return CheckResult(
-            category="knowledge_rag",
-            name="cognee_memory",
-            status=STATUS_WARN,
-            summary="Cognee memory directory not found at ~/.gemini/antigravity/scratch/cognee-memory",
-            latency_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-
-    cog_procs = [p for p in procs if "cognee-memory" in p.command or "cognee-mcp" in p.command]
-    total_cpu = sum(p.cpu_pct for p in cog_procs)
-    total_rss_mb = sum(p.rss_kb for p in cog_procs) / 1024.0
-    stale_workers = [
-        p for p in cog_procs
-        if "multiprocessing.spawn" in p.command and p.elapsed_sec > 86400
-    ]
-    hot_workers = [p for p in cog_procs if p.cpu_pct >= 35.0]
-
-    kuzu_file = cog_dir / "data" / "system" / "databases" / "cognee_graph_kuzu"
-    kuzu_holders = lsof_pids(kuzu_file)
-    kuzu_mb = (kuzu_file.stat().st_size / (1024.0 * 1024.0)) if kuzu_file.is_file() else 0.0
-
-    # Parse last 24h of sync_history.jsonl
-    hist_file = cog_dir / "logs" / "sync_history.jsonl"
-    runs_24h = 0
-    errors_24h = 0
-    kuzu_lock_errors_24h = 0
-    last_error = ""
-    cutoff_ts = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)
-    if hist_file.is_file():
-        tail_lines = read_tail_text(hist_file, 65_536).splitlines()
-        for ln in tail_lines:
-            ln = ln.strip()
-            if not ln.startswith("{"):
-                continue
-            try:
-                row = json.loads(ln)
-            except Exception:
-                continue
-            ts = parse_iso_timestamp(row.get("started_at"))
-            if ts and ts.astimezone(dt.timezone.utc) >= cutoff_ts:
-                runs_24h += 1
-                if row.get("status") == "error" or int(row.get("errors_count") or 0) > 0:
-                    errors_24h += 1
-                    err_txt = str(row.get("error") or "")
-                    last_error = err_txt.splitlines()[0][:120]
-                    if "cognee_graph_kuzu" in err_txt or "Could not set lock" in err_txt:
-                        kuzu_lock_errors_24h += 1
-
-    st = STATUS_PASS
-    issues: List[str] = []
-    if total_cpu >= 80.0:
-        st = STATUS_WARN
-        issues.append(f"high CPU {total_cpu:.1f}% across {len(cog_procs)} procs")
-    elif hot_workers:
-        st = STATUS_WARN
-        issues.append(f"active worker PID {hot_workers[0].pid} at {hot_workers[0].cpu_pct:.1f}% CPU")
-    if kuzu_lock_errors_24h > 0 or errors_24h > 0:
-        st = STATUS_WARN
-        issues.append(f"{errors_24h} sync errors/24h ({kuzu_lock_errors_24h} Kuzu lock collisions)")
-    if runs_24h > 40:
-        st = STATUS_WARN
-        issues.append(f"sync storm ({runs_24h} runs/24h)")
-    if stale_workers:
-        if st == STATUS_PASS:
-            st = STATUS_WARN
-        issues.append(f"{len(stale_workers)} multiprocessing worker(s) >24h old")
-
-    lock_info = f"locked by PID {kuzu_holders[0]}" if kuzu_holders else "unlocked"
-    issue_str = f" [{'; '.join(issues)}]" if issues else ""
-    return CheckResult(
-        category="knowledge_rag",
-        name="cognee_memory",
-        status=st,
-        summary=(
-            f"Kuzu {kuzu_mb:.0f}MB ({lock_info}), {len(cog_procs)} procs "
-            f"(CPU {total_cpu:.1f}%, RSS {total_rss_mb:.0f}MB), 24h syncs={runs_24h}, errs={errors_24h}{issue_str}"
-        ),
-        latency_ms=(time.perf_counter() - t0) * 1000.0,
-        details={
-            "kuzu_size_mb": round(kuzu_mb, 1),
-            "kuzu_lock_holder_pids": kuzu_holders,
-            "process_count": len(cog_procs),
-            "total_cpu_pct": round(total_cpu, 1),
-            "total_rss_mb": round(total_rss_mb, 1),
-            "stale_worker_pids": [p.pid for p in stale_workers],
-            "runs_last_24h": runs_24h,
-            "errors_last_24h": errors_24h,
-            "kuzu_lock_errors_last_24h": kuzu_lock_errors_24h,
-            "last_error": last_error,
-        },
-        fix_hint=(
-            "Serialize all Cognee writers/readers behind a single local FastEmbed/LanceDB daemon or flock queue, "
-            "and debounce `lifelog_transcripts` syncs from 1-2m to >=30m so Kuzu is not locked during `cognee:recall` or `03:30` nightly sync."
-            if st != STATUS_PASS else ""
-        ),
     )
 
 
@@ -1329,359 +894,6 @@ def check_mcp_servers(home: Path, offline: bool = False) -> List[CheckResult]:
     return results
 
 
-def _probe_google_oauth_file(cred_path: Path, label: str, offline: bool) -> CheckResult:
-    t0 = time.perf_counter()
-    if not cred_path.is_file():
-        return CheckResult(
-            category="auth_sources",
-            name=label,
-            status=STATUS_WARN,
-            summary=f"Credential file not found ({cred_path.name})",
-            latency_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-    try:
-        cred = json.loads(cred_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        return CheckResult(
-            category="auth_sources",
-            name=label,
-            status=STATUS_FAIL,
-            summary=f"Corrupt JSON in {cred_path.name}: {exc}",
-            latency_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-
-    refresh_token = str(cred.get("refresh_token") or "").strip()
-    client_id = str(cred.get("client_id") or "").strip()
-    client_secret = str(cred.get("client_secret") or "").strip()
-    scopes = cred.get("scopes") or []
-
-    if not refresh_token or not client_id or not client_secret:
-        return CheckResult(
-            category="auth_sources",
-            name=label,
-            status=STATUS_FAIL,
-            summary=f"Missing refresh_token or client_id in {cred_path.name}",
-            latency_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-
-    if offline:
-        return CheckResult(
-            category="auth_sources",
-            name=label,
-            status=STATUS_PASS,
-            summary=f"Present on disk ({len(scopes)} OAuth scopes, offline check)",
-            latency_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-
-    # Non-mutating live refresh grant verification against Google OAuth2 endpoint
-    token_uri = str(cred.get("token_uri") or "https://oauth2.googleapis.com/token")
-    form = urllib.parse.urlencode(
-        {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        }
-    ).encode("utf-8")
-    code, data, raw, ms = http_json_probe(
-        token_uri,
-        method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        body=form,
-        timeout=2.2,
-    )
-    if code == 200 and data.get("access_token"):
-        return CheckResult(
-            category="auth_sources",
-            name=label,
-            status=STATUS_PASS,
-            summary=f"OAuth refresh_token live & valid ({len(scopes)} scopes, {ms:.0f}ms)",
-            latency_ms=ms,
-            details={"scopes_count": len(scopes)},
-        )
-
-    err_code = str(data.get("error") or f"http_{code}")
-    err_desc = str(data.get("error_description") or raw[:100])
-    return CheckResult(
-        category="auth_sources",
-        name=label,
-        status=STATUS_FAIL,
-        summary=f"OAuth token FAILED ({err_code}: {err_desc})",
-        latency_ms=ms,
-        details={"error": err_code, "error_description": err_desc, "scopes": scopes},
-        fix_hint=(
-            f"Re-authorize `{cred_path.name}` and publish the GCP OAuth consent screen from 'Testing' to "
-            "'In production' so Google stops expiring refresh tokens every 7 days."
-        ),
-    )
-
-
-def _probe_telegram_health(home: Path, offline: bool) -> CheckResult:
-    t0 = time.perf_counter()
-    td_repo = home / "Projects" / "telegram-tdlib-manager"
-    env_map = parse_dotenv_file(td_repo / ".env")
-    binlog = td_repo / "tdlib_data" / "database" / "td.binlog"
-    holders = lsof_pids(binlog)
-
-    holder_desc = "unlocked"
-    holder_kind = "none"
-    if holders:
-        try:
-            ps_cmd = subprocess.check_output(
-                ["ps", "-p", str(holders[0]), "-o", "command="],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=1.0,
-            ).strip()
-        except Exception:
-            ps_cmd = ""
-        if "rpc_daemon.py" in ps_cmd:
-            holder_kind = "rpc_daemon"
-            holder_desc = f"rpc_daemon.py (PID {holders[0]})"
-        elif "relink" in ps_cmd or "qr" in ps_cmd:
-            holder_kind = "qr_relink"
-            holder_desc = f"QR re-auth script waiting for scan (PID {holders[0]})"
-        else:
-            holder_kind = "external_lock"
-            holder_desc = f"external process PID {holders[0]} ({Path(ps_cmd.split()[0]).name if ps_cmd else 'unknown'})"
-
-    bot_ok = False
-    bot_ms = 0.0
-    bot_token = env_map.get("TELEGRAM_BOT_TOKEN", "").strip()
-    if bot_token and not offline:
-        b_code, b_data, _, bot_ms = http_json_probe(
-            f"https://api.telegram.org/bot{bot_token}/getMe",
-            timeout=2.0,
-        )
-        bot_ok = b_code == 200 and bool(b_data.get("ok"))
-    elif bot_token and offline:
-        bot_ok = True
-
-    st = STATUS_PASS
-    notes: List[str] = []
-    if holder_kind == "qr_relink":
-        st = STATUS_WARN
-        notes.append(f"TDLib locked by {holder_desc}; Userbot MCP blocked until QR scan finishes")
-    elif holder_kind == "external_lock":
-        st = STATUS_FAIL
-        notes.append(f"TDLib td.binlog exclusively locked by {holder_desc}")
-    if bot_token and not bot_ok:
-        st = STATUS_FAIL
-        notes.append("Telegram Bot API getMe failed")
-
-    note_str = f" [{'; '.join(notes)}]" if notes else ""
-    return CheckResult(
-        category="auth_sources",
-        name="telegram_tdlib_and_bot",
-        status=st,
-        summary=(
-            f"Bot API={'OK' if bot_ok else 'FAIL'}, TDLib binlog={'exists' if binlog.is_file() else 'missing'} "
-            f"({holder_desc}){note_str}"
-        ),
-        latency_ms=(time.perf_counter() - t0) * 1000.0,
-        details={
-            "bot_api_ok": bot_ok,
-            "bot_latency_ms": round(bot_ms, 1),
-            "tdlib_binlog_exists": binlog.is_file(),
-            "tdlib_lock_holder_pids": holders,
-            "tdlib_lock_kind": holder_kind,
-        },
-        fix_hint=(
-            "Complete the pending Telegram QR login scan (or stop orphan Python scripts holding `td.binlog`) so `rpc_daemon.py` can start."
-            if st != STATUS_PASS else ""
-        ),
-    )
-
-
-def _probe_growth_and_stores_configs(home: Path, mcp_servers: Dict[str, Any], offline: bool) -> List[CheckResult]:
-    results: List[CheckResult] = []
-
-    # 1. Growth Analytics (.env keys + Cloudflare token/key verify)
-    t0 = time.perf_counter()
-    ga_env = parse_dotenv_file(home / ".gemini" / "antigravity" / "scratch" / "growth-analytics-mcp" / ".env")
-    cf_tok = ga_env.get("CLOUDFLARE_API_TOKEN", "").strip()
-    cf_email = ga_env.get("CLOUDFLARE_EMAIL", "").strip()
-    cf_key = ga_env.get("CLOUDFLARE_API_KEY", "").strip()
-    vercel_tok = ga_env.get("VERCEL_TOKEN", "").strip() or ga_env.get("VERCEL_API_TOKEN", "").strip()
-    amp_ok = bool(ga_env.get("AMPLITUDE_SYSTEMBLOCKS_API_KEY") and ga_env.get("AMPLITUDE_SYSTEMBLOCKS_SECRET_KEY"))
-
-    cf_status = "configured" if (cf_tok or (cf_email and cf_key)) else "missing"
-    if not offline:
-        if cf_tok:
-            c_code, c_data, _, _ = http_json_probe(
-                "https://api.cloudflare.com/client/v4/user/tokens/verify",
-                headers={"Authorization": f"Bearer {cf_tok}"},
-                timeout=2.0,
-            )
-            cf_status = "live" if (c_code == 200 and c_data.get("success")) else f"HTTP_{c_code}"
-        elif cf_email and cf_key:
-            c_code, c_data, _, _ = http_json_probe(
-                "https://api.cloudflare.com/client/v4/user",
-                headers={"X-Auth-Email": cf_email, "X-Auth-Key": cf_key},
-                timeout=2.0,
-            )
-            cf_status = "live" if (c_code == 200 and c_data.get("success")) else f"HTTP_{c_code}"
-
-    ga_st = STATUS_PASS if (cf_status in ("live", "configured") and amp_ok) else STATUS_WARN
-    results.append(
-        CheckResult(
-            category="auth_sources",
-            name="growth_analytics_keys",
-            status=ga_st,
-            summary=f"Cloudflare={cf_status}, Amplitude={'configured' if amp_ok else 'missing'}, Vercel={'configured' if vercel_tok else 'env/cli'}",
-            latency_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-    )
-
-    # 1b. Sentry & Engineering Live Ops (`eng-live-mcp`)
-    t_eng = time.perf_counter()
-    eng_env = parse_dotenv_file(home / "Projects" / "eng-live-mcp" / ".env")
-    sentry_tok = eng_env.get("SENTRY_AUTH_TOKEN", "").strip() or eng_env.get("SENTRY_ACCESS_TOKEN", "").strip()
-    lf_pub = eng_env.get("LANGFUSE_PUBLIC_KEY", "").strip()
-    lk_key = eng_env.get("LIVEKIT_API_KEY", "").strip()
-    if eng_env:
-        sentry_st = "configured" if sentry_tok else "cli/oauth"
-        if sentry_tok and not offline:
-            sc, _, _, _ = http_json_probe(
-                "https://sentry.io/api/0/organizations/",
-                headers={"Authorization": f"Bearer {sentry_tok}"},
-                timeout=2.0,
-            )
-            sentry_st = "live" if sc == 200 else f"HTTP_{sc}"
-        results.append(
-            CheckResult(
-                category="auth_sources",
-                name="sentry_langfuse_livekit",
-                status=STATUS_PASS if (sentry_st in ("live", "configured", "cli/oauth") and lf_pub and lk_key) else STATUS_WARN,
-                summary=f"Sentry={sentry_st}, Langfuse={'configured' if lf_pub else 'missing'}, LiveKit={'configured' if lk_key else 'missing'}",
-                latency_ms=(time.perf_counter() - t_eng) * 1000.0,
-            )
-        )
-
-    # 1c. Customs Declarant API probe
-    decl_spec = mcp_servers.get("customs_declarant") if isinstance(mcp_servers, dict) else None
-    decl_env = (decl_spec or {}).get("env") or {}
-    decl_url = str(decl_env.get("DECLARANT_API_URL") or "").strip().rstrip("/")
-    decl_key = str(decl_env.get("DECLARANT_API_KEY") or "").strip()
-    if decl_url and decl_key and not offline:
-        t_dc = time.perf_counter()
-        dc_code, _, _, dc_ms = http_json_probe(
-            f"{decl_url}/api/v1/declarant/conversations?limit=1",
-            headers={"Authorization": f"Bearer {decl_key}", "X-API-Key": decl_key},
-            timeout=2.2,
-        )
-        # Accept 200 or 404 route prefix variation when server is reachable & TLS valid
-        dc_ok = dc_code in (200, 404)
-        results.append(
-            CheckResult(
-                category="auth_sources",
-                name="customs_declarant_api",
-                status=STATUS_PASS if dc_ok else STATUS_WARN,
-                summary=f"Endpoint reachable (HTTP {dc_code}, {dc_ms:.0f}ms)",
-                latency_ms=dc_ms,
-            )
-        )
-
-    # 2. Stores Monetization readiness
-    t1 = time.perf_counter()
-    sm_env = parse_dotenv_file(home / ".config" / "stores-monetization" / ".env")
-    if not sm_env:
-        sm_env = parse_dotenv_file(home / "Projects" / "stores-monetization-mcp" / ".env")
-    has_rc = bool(sm_env.get("REVENUECAT_V2_SECRET_KEY") or sm_env.get("REVENUECAT_API_KEY"))
-    has_gplay = bool(sm_env.get("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON") or (home / ".config" / "stores-monetization").is_dir())
-    has_asc = bool(sm_env.get("ASC_ISSUER_ID") and sm_env.get("ASC_KEY_ID"))
-    has_paddle = bool(sm_env.get("PADDLE_API_KEY"))
-
-    missing_stores: List[str] = []
-    if not has_asc:
-        missing_stores.append("App Store Connect")
-    if not has_paddle:
-        missing_stores.append("Paddle")
-
-    results.append(
-        CheckResult(
-            category="auth_sources",
-            name="stores_monetization_keys",
-            status=STATUS_INFO if missing_stores else STATUS_PASS,
-            summary=(
-                f"Google Play & RevenueCat ready; pending optional setup: {', '.join(missing_stores)}"
-                if missing_stores else "Google Play, RevenueCat, ASC, and Paddle configured"
-            ),
-            latency_ms=(time.perf_counter() - t1) * 1000.0,
-            details={
-                "google_play_ready": has_gplay,
-                "revenuecat_ready": has_rc,
-                "app_store_connect_configured": has_asc,
-                "paddle_configured": has_paddle,
-            },
-        )
-    )
-
-    # 3. Todoist live token check (if configured in mcp_config.json)
-    todo_spec = mcp_servers.get("todoist") if isinstance(mcp_servers, dict) else None
-    todo_key = str(((todo_spec or {}).get("env") or {}).get("TODOIST_API_KEY") or "").strip()
-    if todo_key and not offline:
-        t2 = time.perf_counter()
-        td_code, _, td_raw, td_ms = http_json_probe(
-            "https://api.todoist.com/api/v1/projects?limit=1",
-            headers={"Authorization": f"Bearer {todo_key}"},
-            timeout=2.2,
-        )
-        results.append(
-            CheckResult(
-                category="auth_sources",
-                name="todoist_api_token",
-                status=STATUS_PASS if td_code == 200 else STATUS_FAIL,
-                summary=f"Todoist API {'live (HTTP 200)' if td_code == 200 else f'FAILED (HTTP {td_code}: {td_raw[:60]})'} ({td_ms:.0f}ms)",
-                latency_ms=(time.perf_counter() - t2) * 1000.0,
-            )
-        )
-
-    return results
-
-
-def check_social_circuit_breakers_local(home: Path) -> CheckResult:
-    """
-    100% local, zero-network inspection of fail-closed anti-ban circuit breakers.
-    Never opens browsers or sends network traffic to any social platform.
-    """
-    t0 = time.perf_counter()
-    guard_files = {
-        "twitter": home / "Projects" / "social-media" / "twitter-x" / "target_creators_and_limits.json",
-        "linkedin": home / "Projects" / "social-media" / "linkedin" / "target_creators_and_limits.json",
-        "threads": home / "Projects" / "social-media" / "threads" / "target_creators_and_limits.json",
-        "facebook_groups": home / "Projects" / "social-media" / "archive" / "facebook" / "fb_automation_guard.json",
-        "fb_marketplace": home / "Projects" / "hcmc-gear-sale" / "config" / "fb_marketplace_guard.json",
-    }
-    frozen: List[str] = []
-    clear: List[str] = []
-    for channel, path in guard_files.items():
-        if not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if bool(data.get("automationBlocked")):
-                frozen.append(channel)
-            else:
-                clear.append(channel)
-        except Exception:
-            continue
-
-    st = STATUS_INFO if frozen else STATUS_PASS
-    summary = (
-        f"Active fail-closed freezes: {', '.join(frozen)} (clear: {', '.join(clear)})"
-        if frozen else f"All {len(clear)} local social circuit breakers clear"
-    )
-    return CheckResult(
-        category="anti_ban_guards",
-        name="social_circuit_breakers",
-        status=st,
-        summary=summary,
-        latency_ms=(time.perf_counter() - t0) * 1000.0,
-        details={"automation_blocked_channels": frozen, "clear_channels": clear},
-    )
-
-
 def check_launch_agents(home: Path) -> CheckResult:
     """Check user `launchctl list` exit codes and oversized StandardErrorPath logs."""
     t0 = time.perf_counter()
@@ -1810,6 +1022,36 @@ def run_safe_fixes(home: Path) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
+def local_checks_path(home: Path) -> Path:
+    override = os.environ.get("HARNESS_DOCTOR_LOCAL", "").strip()
+    return Path(override).expanduser() if override else home / ".config" / "agy" / "harness_doctor_local.py"
+
+
+def load_local_checks(path: Path, ctx: Dict[str, Any]) -> List[Callable[[], List[CheckResult]]]:
+    """Return the checks from the optional local file, or a single WARN when it cannot be loaded."""
+    if not path.is_file():
+        return []
+    try:
+        # Run as a script this module is `__main__`. Register it under its real name so the local
+        # file imports this very instance instead of loading a second copy.
+        sys.modules.setdefault("harness_doctor", sys.modules[__name__])
+        spec = importlib.util.spec_from_file_location("harness_doctor_local", path)
+        if spec is None or spec.loader is None:
+            raise ImportError("not a Python file")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        return list(module.build_checks(ctx))
+    except Exception as exc:
+        failure = CheckResult(
+            category="internal",
+            name="local_checks",
+            status=STATUS_WARN,
+            summary=f"Could not load {path}: {type(exc).__name__}: {exc}",
+        )
+        return [lambda: [failure]]
+
+
 def run_all_checks(home: Optional[Path] = None, offline: bool = False) -> Dict[str, Any]:
     root_home = home or Path.home()
     started = time.perf_counter()
@@ -1827,31 +1069,15 @@ def run_all_checks(home: Optional[Path] = None, offline: bool = False) -> Dict[s
         lambda: check_antigravity_core(root_home, procs),
         lambda: check_rules_and_hooks(root_home),
         lambda: [check_daemon_hud(procs)],
-        lambda: [check_daemon_lifelog(root_home)],
-        lambda: [check_daemon_day_copilot(root_home, procs)],
-        lambda: check_agent_chrome_and_recorder(root_home, procs),
         lambda: [check_daemon_ollama()],
-        lambda: [check_cognee_rag(root_home, procs)],
         lambda: check_mcp_servers(root_home, offline=offline),
-        lambda: [
-            _probe_google_oauth_file(
-                root_home / ".google_workspace_mcp" / "credentials" / f.name,
-                f"google_oauth:{'gsc' if 'gsc' in f.name else 'workspace_primary'}",
-                offline=offline,
-            )
-            for f in sorted((root_home / ".google_workspace_mcp" / "credentials").glob("*.json"))
-            if f.name != "oauth_states.json"
-        ]
-        if (root_home / ".google_workspace_mcp" / "credentials").is_dir()
-        else [],
-        lambda: [_probe_telegram_health(root_home, offline=offline)],
-        lambda: _probe_growth_and_stores_configs(root_home, mcp_servers, offline=offline),
-        lambda: [check_social_circuit_breakers_local(root_home)],
         lambda: [check_launch_agents(root_home)],
     ]
+    ctx = {"home": root_home, "procs": procs, "mcp_servers": mcp_servers, "offline": offline}
+    tasks.extend(load_local_checks(local_checks_path(root_home), ctx))
 
     all_results: List[CheckResult] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=14) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(tasks))) as executor:
         futures = [executor.submit(fn) for fn in tasks]
         for fut in futures:
             try:

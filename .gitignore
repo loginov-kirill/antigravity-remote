@@ -60,8 +60,9 @@ agent-pod/apps/desktop/build/
 # Local screenshot gallery (carries project and chat names)
 screenshots/
 
-# Private local files that are not part of the product. The deploy script already copies hq-hub only
-# when the folder is present, so an untracked copy keeps working locally.
+# Private local files that are not part of the product: a local dashboard folder, and any
+# systemd unit besides the two the bridge ships.
 cloud-hetzner/hq-hub/
-cloud-hetzner/systemd/agy-collab-crm-board.service
-cloud-hetzner/systemd/agy-*-pitch-queue.service
+cloud-hetzner/systemd/*
+!cloud-hetzner/systemd/agy-keyring-unlock.service
+!cloud-hetzner/systemd/agy-linux-bridge.service
