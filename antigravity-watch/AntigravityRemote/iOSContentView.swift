@@ -4504,6 +4504,10 @@ struct iOSNewChatSheet: View {
                     pendingAttachments.append(attachment)
                     errorText = nil
                 },
+                onText: { text in
+                    promptText = DroppedText.append(text, to: promptText)
+                    errorText = nil
+                },
                 onError: { message in
                     errorText = message
                 }
@@ -5838,6 +5842,10 @@ struct iOSChatDetailView: View {
                 accent: AGYTheme.accent,
                 onAttachment: { attachment in
                     pendingAttachments.append(attachment)
+                    statusBanner = nil
+                },
+                onText: { text in
+                    draftText = DroppedText.append(text, to: draftText)
                     statusBanner = nil
                 },
                 onError: { message in

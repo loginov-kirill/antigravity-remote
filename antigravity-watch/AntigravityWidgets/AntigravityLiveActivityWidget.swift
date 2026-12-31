@@ -99,7 +99,7 @@ struct AntigravityLockScreenWidget: Widget {
             AntigravityLockScreenWidgetView()
         }
         .configurationDisplayName("New Chat")
-        .description("Quickly open \(ProductName.display) to start a new chat from the Lock Screen.")
+        .description("Start a new chat from the Lock Screen.")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular])
     }
 }
@@ -127,7 +127,7 @@ struct NewChatControlWidget: ControlWidget {
             }
         }
         .displayName("New Chat")
-        .description("Open \(ProductName.display) to start a new chat.")
+        .description("Open the app to start a new chat.")
     }
 }
 

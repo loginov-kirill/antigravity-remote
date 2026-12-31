@@ -277,7 +277,7 @@ struct AntigravityDashboardProvider: TimelineProvider {
     }
 }
 
-// MARK: - Interactive Home Screen Dashboard Widget (Small / Medium / Large)
+// MARK: - Interactive Home Screen Dashboard Widget (Small / Medium / Large, Extra Large on iPad)
 
 struct AntigravityDashboardWidget: Widget {
     static let kind: String = "com.solotounicorn.AntigravityRemote.DashboardWidget"
@@ -288,7 +288,7 @@ struct AntigravityDashboardWidget: Widget {
         }
         .configurationDisplayName("Agents Dashboard")
         .description("Monitor active agents, approve or stop tasks, open Live Previews, and launch project chats from your Home Screen.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 
@@ -311,6 +311,8 @@ private struct AntigravityDashboardWidgetView: View {
                 mediumView
             case .systemLarge:
                 largeView
+            case .systemExtraLarge:
+                extraLargeView
             default:
                 mediumView
             }
@@ -510,15 +512,7 @@ private struct AntigravityDashboardWidgetView: View {
                 unconfiguredPlaceholder
             } else {
                 if displayChats.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 13))
-                            .foregroundStyle(WidgetTheme.textMuted)
-                        Text("No active agents — start a new chat below")
-                            .font(.system(size: 12))
-                            .foregroundStyle(WidgetTheme.textSecondary)
-                    }
-                    .padding(.vertical, 12)
+                    noActiveAgentsRow
                 } else {
                     VStack(spacing: 6) {
                         ForEach(displayChats.prefix(4)) { chat in
@@ -529,60 +523,134 @@ private struct AntigravityDashboardWidgetView: View {
 
                 Spacer(minLength: 2)
 
-                // Quick Projects launcher strip
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("QUICK LAUNCH")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(WidgetTheme.textMuted)
-                        .tracking(0.6)
+                quickLaunchStrip(maxProjects: 3)
+            }
+        }
+        .widgetURL(URL(string: "antigravity-remote://home"))
+    }
 
-                    let quickProjs = Array(entry.snapshot.projects.filter { $0.name != "Global" }.prefix(3))
-                    HStack(spacing: 6) {
-                        Link(destination: widgetNewChatURL(projectId: "outside-of-project")) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "globe")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(WidgetTheme.accent)
-                                Text("Global")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(WidgetTheme.textPrimary)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity)
-                            .background(WidgetTheme.accent.opacity(0.14))
-                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(WidgetTheme.accent.opacity(0.32), lineWidth: 0.8))
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
-                        }
+    // MARK: Extra Large Dashboard (iPad)
 
-                        ForEach(quickProjs) { proj in
-                            Link(destination: widgetNewChatURL(projectId: proj.projectId.isEmpty ? proj.name : proj.projectId)) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "folder.fill")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(proj.activeCount > 0 ? WidgetTheme.accent : WidgetTheme.textSecondary)
-                                    Text(proj.name)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(WidgetTheme.textPrimary)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 7)
-                                .frame(maxWidth: .infinity)
-                                .background(WidgetTheme.surface)
-                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(WidgetTheme.border, lineWidth: 0.8))
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-                            }
-                        }
+    /// Two columns, chats that wait for an answer first.
+    private var extraLargeView: some View {
+        let chats = DashboardChatOrder.pick(
+            active: entry.snapshot.activeChats,
+            recent: entry.snapshot.recentChats,
+            limit: 8,
+            isWaiting: \.isWaiting,
+            isWorking: \.isWorking
+        )
+        return VStack(alignment: .leading, spacing: 8) {
+            dashboardHeaderBar
+
+            if !entry.isConfigured {
+                unconfiguredPlaceholder
+                Spacer(minLength: 0)
+            } else if chats.isEmpty {
+                noActiveAgentsRow
+                Spacer(minLength: 2)
+                quickLaunchStrip(maxProjects: 5)
+            } else {
+                // The widget is shorter on a small iPad, so a row that does not fit is left out.
+                ViewThatFits(in: .vertical) {
+                    if chats.count > 6 {
+                        extraLargeChats(chats, showsLaunchStrip: true)
+                        extraLargeChats(chats, showsLaunchStrip: false)
                     }
+                    extraLargeChats(Array(chats.prefix(6)), showsLaunchStrip: true)
+                    extraLargeChats(Array(chats.prefix(6)), showsLaunchStrip: false)
+                    extraLargeChats(Array(chats.prefix(4)), showsLaunchStrip: true)
                 }
             }
         }
         .widgetURL(URL(string: "antigravity-remote://home"))
     }
 
+    private func extraLargeChats(_ chats: [SharedChatSummary], showsLaunchStrip: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Grid(horizontalSpacing: 8, verticalSpacing: 6) {
+                ForEach(Array(stride(from: 0, to: chats.count, by: 2)), id: \.self) { index in
+                    GridRow {
+                        interactiveChatRow(chats[index])
+                        if index + 1 < chats.count {
+                            interactiveChatRow(chats[index + 1])
+                        } else {
+                            Color.clear.gridCellUnsizedAxes(.vertical)
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            if showsLaunchStrip {
+                quickLaunchStrip(maxProjects: 5)
+            }
+        }
+    }
+
     // MARK: Shared Subviews
+
+    private var noActiveAgentsRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13))
+                .foregroundStyle(WidgetTheme.textMuted)
+            Text("No active agents. Start a new chat below.")
+                .font(.system(size: 12))
+                .foregroundStyle(WidgetTheme.textSecondary)
+        }
+        .padding(.vertical, 12)
+    }
+
+    /// Starts a new chat in one of the first projects.
+    private func quickLaunchStrip(maxProjects: Int) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("QUICK LAUNCH")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(WidgetTheme.textMuted)
+                .tracking(0.6)
+
+            let quickProjs = Array(entry.snapshot.projects.filter { $0.name != "Global" }.prefix(maxProjects))
+            HStack(spacing: 6) {
+                Link(destination: widgetNewChatURL(projectId: "outside-of-project")) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(WidgetTheme.accent)
+                        Text("Global")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(WidgetTheme.textPrimary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .background(WidgetTheme.accent.opacity(0.14))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(WidgetTheme.accent.opacity(0.32), lineWidth: 0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+
+                ForEach(quickProjs) { proj in
+                    Link(destination: widgetNewChatURL(projectId: proj.projectId.isEmpty ? proj.name : proj.projectId)) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(proj.activeCount > 0 ? WidgetTheme.accent : WidgetTheme.textSecondary)
+                            Text(proj.name)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(WidgetTheme.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity)
+                        .background(WidgetTheme.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(WidgetTheme.border, lineWidth: 0.8))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+            }
+        }
+    }
 
     private var dashboardHeaderBar: some View {
         HStack(spacing: 6) {

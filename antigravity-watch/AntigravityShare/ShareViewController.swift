@@ -1,3 +1,4 @@
+import ImageIO
 import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -10,6 +11,8 @@ final class ShareViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // The sheet is always dark. `preferredColorScheme` does not reach the system controls in here.
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = UIColor(red: 0.055, green: 0.059, blue: 0.071, alpha: 1.0)
 
         let model = ShareComposerViewModel(extensionContext: extensionContext)
@@ -58,6 +61,15 @@ final class ShareViewController: UIViewController {
 }
 
 // MARK: - Share Composer ViewModel
+
+/// What came out of one shared item.
+private enum SharedLoad {
+    case item(SharedAttachmentItem)
+    /// Shown to the user, the item is left out.
+    case problem(String)
+    /// The source app offers nothing of this kind, so the next kind is tried.
+    case nothing
+}
 
 private struct SharedAttachmentItem: Identifiable, Equatable {
     let id = UUID()
@@ -215,6 +227,17 @@ private final class ShareComposerViewModel: ObservableObject {
         var urls: [String] = []
         var texts: [String] = []
         var files: [SharedAttachmentItem] = []
+        var problems: [String] = []
+
+        /// True when the item is dealt with, either attached or refused for a reason.
+        func take(_ load: SharedLoad) -> Bool {
+            switch load {
+            case .item(let file): files.append(file)
+            case .problem(let message): problems.append(message)
+            case .nothing: return false
+            }
+            return true
+        }
 
         for item in inputItems {
             if let attrText = item.attributedContentText?.string.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -225,17 +248,13 @@ private final class ShareComposerViewModel: ObservableObject {
 
             let providers = item.attachments ?? []
             for (idx, provider) in providers.enumerated() {
-                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    if let imgItem = await loadImageAttachment(from: provider, index: idx) {
-                        files.append(imgItem)
-                        continue
-                    }
+                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
+                   take(await loadImageAttachment(from: provider, index: idx)) {
+                    continue
                 }
-                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                    if let fileItem = await loadFileAttachment(from: provider) {
-                        files.append(fileItem)
-                        continue
-                    }
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
+                   take(await loadFileAttachment(from: provider)) {
+                    continue
                 }
                 if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                     if let urlStr = await loadURLString(from: provider), !urls.contains(urlStr) {
@@ -259,10 +278,8 @@ private final class ShareComposerViewModel: ObservableObject {
                         continue
                     }
                 }
-                if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) || provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
-                    if let genericFile = await loadGenericDataAttachment(from: provider, index: idx) {
-                        files.append(genericFile)
-                    }
+                if !take(await loadGenericDataAttachment(from: provider, index: idx)) {
+                    problems.append("Could not read \(Self.label(provider.suggestedName))")
                 }
             }
         }
@@ -272,6 +289,12 @@ private final class ShareComposerViewModel: ObservableObject {
         self.sharedURLs = urls
         self.sharedTextSnippets = cleanedTexts
         self.attachments = files
+        if !problems.isEmpty { self.errorMessage = problems.joined(separator: "\n") }
+    }
+
+    private nonisolated static func label(_ name: String?) -> String {
+        guard let name, !name.isEmpty else { return "a shared item" }
+        return "\"\(name)\""
     }
 
     private func loadURLString(from provider: NSItemProvider) async -> String? {
@@ -304,129 +327,114 @@ private final class ShareComposerViewModel: ObservableObject {
         }
     }
 
-    private func loadImageAttachment(from provider: NSItemProvider, index: Int) async -> SharedAttachmentItem? {
+    private func loadImageAttachment(from provider: NSItemProvider, index: Int) async -> SharedLoad {
         await withCheckedContinuation { continuation in
             provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { item, _ in
-                var rawData: Data? = nil
-                var filename = "shared_image_\(index + 1).jpg"
-
+                let load: SharedLoad
                 if let url = item as? URL {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    rawData = try? Data(contentsOf: url)
-                    let base = url.lastPathComponent
-                    if !base.isEmpty { filename = base }
-                } else if let image = item as? UIImage {
-                    rawData = Self.compressImage(image)
-                } else if let data = item as? Data {
-                    rawData = data
-                }
-
-                guard let data = rawData, !data.isEmpty else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-
-                // Downscale huge photos for fast mobile upload
-                let finalData: Data
-                let thumb: UIImage?
-                if let uiImage = UIImage(data: data) {
-                    thumb = Self.makeThumbnail(uiImage, maxDimension: 180)
-                    if data.count > 2_500_000 {
-                        finalData = Self.compressImage(uiImage) ?? data
-                        if !filename.lowercased().hasSuffix(".jpg") && !filename.lowercased().hasSuffix(".jpeg") {
-                            filename = ((filename as NSString).deletingPathExtension) + ".jpg"
-                        }
-                    } else {
-                        finalData = data
+                    load = Self.readFile(at: url) { data in
+                        Self.imageItem(data, suggestedName: url.lastPathComponent, index: index)
                     }
+                } else if let image = item as? UIImage, let png = image.pngData() {
+                    load = .item(Self.imageItem(png, suggestedName: provider.suggestedName, index: index))
+                } else if let data = item as? Data, !data.isEmpty {
+                    load = .item(Self.imageItem(data, suggestedName: provider.suggestedName, index: index))
                 } else {
-                    finalData = data
-                    thumb = nil
+                    load = .nothing
                 }
-
-                continuation.resume(returning: SharedAttachmentItem(
-                    filename: filename,
-                    data: finalData,
-                    thumbnail: thumb,
-                    isImage: true
-                ))
+                continuation.resume(returning: load)
             }
         }
     }
 
-    private func loadFileAttachment(from provider: NSItemProvider) async -> SharedAttachmentItem? {
+    private func loadFileAttachment(from provider: NSItemProvider) async -> SharedLoad {
         await withCheckedContinuation { continuation in
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                 guard let url = item as? URL else {
-                    continuation.resume(returning: nil)
+                    continuation.resume(returning: .nothing)
                     return
                 }
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let filename = url.lastPathComponent.isEmpty ? "shared_file.bin" : url.lastPathComponent
-                let isImg = ["png", "jpg", "jpeg", "heic", "webp", "gif"].contains(url.pathExtension.lowercased())
-                let thumb = isImg ? UIImage(data: data).flatMap { Self.makeThumbnail($0, maxDimension: 180) } : nil
-                continuation.resume(returning: SharedAttachmentItem(
-                    filename: filename,
-                    data: data,
-                    thumbnail: thumb,
-                    isImage: isImg
-                ))
+                continuation.resume(returning: Self.readFile(at: url) { data in
+                    SharedAttachmentItem(
+                        filename: url.lastPathComponent.isEmpty ? "shared_file.bin" : url.lastPathComponent,
+                        data: data,
+                        thumbnail: nil,
+                        isImage: false
+                    )
+                })
             }
         }
     }
 
-    private func loadGenericDataAttachment(from provider: NSItemProvider, index: Int) async -> SharedAttachmentItem? {
-        let typeId = provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
-            ? UTType.pdf.identifier
-            : UTType.data.identifier
+    private func loadGenericDataAttachment(from provider: NSItemProvider, index: Int) async -> SharedLoad {
+        // The type says which extension the file gets, so the agent can tell what it is.
+        guard let type = provider.registeredTypeIdentifiers.lazy.compactMap({ UTType($0) })
+            .first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) else { return .nothing }
         return await withCheckedContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
-                guard let data, !data.isEmpty else {
-                    continuation.resume(returning: nil)
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                guard let url else {
+                    continuation.resume(returning: .nothing)
                     return
                 }
-                let ext = (typeId == UTType.pdf.identifier) ? "pdf" : "bin"
-                let suggested = provider.suggestedName.flatMap { $0.isEmpty ? nil : $0 }
-                let filename = suggested ?? "shared_file_\(index + 1).\(ext)"
-                continuation.resume(returning: SharedAttachmentItem(
-                    filename: filename,
-                    data: data,
-                    thumbnail: nil,
-                    isImage: false
-                ))
+                let name = DroppedFileName.make(
+                    suggested: provider.suggestedName,
+                    fileExtension: type.preferredFilenameExtension ?? "",
+                    fallback: "shared_file_\(index + 1)"
+                )
+                continuation.resume(returning: Self.readFile(at: url, name: name) { data in
+                    SharedAttachmentItem(filename: name, data: data, thumbnail: nil, isImage: false)
+                })
             }
         }
     }
 
-    private nonisolated static func compressImage(_ image: UIImage) -> Data? {
-        let maxDim: CGFloat = 2048
-        let size = image.size
-        let scale = min(1.0, maxDim / max(size.width, size.height, 1))
-        if scale < 1.0 {
-            let targetSize = CGSize(width: round(size.width * scale), height: round(size.height * scale))
-            let renderer = UIGraphicsImageRenderer(size: targetSize)
-            let resized = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: targetSize))
-            }
-            return resized.jpegData(compressionQuality: 0.85)
-        }
-        return image.jpegData(compressionQuality: 0.85)
+    /// The Mac refuses more than this, and an extension that loads much more is killed by the system.
+    private nonisolated static let byteLimit = 30 * 1024 * 1024
+
+    private nonisolated static func readFile(
+        at url: URL,
+        name: String? = nil,
+        make: (Data) -> SharedAttachmentItem
+    ) -> SharedLoad {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let shownName = label(name ?? url.lastPathComponent)
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size <= byteLimit else { return .problem("\(shownName) exceeds 30 MB") }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return .problem("Could not read \(shownName)") }
+        return .item(make(data))
     }
 
-    private nonisolated static func makeThumbnail(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let scale = min(1.0, maxDimension / max(size.width, size.height, 1))
-        let targetSize = CGSize(width: max(1, round(size.width * scale)), height: max(1, round(size.height * scale)))
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
+    /// The agents open png, jpg, gif and webp. Everything else, such as HEIC from the camera, becomes
+    /// a JPEG, and so does a picture too large for a quick upload.
+    private nonisolated static func imageItem(_ data: Data, suggestedName: String?, index: Int) -> SharedAttachmentItem {
+        let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        let type = source.flatMap { CGImageSourceGetType($0) }.flatMap { UTType($0 as String) }
+        let isAccepted = [UTType.png, .jpeg, .gif, .webP].contains { type?.conforms(to: $0) == true }
+
+        var bytes = data
+        var ext = type?.preferredFilenameExtension ?? ""
+        if !isAccepted || data.count > 2_500_000,
+           let jpeg = source.flatMap({ downsampled($0, maxPixelSize: 2048) })?.jpegData(compressionQuality: 0.85) {
+            bytes = jpeg
+            ext = "jpg"
         }
+        return SharedAttachmentItem(
+            filename: DroppedFileName.make(suggested: suggestedName, fileExtension: ext, fallback: "shared_image_\(index + 1)"),
+            data: bytes,
+            thumbnail: source.flatMap { downsampled($0, maxPixelSize: 180) },
+            isImage: true
+        )
+    }
+
+    /// Never decodes the full picture, the memory limit of an extension is small.
+    private nonisolated static func downsampled(_ source: CGImageSource, maxPixelSize: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 
     // MARK: - Send to Antigravity Mac Bridge
@@ -544,6 +552,10 @@ private struct ShareComposerView: View {
     @ObservedObject var viewModel: ShareComposerViewModel
     let onDismiss: () -> Void
     let onOpenAppURL: (URL) -> Void
+
+    @State private var chatQuery = ""
+    @State private var showsAllChats = false
+    private static let shortListCount = 8
 
     private let bg = Color(red: 0.055, green: 0.059, blue: 0.071)
     private let surface = Color(red: 0.098, green: 0.106, blue: 0.128)
@@ -805,48 +817,111 @@ private struct ShareComposerView: View {
                         .foregroundStyle(Color.white.opacity(0.5))
                         .padding(.vertical, 6)
                 } else {
-                    VStack(spacing: 6) {
-                        ForEach(viewModel.chats.prefix(8)) { chat in
-                            let isSelected = viewModel.selectedChatId == chat.id
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                viewModel.selectedChatId = chat.id
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Circle()
-                                        .fill(chat.isWaiting ? Color.orange : (chat.isRunning ? accent : Color.gray))
-                                        .frame(width: 7, height: 7)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(chat.title)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(1)
-                                        Text(chat.projectName)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(Color.white.opacity(0.55))
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if isSelected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(accent)
-                                    }
-                                }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 8.5)
-                                .background(isSelected ? accent.opacity(0.14) : surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(isSelected ? accent.opacity(0.6) : border, lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    existingChatPicker
                 }
             }
         }
+    }
+
+    /// Typing searches all chats the app knows, without a query the list stays short.
+    private var shownChats: [SharedChatSummary] {
+        let query = chatQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query.isEmpty else {
+            return viewModel.chats.filter {
+                $0.title.localizedStandardContains(query) || $0.projectName.localizedStandardContains(query)
+            }
+        }
+        guard !showsAllChats else { return viewModel.chats }
+        // A chat picked from the search stays in sight after the query is cleared.
+        return viewModel.chats.enumerated()
+            .filter { $0.offset < Self.shortListCount || $0.element.id == viewModel.selectedChatId }
+            .map(\.element)
+    }
+
+    private var existingChatPicker: some View {
+        VStack(spacing: 6) {
+            if viewModel.chats.count > Self.shortListCount {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                    TextField("Search chats", text: $chatQuery)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8.5)
+                .background(surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+
+            ForEach(shownChats) { chat in
+                chatRow(chat)
+            }
+
+            // The search can hide the picked chat, and Send would still go there.
+            if let picked = viewModel.chats.first(where: { $0.id == viewModel.selectedChatId }),
+               !shownChats.contains(where: { $0.id == picked.id }) {
+                Text("Sends to \(picked.title)")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+            }
+
+            if shownChats.isEmpty {
+                Text("No chat matches the search")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.5))
+                    .padding(.vertical, 6)
+            } else if chatQuery.isEmpty, !showsAllChats, viewModel.chats.count > shownChats.count {
+                Button("Show all \(viewModel.chats.count) chats") { showsAllChats = true }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func chatRow(_ chat: SharedChatSummary) -> some View {
+        let isSelected = viewModel.selectedChatId == chat.id
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            viewModel.selectedChatId = chat.id
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(chat.isWaiting ? Color.orange : (chat.isRunning ? accent : Color.gray))
+                    .frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(chat.projectName)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.55))
+                        .lineLimit(1)
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(accent)
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8.5)
+            .background(isSelected ? accent.opacity(0.14) : surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isSelected ? accent.opacity(0.6) : border, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
     }
 
     private var promptSection: some View {

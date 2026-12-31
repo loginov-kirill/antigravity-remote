@@ -7,6 +7,7 @@ enum ProductNameTests {
     static func run() {
         plists()
         intents()
+        widgets()
     }
 
     private static func plists() {
@@ -45,6 +46,19 @@ enum ProductNameTests {
         }
         TestRunner.equal("no device name and no hardcoded product name", offenders, [])
         TestRunner.equal("every phrase names the app", phrases.filter { !$0.contains(#"\(.applicationName)"#) }, [])
+    }
+
+    /// WidgetKit crashes on a gallery text with an interpolated value, and then no widget of the app
+    /// loads at all.
+    private static func widgets() {
+        TestRunner.group("Product name: widget gallery")
+        var texts: [String] = []
+        for file in swiftFiles() where file.path.contains("Widgets/") {
+            let source = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            texts += captures(#"\.(?:configurationDisplayName|description)\((.*)\)"#, in: source)
+        }
+        TestRunner.check("found the gallery texts", texts.count >= 8, "\(texts.count) texts")
+        TestRunner.equal("every text is a plain literal", texts.filter { !$0.hasPrefix("\"") || $0.contains("\\(") }, [])
     }
 
     private static func swiftFiles() -> [URL] {

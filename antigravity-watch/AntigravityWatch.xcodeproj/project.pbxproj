@@ -61,6 +61,9 @@
 		C80000802000000000000001 /* TabletKeyboardCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000800000000000000001 /* TabletKeyboardCommands.swift */; };
 		C80000902000000000000001 /* AttachmentDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000900000000000000001 /* AttachmentDrop.swift */; };
 		C80000A02000000000000001 /* DroppedFileName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000A00000000000000001 /* DroppedFileName.swift */; };
+		C8000D034000000000000001 /* DroppedFileName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000A00000000000000001 /* DroppedFileName.swift */; };
+		C8000D012000000000000001 /* DroppedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7000D010000000000000001 /* DroppedText.swift */; };
+		C8000D023000000000000001 /* DashboardChatOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7000D020000000000000001 /* DashboardChatOrder.swift */; };
 		C80000602000000000000001 /* PairingConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000600000000000000001 /* PairingConfirmation.swift */; };
 		AA0000400000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
 		AA0000410000000000000001 /* QuestionApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000400000000000000001 /* QuestionApproval.swift */; };
@@ -212,6 +215,8 @@
 		C70000800000000000000001 /* TabletKeyboardCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletKeyboardCommands.swift; sourceTree = "<group>"; };
 		C70000900000000000000001 /* AttachmentDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentDrop.swift; sourceTree = "<group>"; };
 		C70000A00000000000000001 /* DroppedFileName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroppedFileName.swift; sourceTree = "<group>"; };
+		C7000D010000000000000001 /* DroppedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroppedText.swift; sourceTree = "<group>"; };
+		C7000D020000000000000001 /* DashboardChatOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardChatOrder.swift; sourceTree = "<group>"; };
 		C70000600000000000000001 /* PairingConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingConfirmation.swift; sourceTree = "<group>"; };
 		BB0000400000000000000001 /* QuestionApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionApproval.swift; sourceTree = "<group>"; };
 		C70000D00000000000000001 /* ProjectLaunchPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLaunchPreset.swift; sourceTree = "<group>"; };
@@ -298,6 +303,8 @@
 				C70001100000000000000001 /* ChromeShot.swift */,
 				C70001300000000000000001 /* ShotMarkup.swift */,
 				C70000A00000000000000001 /* DroppedFileName.swift */,
+				C7000D010000000000000001 /* DroppedText.swift */,
+				C7000D020000000000000001 /* DashboardChatOrder.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
 				C70000B00000000000000001 /* TabletSplitWidth.swift */,
 				C70000F10000000000000001 /* ChatTextScale.swift */,
@@ -627,6 +634,7 @@
 				C80000502000000000000001 /* ServerSnapshotOrder.swift in Sources */,
 				C80000602000000000000001 /* PairingConfirmation.swift in Sources */,
 				C80000A02000000000000001 /* DroppedFileName.swift in Sources */,
+				C8000D012000000000000001 /* DroppedText.swift in Sources */,
 				C80000902000000000000001 /* AttachmentDrop.swift in Sources */,
 				C80000802000000000000001 /* TabletKeyboardCommands.swift in Sources */,
 			);
@@ -640,6 +648,7 @@
 				AA0000420000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000200000000000000001 /* AntigravityLiveActivityWidget.swift in Sources */,
 				AA0000260000000000000001 /* AntigravityHomeWidgets.swift in Sources */,
+				C8000D023000000000000001 /* DashboardChatOrder.swift in Sources */,
 				AA0000210000000000000001 /* AntigravityLiveActivity.swift in Sources */,
 				C80000103000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000203000000000000001 /* BridgeRequestSignature.swift in Sources */,
@@ -655,6 +664,7 @@
 				AA0000280000000000000001 /* SharedBridgeStore.swift in Sources */,
 				AA0000430000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000270000000000000001 /* ShareViewController.swift in Sources */,
+				C8000D034000000000000001 /* DroppedFileName.swift in Sources */,
 				C80000104000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000304000000000000001 /* SendDelivery.swift in Sources */,
