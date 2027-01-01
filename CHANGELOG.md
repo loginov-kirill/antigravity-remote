@@ -142,6 +142,9 @@ cloud. The phone also stops depending on the Mac being awake.
   until "Show full reasoning" is tapped.
 - The app presents itself as **Agents** on the Home Screen, since it no longer
   drives only Antigravity.
+- **New Chat fits a short iPad window.** In a half-height window the top rows slid under
+  Cancel and the start button fell off the sheet. The sheet now opens tall enough for the
+  whole composer, scrolls when it still does not fit, and keeps the start button in view.
 
 ### Apple Watch
 

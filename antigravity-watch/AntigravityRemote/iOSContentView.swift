@@ -4226,6 +4226,13 @@ private func composePromptWithSlashCommand(_ cmd: WatchSlashCommand?, text: Stri
     return "/\(cmd.name) \(trimmed)"
 }
 
+/// Half height like `.medium`, but never shorter than the whole composer while the window has room for it.
+private struct NewChatDetent: CustomPresentationDetent {
+    static func height(in context: Context) -> CGFloat? {
+        min(max(context.maxDetentValue * 0.5, 430), context.maxDetentValue)
+    }
+}
+
 struct iOSNewChatSheet: View {
     let initialProjectId: String
     var initialPrompt: String = ""
@@ -4310,10 +4317,10 @@ struct iOSNewChatSheet: View {
         return list
     }
 
+    // Scrolls with a pinned button: a short window (iPad multitasking, landscape with the keyboard up)
+    // would otherwise push the top rows under the navigation bar and the button off the sheet.
     private var newChatRootStack: some View {
-        ZStack {
-            AGYTheme.bg.ignoresSafeArea()
-
+        ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 // 1-Tap Runtime Engine Switcher (Antigravity <-> Claude Code)
                 engineSwitcherBar
@@ -4333,13 +4340,16 @@ struct iOSNewChatSheet: View {
                 promptTextField
 
                 errorTextLine
-
-                Spacer()
-
-                submitChatButton
             }
-            .padding(.top, 12)
+            .padding(.vertical, 12)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            submitChatButton
+                .padding(.top, 8)
+                .background(AGYTheme.bg)
+        }
+        .background(AGYTheme.bg.ignoresSafeArea())
     }
 
     // Staged so no single expression carries the whole new-chat modifier list.
@@ -4532,7 +4542,7 @@ struct iOSNewChatSheet: View {
                 voiceRecorder.cancelRecording()
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.custom(NewChatDetent.self), .large])
     }
 
     private var engineSwitcherBar: some View {
