@@ -75,13 +75,13 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     --sb-emerald: #059669;
     --sb-emerald-ink: #047857;
     --sb-amber: #d97706;
-    --sb-amber-ink: #b45309;
-    --sb-amber-soft: rgba(217, 119, 6, 0.09);
-    --sb-amber-border: rgba(217, 119, 6, 0.26);
+    --sb-amber-ink: #92400e;
+    --sb-amber-soft: rgba(217, 119, 6, 0.08);
+    --sb-amber-border: rgba(217, 119, 6, 0.22);
     --sb-crimson: #dc2626;
     --sb-crimson-ink: #b91c1c;
-    --sb-crimson-soft: rgba(220, 38, 38, 0.08);
-    --sb-crimson-border: rgba(220, 38, 38, 0.24);
+    --sb-crimson-soft: rgba(220, 38, 38, 0.075);
+    --sb-crimson-border: rgba(220, 38, 38, 0.22);
     --sb-purple: #7c3aed;
 
     --sb-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -118,16 +118,16 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     --sb-amber: #f59e0b;
     --sb-amber-ink: #fbbf24;
     --sb-amber-soft: rgba(245, 158, 11, 0.12);
-    --sb-amber-border: rgba(251, 191, 36, 0.28);
+    --sb-amber-border: rgba(251, 191, 36, 0.26);
     --sb-crimson: #ef4444;
     --sb-crimson-ink: #f87171;
     --sb-crimson-soft: rgba(239, 68, 68, 0.12);
-    --sb-crimson-border: rgba(248, 113, 113, 0.30);
+    --sb-crimson-border: rgba(248, 113, 113, 0.28);
     --sb-purple: #a855f7;
 
     --sb-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
     --sb-dialog-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
-    --sb-backdrop: rgba(0, 0, 0, 0.56);
+    --sb-backdrop: rgba(8, 10, 14, 0.72);
     --sb-scrollbar: #272a33;
     --sb-scrollbar-hover: #3a3e4a;
   }
