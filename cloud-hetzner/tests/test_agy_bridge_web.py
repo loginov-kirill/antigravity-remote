@@ -23,7 +23,7 @@ class BridgeWebDashboardTests(unittest.TestCase):
             "--sb-surface: #181b21",
             "--sb-bg: #f7f7f5",
             "--sb-surface: #ffffff",
-            "--sb-surface-elevated: #f5f6f8",
+            "--sb-surface-elevated: #f5f5f2",
             "--sb-primary-bg:",
             "--sb-primary-fg:",
             "hq_theme",
