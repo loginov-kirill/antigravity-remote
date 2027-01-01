@@ -1630,6 +1630,32 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             } else if host == "smart-action" || host == "action-button" {
                 self.triggerSmartActionRouter()
                 return true
+            } else if host == "snap-site" || host == "markup-screenshot" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let rawPageURL = comps?.queryItems?.first(where: { $0.name == "url" || $0.name == "pageURL" })?.value ?? ""
+                let pageURL = SiteShotContext.sanitizeURL(rawPageURL)
+                let recordsVoice = (comps?.queryItems?.first(where: { $0.name == "voice" })?.value ?? "1") != "0"
+                self.showInstantNewChat = false
+                Task { @MainActor in
+                    if UIPasteboard.general.hasImages,
+                       let clipImg = UIPasteboard.general.image,
+                       let jpegData = clipImg.jpegData(compressionQuality: 0.92),
+                       let loaded = await ShotRenderer.load(jpegData) {
+                        await DoubleTapShot.present(loaded, pageURL: pageURL, recordsVoice: recordsVoice)
+                    } else if let pageURL {
+                        let fetchURL = SiteShotContext.resolveFetchableURL(
+                            pageURL,
+                            macHostAddress: self.hostAddress,
+                            localPorts: self.localPorts.map {
+                                SiteShotContext.PortRoute(port: $0.port, projectName: $0.projectName, tunnelURL: $0.tunnelURL)
+                            }
+                        )
+                        if case .success(let tall) = await FullPageWebSnapshotter.capture(url: fetchURL) {
+                            await DoubleTapShot.present(tall, pageURL: pageURL, recordsVoice: recordsVoice)
+                        }
+                    }
+                }
+                return true
             } else if host == "previews" || host == "ports" {
                 self.showInstantNewChat = false
                 self.pendingOpenLivePreviews = true
@@ -1884,6 +1910,35 @@ final class iOSBridgeClient: NSObject, ObservableObject {
         }
         if let problem = ChromeShotAnswer.problem(status: answer.status, body: answer.data) { return .failure(problem) }
         return .success(answer.data)
+    }
+
+    /// Requests a single-use 60-second download link for the Apple-signed Action Button `.shortcut`
+    /// so Safari can hand it directly to Shortcuts -> Add Shortcut.
+    func requestSiteSnapShortcutInstallURL() async -> (url: URL?, error: String?) {
+        struct TicketReply: Decodable {
+            let ok: Bool?
+            let path: String?
+            let error: String?
+        }
+        for base in orderedMacCandidateBases() {
+            guard !Task.isCancelled else { return (nil, "Cancelled") }
+            guard let endpoint = URL(string: base + "/api/shortcuts/site-snap-ticket") else { continue }
+            var req = makeRequest(url: endpoint, method: "POST", timeout: 12)
+            req.httpBody = Data()
+            guard let (data, response) = try? await session.data(for: req),
+                  let status = (response as? HTTPURLResponse)?.statusCode,
+                  !Self.isGatewayOrMacSleepingStatus(status) else { continue }
+            if let reply = try? JSONDecoder().decode(TicketReply.self, from: data) {
+                if status == 200, reply.ok == true, let path = reply.path, let fullURL = URL(string: base + path) {
+                    return (fullURL, nil)
+                }
+                if status == 404 {
+                    return (nil, ChromeShotAnswer.outdatedMac)
+                }
+                return (nil, reply.error ?? "Could not prepare shortcut (\(status))")
+            }
+        }
+        return (nil, "Cannot reach your Mac to sign the shortcut")
     }
 
     /// For things only the Mac has, so the cloud server is never asked, even while it runs the chats.

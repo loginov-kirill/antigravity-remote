@@ -36,5 +36,17 @@ enum ShotMarkupTests {
         TestRunner.equal("a project means a new chat", project.title, "New chat in storefront")
         TestRunner.equal("the destination survives a restart", QuickDestination.from(json: project.json), project)
         TestRunner.check("broken storage means nothing chosen", QuickDestination.from(json: "") == nil)
+
+        var tall = ShotMarkup(imageSize: CGSize(width: 800, height: 6400))
+        TestRunner.check("tall full-page pen stays slim instead of 80px wide", tall.lineWidth <= 15)
+        TestRunner.check("tall full-page prefers vertical scroll layout",
+                         ShotViewport.prefersVerticalScroll(shown: tall.bounds, in: CGSize(width: 390, height: 520)))
+        let tallPort = ShotViewport(fittingWidthOf: tall.bounds, width: 400)
+        TestRunner.equal("full-width viewport scales height proportionally", tallPort.frame, CGRect(x: 0, y: 0, width: 400, height: 3200))
+        TestRunner.equal("tall scroll pixel mapping", tallPort.pixel(at: CGPoint(x: 200, y: 1600)), CGPoint(x: 400, y: 3200))
+
+        tall.add([CGPoint(x: 200, y: 2400), CGPoint(x: 500, y: 2560)])
+        let closeup = tall.markedCropRect(padding: 200)
+        TestRunner.check("tall marked page emits a 1:1 closeup crop", closeup != nil && closeup!.width == 800 && closeup!.height < 1200)
     }
 }

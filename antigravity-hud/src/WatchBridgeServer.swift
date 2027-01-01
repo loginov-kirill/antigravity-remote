@@ -936,6 +936,7 @@ final class WatchBridgeServer {
         let contentType: String
         let etag: String?
         let cacheControl: String?
+        let contentDisposition: String?
 
         init(
             statusCode: Int,
@@ -943,7 +944,8 @@ final class WatchBridgeServer {
             body: Data,
             contentType: String,
             etag: String? = nil,
-            cacheControl: String? = nil
+            cacheControl: String? = nil,
+            contentDisposition: String? = nil
         ) {
             self.statusCode = statusCode
             self.statusText = statusText
@@ -951,6 +953,7 @@ final class WatchBridgeServer {
             self.contentType = contentType
             self.etag = etag
             self.cacheControl = cacheControl
+            self.contentDisposition = contentDisposition
         }
 
         static func json(
@@ -1136,6 +1139,9 @@ final class WatchBridgeServer {
         }
         if let cc = response.cacheControl {
             extraHeaders += "Cache-Control: \(cc)\r\n"
+        }
+        if let cd = response.contentDisposition {
+            extraHeaders += "Content-Disposition: \(cd)\r\n"
         }
 
         let acceptsGzip = req?.headers["accept-encoding"]?.lowercased().contains("gzip") == true
@@ -1373,6 +1379,26 @@ final class WatchBridgeServer {
             )
         }
 
+        // Single-use 60s ticket download for the Apple-signed Action Button `.shortcut` file.
+        // Safari opens this URL without custom headers after the paired iPhone requests a ticket.
+        if req.method == "GET" && req.path == "/api/shortcuts/SnapSiteToAgent.shortcut" {
+            let ticket = (req.query["ticket"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ticket.isEmpty, let shortcutData = consumeSiteSnapShortcutTicket(ticket) else {
+                return .json([
+                    "ok": false,
+                    "error": "Shortcut download link expired. Tap Install Shortcut again in the app."
+                ], statusCode: 401, statusText: "Unauthorized")
+            }
+            return HTTPResponse(
+                statusCode: 200,
+                statusText: "OK",
+                body: shortcutData,
+                contentType: "application/x-shortcut",
+                cacheControl: "no-store",
+                contentDisposition: "attachment; filename=\"Snap Site to Agent.shortcut\""
+            )
+        }
+
         if !Self.isAuthorized(req) {
             return .json([
                 "ok": false,
@@ -1552,6 +1578,23 @@ final class WatchBridgeServer {
             } else {
                 return Self.failedSend(res, fallback: "unknown", extra: ["message": "Error: \(res.error ?? "unknown")"])
             }
+        }
+
+        // POST /api/shortcuts/site-snap-ticket — Signs the Action Button `.shortcut` on Mac and issues a single-use 60s ticket
+        if req.method == "POST" && req.path == "/api/shortcuts/site-snap-ticket" {
+            let signed = await Self.buildSignedSiteSnapShortcut()
+            guard let data = signed.data, !data.isEmpty else {
+                return .json([
+                    "ok": false,
+                    "error": signed.error ?? "Could not sign shortcut on Mac"
+                ], statusCode: 500, statusText: "Internal Server Error")
+            }
+            let ticket = issueSiteSnapShortcutTicket(data: data)
+            return .json([
+                "ok": true,
+                "ticket": ticket,
+                "path": "/api/shortcuts/SnapSiteToAgent.shortcut?ticket=\(ticket)"
+            ])
         }
 
         // GET /api/status (supports ?lite=1 for <3 KB Watch & Widget timeline fetches, single-flight coalesced)
@@ -3345,5 +3388,167 @@ final class WatchBridgeServer {
                 continuation.resume(returning: status)
             }
         }
+    }
+
+    // MARK: - Signed Action Button Shortcut Ticket & Builder
+
+    private static var siteSnapTickets: [String: (data: Data, expiresAt: Date)] = [:]
+
+    @MainActor
+    private func issueSiteSnapShortcutTicket(data: Data) -> String {
+        let now = Date()
+        Self.siteSnapTickets = Self.siteSnapTickets.filter { $0.value.expiresAt > now }
+        var randomBytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
+        let ticket = randomBytes.map { String(format: "%02x", $0) }.joined()
+        Self.siteSnapTickets[ticket] = (data, now.addingTimeInterval(60))
+        return ticket
+    }
+
+    @MainActor
+    private func consumeSiteSnapShortcutTicket(_ ticket: String) -> Data? {
+        let now = Date()
+        Self.siteSnapTickets = Self.siteSnapTickets.filter { $0.value.expiresAt > now }
+        guard let entry = Self.siteSnapTickets.removeValue(forKey: ticket), entry.expiresAt > now else {
+            return nil
+        }
+        return entry.data
+    }
+
+    private static func resolveDynamicTeamIdentifier() -> String {
+        var selfCode: SecCode?
+        if SecCodeCopySelf([], &selfCode) == errSecSuccess, let selfCode {
+            var staticCode: SecStaticCode?
+            if SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess, let staticCode {
+                var infoRef: CFDictionary?
+                if SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoRef) == errSecSuccess,
+                   let info = infoRef as? [String: Any],
+                   let team = (info[kSecCodeInfoTeamIdentifier as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !team.isEmpty {
+                    return team
+                }
+            }
+        }
+
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let candidateConfigs = [
+            home.appendingPathComponent(".config/agy/phone.env"),
+            URL(fileURLWithPath: Bundle.main.bundlePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("antigravity-watch/LocalSigning.xcconfig")
+        ]
+        for file in candidateConfigs {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            for rawLine in text.split(whereSeparator: \.isNewline) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !line.hasPrefix("#"), !line.hasPrefix("//"),
+                      (line.contains("DEVELOPMENT_TEAM") || line.contains("TEAM_ID")),
+                      let eq = line.firstIndex(of: "=") else { continue }
+                let value = line[line.index(after: eq)...]
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+                if value.count == 10, value.allSatisfy({ $0.isLetter || $0.isNumber }) {
+                    return value
+                }
+            }
+        }
+        return ""
+    }
+
+    private static func buildSignedSiteSnapShortcut() async -> (data: Data?, error: String?) {
+        let teamId = resolveDynamicTeamIdentifier()
+        return await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let appSupport = fm.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/AntigravityHUD", isDirectory: true)
+            try? fm.createDirectory(at: appSupport, withIntermediateDirectories: true)
+
+            let cacheName = teamId.isEmpty ? "SnapSiteToAgent_generic.shortcut" : "SnapSiteToAgent_\(teamId).shortcut"
+            let signedURL = appSupport.appendingPathComponent(cacheName)
+            if let cached = try? Data(contentsOf: signedURL), cached.count > 1024 {
+                return (cached, nil)
+            }
+
+            let unsignedURL = appSupport.appendingPathComponent("SnapSiteToAgent_unsigned_\(UUID().uuidString).shortcut")
+            defer { try? fm.removeItem(at: unsignedURL) }
+
+            let shotUUID = "33333333-3333-4333-8333-333333333301"
+            var descriptor: [String: Any] = [
+                "AppIntentIdentifier": "MarkUpScreenshotIntent",
+                "BundleIdentifier": "com.solotounicorn.AntigravityRemote",
+                "Name": ProductName.display
+            ]
+            if !teamId.isEmpty {
+                descriptor["TeamIdentifier"] = teamId
+            }
+
+            let workflow: [String: Any] = [
+                "WFWorkflowClientVersion": "2605.0.5",
+                "WFWorkflowMinimumClientVersion": 900,
+                "WFWorkflowMinimumClientVersionString": "900",
+                "WFWorkflowIcon": [
+                    "WFWorkflowIconStartColor": 4271458815,
+                    "WFWorkflowIconGlyphNumber": 59722
+                ],
+                "WFWorkflowImportQuestions": [],
+                "WFWorkflowInputContentItemClasses": ["WFURLContentItem", "WFSafariWebPageContentItem"],
+                "WFWorkflowOutputContentItemClasses": [],
+                "WFWorkflowTypes": ["ActionExtension", "ReceivesOnScreenContent"],
+                "WFWorkflowActions": [
+                    [
+                        "WFWorkflowActionIdentifier": "is.workflow.actions.takescreenshot",
+                        "WFWorkflowActionParameters": [
+                            "UUID": shotUUID
+                        ]
+                    ],
+                    [
+                        "WFWorkflowActionIdentifier": "com.solotounicorn.AntigravityRemote.MarkUpScreenshotIntent",
+                        "WFWorkflowActionParameters": [
+                            "AppIntentDescriptor": descriptor,
+                            "screenshot": [
+                                "Value": [
+                                    "OutputName": "Screenshot",
+                                    "OutputUUID": shotUUID,
+                                    "Type": "ActionOutput"
+                                ],
+                                "WFSerializationType": "WFTextTokenAttachment"
+                            ],
+                            "pageURL": [
+                                "Value": [
+                                    "Type": "ExtensionInput"
+                                ],
+                                "WFSerializationType": "WFTextTokenAttachment"
+                            ],
+                            "recordsVoice": true
+                        ]
+                    ]
+                ]
+            ]
+
+            guard let plistData = try? PropertyListSerialization.data(fromPropertyList: workflow, format: .binary, options: 0),
+                  (try? plistData.write(to: unsignedURL)) != nil else {
+                return (nil, "Failed to write Shortcut template")
+            }
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            proc.arguments = ["sign", "--mode", "anyone", "--input", unsignedURL.path, "--output", signedURL.path]
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0,
+                      let signedData = try? Data(contentsOf: signedURL),
+                      !signedData.isEmpty else {
+                    return (nil, "macOS shortcuts sign exited with status \(proc.terminationStatus)")
+                }
+                return (signedData, nil)
+            } catch {
+                return (nil, "Failed to sign Shortcut: \(error.localizedDescription)")
+            }
+        }.value
     }
 }

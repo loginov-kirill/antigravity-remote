@@ -195,19 +195,20 @@ struct QuickPanelDestinationButton: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("quick-destination")
         .sheet(isPresented: $isPicking) {
-            QuickDestinationPicker(client: .shared, selected: model.destination, projectsFirst: projectsFirst) { model.destination = $0 }
+            QuickDestinationPicker(client: .shared, selected: model.destination, projectsFirst: projectsFirst) { model.selectDestination($0) }
         }
     }
 }
 
 struct QuickPanelSendButton: View {
     @ObservedObject var model: QuickPanelModel
+    var title = "Send"
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Group {
-                if model.isSending { ProgressView().tint(.black) } else { Text("Send") }
+                if model.isSending { ProgressView().tint(.black) } else { Text(title) }
             }
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(.black)
@@ -277,7 +278,7 @@ struct QuickPanelNoteField: View {
 }
 
 /// Existing chats and projects, with a search over both.
-private struct QuickDestinationPicker: View {
+struct QuickDestinationPicker: View {
     @ObservedObject var client: iOSBridgeClient
     let selected: QuickDestination?
     var projectsFirst = false

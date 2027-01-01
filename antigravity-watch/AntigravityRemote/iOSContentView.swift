@@ -243,14 +243,20 @@ func prepareMediaAttachment(
         if needsJPEGConversion {
             let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
             if let src = CGImageSourceCreateWithData(rawData as CFData, options as CFDictionary) {
+                let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+                let pw = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+                let ph = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+                let isTallFullPage = pw > 0 && ph > pw * 3
+                let maxEdge = isTallFullPage ? min(14_000, max(2048, ph)) : 2048
+                let quality: CGFloat = isTallFullPage ? 0.72 : 0.85
                 let resizeOptions: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 2048,
+                    kCGImageSourceThumbnailMaxPixelSize: maxEdge,
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceShouldCacheImmediately: true
                 ]
                 if let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, resizeOptions as CFDictionary),
-                   let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85) {
+                   let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: quality) {
                     let thumb = makeDownsampledThumbnail(from: jpeg, maxPixelSize: 180)
                     return (jpeg, "jpg", thumb)
                 }
@@ -11877,6 +11883,7 @@ struct iOSSettingsView: View {
     @State private var draftCloudURL = ""
     @State private var draftCloudToken = ""
     @State private var showScanner = false
+    @State private var showActionButtonGuide = false
     @State private var scanFeedback: String?
     @State private var scanFeedbackIsError = false
     @State private var cloudSaveFeedback: String?
@@ -11884,6 +11891,7 @@ struct iOSSettingsView: View {
     private var settingsFormCore: some View {
         Form {
             macConnectionSection
+            actionButtonSection
             discoveredMacsSection
             internetAccessSection
             localNetworkSection
@@ -11906,6 +11914,9 @@ struct iOSSettingsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showActionButtonGuide) {
+                DoubleTapGuide()
             }
             .sheet(isPresented: $showScanner) {
                 QRScannerSheet { scanned in
@@ -11997,6 +12008,38 @@ struct iOSSettingsView: View {
             Text("Mac Connection")
         } footer: {
             Text(macConnectionFooter)
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtonSection: some View {
+        Section {
+            Button {
+                showActionButtonGuide = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "hand.draw.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.red.opacity(0.88))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Action Button Site Screenshot")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("Snap any page in Safari or Chrome, switch to Full Page, draw in red, dictate via Parakeet & open chat")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        } header: {
+            Text("Action Button & Shortcuts")
         }
     }
 
