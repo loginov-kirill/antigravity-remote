@@ -11,7 +11,7 @@ next to the bridge. Without them the page stands on its own:
 - `BRIDGE_HQ_URL`: `http(s)` address of your main dashboard, adds the "HQ" links.
 - `BRIDGE_WEB_LABEL`: the small host label at the bottom of the sidebar.
 - `BRIDGE_DOCK_HOST_SUFFIX`: when the page is opened on a hostname with this suffix,
-  it also loads `/__hq_dock.js`, which your reverse proxy has to serve.
+  it also loads `/__hq_dock.js` and `/__hq_theme.css`, which your reverse proxy has to serve.
 """
 
 from __future__ import annotations
@@ -989,7 +989,11 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     textarea, input, select { font-size: 16px; }
   }
 </style>
-</head>
+@@DOCK@@<script>
+// The shared theme loads with the page, otherwise the old look flashes until the dock script adds it.
+if (window.location.hostname.endsWith(@@DOCK_HOST_SUFFIX@@)) document.write('<link rel="stylesheet" href="/__hq_theme.css">');
+</script>
+@@/DOCK@@</head>
 <body>
 <div class="cos-workspace-root">
   <div class="mobile-sidebar-backdrop" id="mobileBackdrop"></div>

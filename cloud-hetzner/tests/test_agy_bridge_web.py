@@ -69,6 +69,7 @@ class BridgeWebDashboardTests(unittest.TestCase):
         html = render_dashboard_html({})
         self.assertNotIn("@@", html)
         self.assertNotIn("__hq_dock.js", html)
+        self.assertNotIn("__hq_theme.css", html)
         self.assertNotIn("Return to HQ", html)
         self.assertNotIn("All HQ Boards", html)
         self.assertIn('<a href="/" class="topbar-brand" title="Cloud Bridge">', html)
@@ -87,6 +88,7 @@ class BridgeWebDashboardTests(unittest.TestCase):
         self.assertIn("bridge.example.com</span>", html)
         self.assertIn('hostname.endsWith(".example.com")', html)
         self.assertIn("/__hq_dock.js", html)
+        self.assertIn("/__hq_theme.css", html[: html.index("</head>")])
         self.assertIn("grid-template-columns: repeat(4, minmax(0, 1fr))", html)
 
     def test_settings_are_escaped_and_bad_urls_ignored(self) -> None:
