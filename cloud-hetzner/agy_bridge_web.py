@@ -957,20 +957,24 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
       padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
     }
     .mobile-nav-item {
-      height: 42px;
+      height: 48px;
       border: 0;
-      border-radius: 8px;
+      border-radius: 6px;
       background: transparent;
       color: var(--sb-ink-muted);
       font-family: inherit;
-      font-size: 11.5px;
-      font-weight: 520;
-      display: inline-flex;
+      font-size: 11px;
+      font-weight: 500;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
       align-items: center;
       justify-content: center;
       text-decoration: none;
       cursor: pointer;
     }
+    .mobile-nav-item svg { width: 18px; height: 18px; flex: none; }
+    body:has([data-nav-more]) .mobile-menu-btn { display: none; }
     .mobile-nav-item.active {
       color: var(--sb-ink);
       font-weight: 600;
@@ -1102,9 +1106,9 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
   </div>
 
   <nav class="mobile-bottom-nav" aria-label="Quick tabs">
-    <button type="button" class="mobile-nav-item active" id="mob-tab-active" onclick="setTab('active')">Active</button>
-    <button type="button" class="mobile-nav-item" id="mob-tab-projects" onclick="setTab('projects')">Projects</button>
-    <button type="button" class="mobile-nav-item" onclick="openNewChat()">+ New</button>
+    <button type="button" class="mobile-nav-item active" id="mob-tab-active" onclick="setTab('active')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>Active</span></button>
+    <button type="button" class="mobile-nav-item" id="mob-tab-projects" onclick="setTab('projects')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>Projects</span></button>
+    <button type="button" class="mobile-nav-item" id="mobileMoreBtn" data-nav-more><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></button>
 @@HQ@@    <a class="mobile-nav-item" href="@@HOME_URL@@">HQ</a>
 @@/HQ@@  </nav>
 </div>
@@ -1189,10 +1193,12 @@ function closeMobileSidebar() {
   mobileBackdrop.classList.remove('visible');
 }
 document.getElementById('btnCollapseSidebar').addEventListener('click', toggleSidebarCollapsed);
-document.getElementById('mobileMenuBtn').addEventListener('click', () => {
+function toggleMobileSidebar() {
   appSidebar.classList.toggle('mobile-open');
   mobileBackdrop.classList.toggle('visible', appSidebar.classList.contains('mobile-open'));
-});
+}
+document.getElementById('mobileMenuBtn').addEventListener('click', toggleMobileSidebar);
+document.getElementById('mobileMoreBtn').addEventListener('click', toggleMobileSidebar);
 mobileBackdrop.addEventListener('click', closeMobileSidebar);
 
 function syncThemeUI() {
