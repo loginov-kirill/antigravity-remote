@@ -35,6 +35,11 @@ cloud. The phone also stops depending on the Mac being awake.
 
 ### iPhone
 
+- **Draw and speak from the share sheet.** A shared picture can be marked with the
+  red pen right in the share window. Speak opens the app with the same picture,
+  lines, text and project, and starts recording, because iOS gives extensions no
+  microphone. A send now skips a dead route in seconds, shows its progress and
+  errors above the keyboard, and a swipe down can no longer cancel it.
 - **Page editor in Safari.** A Safari extension that ships inside the app. Open your
   site and a round button floats on top of it: tap it to choose the project and how to
   mark things: hold an element with a finger while taps and scrolling keep working, draw

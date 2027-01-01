@@ -44,11 +44,34 @@ struct MarkUpScreenshotIntent: AppIntent {
 enum DoubleTapShot {
     private static weak var openModel: QuickPanelModel?
 
-    static func present(_ image: UIImage, pageURL: URL? = nil, recordsVoice: Bool = true) async {
+    /// Opens the picture the share sheet left for the app, if there is one.
+    static func presentSharedPicture() {
+        guard let data = SharedBridgeStore.takeShareHandoff(),
+              let handoff = ShareHandoff.decode(data), handoff.isFresh() else { return }
+        iOSBridgeClient.shared.showInstantNewChat = false
+        Task {
+            guard let image = await ShotRenderer.load(handoff.picture) else { return }
+            await present(image, handoff: handoff)
+        }
+    }
+
+    static func present(
+        _ image: UIImage,
+        pageURL: URL? = nil,
+        recordsVoice: Bool = true,
+        handoff: ShareHandoff? = nil
+    ) async {
         guard !iOSBridgeClient.shared.isUnpaired else { return }
+        func fill(_ model: QuickPanelModel) {
+            if let handoff {
+                model.receive(image, from: handoff)
+            } else {
+                model.receive(image, pageURL: pageURL)
+            }
+        }
         if let openModel {
             // Pressing the shortcut again replaces the picture while keeping the dictated words.
-            openModel.receive(image, pageURL: pageURL)
+            fill(openModel)
             if recordsVoice, !openModel.recorder.isRecording, !openModel.isTranscribing {
                 await openModel.toggleDictation()
             }
@@ -56,7 +79,7 @@ enum DoubleTapShot {
         }
         guard let top = await topController() else { return }
         let model = QuickPanelModel()
-        model.receive(image, pageURL: pageURL)
+        fill(model)
         openModel = model
 
         let screen = UIHostingController(

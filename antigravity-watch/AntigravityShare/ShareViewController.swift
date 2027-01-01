@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -7,9 +8,12 @@ import UniformTypeIdentifiers
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     private var hostingController: UIHostingController<ShareComposerView>?
+    private var sendingWatch: AnyCancellable?
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // The colors are made for dark, system controls have to follow when the phone is light.
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = UIColor(red: 0.055, green: 0.059, blue: 0.071, alpha: 1.0)
 
         let model = ShareComposerViewModel(extensionContext: extensionContext)
@@ -19,12 +23,24 @@ final class ShareViewController: UIViewController {
                 self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
             },
             onOpenAppURL: { [weak self] url in
-                self?.openContainerURL(url)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+                self?.openContainerURL(url) { _ in self?.finishAfterOpening() }
+            },
+            onSpeak: { [weak self] in
+                guard let self else { return }
+                Task {
+                    guard await model.handOverToApp(), let link = ShareHandoff.link else { return }
+                    self.openContainerURL(link) { opened in
+                        if opened {
+                            self.finishAfterOpening()
+                        } else {
+                            model.appDidNotOpen()
+                        }
+                    }
                 }
             }
         )
+        // A swipe down during the upload would end this process and lose the message.
+        sendingWatch = model.$isSending.sink { [weak self] in self?.isModalInPresentation = $0 }
 
         let host = UIHostingController(rootView: rootView)
         host.view.backgroundColor = .clear
@@ -45,30 +61,58 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func openContainerURL(_ url: URL) {
+    private func finishAfterOpening() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+        }
+    }
+
+    private func openContainerURL(_ url: URL, completion: @escaping (Bool) -> Void) {
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
+                application.open(url, options: [:], completionHandler: completion)
                 return
             }
             responder = current.next
         }
+        completion(false)
     }
 }
 
 // MARK: - Share Composer ViewModel
 
-private struct SharedAttachmentItem: Identifiable, Equatable {
+private struct SharedAttachmentItem: Identifiable {
     let id = UUID()
     let filename: String
     let data: Data
-    let thumbnail: UIImage?
+    var thumbnail: UIImage?
     let isImage: Bool
+    /// What was drawn on the picture. The lines go into the file only when it is sent.
+    var markup: ShotMarkup?
 
-    static func == (lhs: SharedAttachmentItem, rhs: SharedAttachmentItem) -> Bool {
-        lhs.id == rhs.id
+    var hasRedInk: Bool { markup?.strokes.isEmpty == false }
+
+    /// The file to send, or nil when the marked picture could not be read again.
+    func fileToSend() async -> (name: String, data: Data)? {
+        guard let markup, !markup.isUntouched else { return (filename, data) }
+        guard let picture = await ShotRenderer.load(data) else { return nil }
+        let drawn = await Task.detached(priority: .userInitiated) { ShotRenderer.jpeg(picture, markup) }.value
+        return ((filename as NSString).deletingPathExtension + "_marked.jpg", drawn)
     }
+}
+
+/// Keeps the process awake for the upload when the person leaves for another app.
+private final class SendActivity: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+
+    init() {
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Sending to your agent") { [done] expired in
+            if expired { done.signal() } else { done.wait() }
+        }
+    }
+
+    func end() { done.signal() }
 }
 
 @MainActor
@@ -104,6 +148,8 @@ private final class ShareComposerViewModel: ObservableObject {
     @Published var errorMessage: String? = nil
     @Published var sentChatId: String? = nil
     @Published var sentTargetLabel: String? = nil
+    @Published var drawingItem: SharedAttachmentItem? = nil
+    @Published var isHandingOver = false
 
     init(extensionContext: NSExtensionContext?) {
         self.extensionContext = extensionContext
@@ -113,12 +159,12 @@ private final class ShareComposerViewModel: ObservableObject {
             self.hostName = creds.hostName
         }
         if let snap = SharedBridgeStore.loadSnapshot() {
-            applySnapshot(snap)
+            applySnapshot(snap, isLive: false)
         }
     }
 
     var canSend: Bool {
-        guard isConfigured, !isSending else { return false }
+        guard isConfigured, !isSending, !isLoadingItems, !isHandingOver else { return false }
         if destinationMode == .existingChat && selectedChatId.isEmpty {
             return false
         }
@@ -168,16 +214,16 @@ private final class ShareComposerViewModel: ObservableObject {
         guard creds.isConfigured else { return }
 
         if let live = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() {
-            applySnapshot(live)
-            self.isConnected = true
+            applySnapshot(live, isLive: true)
         }
     }
 
-    private func applySnapshot(_ snap: SharedWidgetSnapshot) {
+    /// A saved snapshot fills the lists at once, but only a live answer may light the green dot.
+    private func applySnapshot(_ snap: SharedWidgetSnapshot, isLive: Bool) {
         if !snap.hostName.isEmpty {
             self.hostName = snap.hostName
         }
-        self.isConnected = snap.isConnected
+        self.isConnected = isLive && snap.isConnected
         self.isCloudFallback = snap.isCloudFallback
         self.unavailableMacToolsSummary = snap.unavailableMacToolsSummary
 
@@ -331,7 +377,7 @@ private final class ShareComposerViewModel: ObservableObject {
                 let finalData: Data
                 let thumb: UIImage?
                 if let uiImage = UIImage(data: data) {
-                    thumb = Self.makeThumbnail(uiImage, maxDimension: 180)
+                    thumb = Self.makeThumbnail(uiImage, maxDimension: 480)
                     if data.count > 2_500_000 {
                         finalData = Self.compressImage(uiImage) ?? data
                         if !filename.lowercased().hasSuffix(".jpg") && !filename.lowercased().hasSuffix(".jpeg") {
@@ -370,7 +416,7 @@ private final class ShareComposerViewModel: ObservableObject {
                 }
                 let filename = url.lastPathComponent.isEmpty ? "shared_file.bin" : url.lastPathComponent
                 let isImg = ["png", "jpg", "jpeg", "heic", "webp", "gif"].contains(url.pathExtension.lowercased())
-                let thumb = isImg ? UIImage(data: data).flatMap { Self.makeThumbnail($0, maxDimension: 180) } : nil
+                let thumb = isImg ? UIImage(data: data).flatMap { Self.makeThumbnail($0, maxDimension: 480) } : nil
                 continuation.resume(returning: SharedAttachmentItem(
                     filename: filename,
                     data: data,
@@ -429,15 +475,78 @@ private final class ShareComposerViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Drawing and voice
+
+    /// The app shows one picture at a time.
+    var canSpeak: Bool { attachments.count == 1 && attachments[0].isImage && !isSending && !isHandingOver }
+
+    func finishDrawing(_ id: UUID, markup: ShotMarkup, preview: UIImage) {
+        drawingItem = nil
+        guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
+        attachments[index].markup = markup
+        attachments[index].thumbnail = preview
+    }
+
+    /// Leaves the picture where the app finds it. iOS gives the microphone to the app only.
+    func handOverToApp() async -> Bool {
+        guard canSpeak, let item = attachments.first else { return false }
+        isHandingOver = true
+        defer { isHandingOver = false }
+        errorMessage = nil
+
+        var target: ShareHandoff.QuickTarget?
+        if destinationMode == .existingChat, let chat = chats.first(where: { $0.id == selectedChatId }) {
+            target = .init(projectId: chat.projectId, projectName: chat.projectName, chatId: chat.id, chatTitle: chat.title)
+        } else if destinationMode == .newChat, selectedProjectId != "outside-of-project",
+                  let project = projects.first(where: { $0.projectId == selectedProjectId || $0.id == selectedProjectId }) {
+            target = .init(projectId: selectedProjectId, projectName: project.name)
+        }
+
+        guard let picture = await ShotRenderer.load(item.data),
+              let jpeg = picture.jpegData(compressionQuality: 0.85),
+              let package = ShareHandoff(
+                  createdAt: Date(),
+                  picture: jpeg,
+                  markup: item.markup ?? ShotMarkup(imageSize: picture.size),
+                  note: composedMessageText,
+                  destination: target
+              ).encoded,
+              SharedBridgeStore.saveShareHandoff(package) else {
+            errorMessage = "Could not pass the picture to \(ProductName.display)"
+            return false
+        }
+        return true
+    }
+
+    private static func place(_ name: String, isCloud: Bool) -> String {
+        isCloud ? "\(name), in the cloud because your Mac did not answer" : name
+    }
+
+    func appDidNotOpen() {
+        errorMessage = "Open \(ProductName.display) yourself, the picture is waiting there and recording starts right away."
+    }
+
     // MARK: - Send to Antigravity Mac Bridge
 
     func send() async {
         guard canSend else { return }
         isSending = true
+        let activity = SendActivity()
+        defer { activity.end() }
         errorMessage = nil
         sendProgressText = attachments.isEmpty ? "Sending..." : "Uploading \(attachments.count) item(s)..."
 
-        let messageText = composedMessageText
+        let messageText = ShareMessage.text(composedMessageText, hasRedInk: attachments.contains(where: \.hasRedInk))
+        var files: [(name: String, data: Data)] = []
+        for item in attachments {
+            guard let file = await item.fileToSend() else {
+                isSending = false
+                sendProgressText = nil
+                errorMessage = "Could not add your lines to \(item.filename)"
+                return
+            }
+            files.append(file)
+        }
 
         switch destinationMode {
         case .newChat:
@@ -451,21 +560,22 @@ private final class ShareComposerViewModel: ObservableObject {
                 if res.ok {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     sentChatId = res.chatId
-                    sentTargetLabel = targetName
+                    sentTargetLabel = Self.place(targetName, isCloud: res.isCloud)
                 } else {
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
                     errorMessage = res.error ?? "Failed to start new chat"
                 }
             } else {
                 var createdChatId: String? = nil
-                for (idx, file) in attachments.enumerated() {
+                var wentToCloud = false
+                for (idx, file) in files.enumerated() {
                     let isFirst = (idx == 0)
                     let isLast = (idx == attachments.count - 1)
                     sendProgressText = "Uploading \(idx + 1)/\(attachments.count)..."
                     let res = await SharedBridgeAPI.uploadFileToNewChat(
                         projectId: targetProjectId,
                         fileData: file.data,
-                        filename: file.filename,
+                        filename: file.name,
                         caption: isLast ? messageText : "",
                         autoSend: isLast,
                         resetNewChat: isFirst
@@ -474,18 +584,19 @@ private final class ShareComposerViewModel: ObservableObject {
                         isSending = false
                         sendProgressText = nil
                         UINotificationFeedbackGenerator().notificationOccurred(.error)
-                        errorMessage = res.error ?? "Failed to upload \(file.filename)"
+                        errorMessage = res.error ?? "Failed to upload \(file.name)"
                         return
                     }
                     if let cid = res.chatId, !cid.isEmpty {
                         createdChatId = cid
                     }
+                    wentToCloud = res.isCloud
                 }
                 isSending = false
                 sendProgressText = nil
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 sentChatId = createdChatId
-                sentTargetLabel = targetName
+                sentTargetLabel = Self.place(targetName, isCloud: wentToCloud)
             }
 
         case .existingChat:
@@ -509,14 +620,14 @@ private final class ShareComposerViewModel: ObservableObject {
                     errorMessage = res.error ?? "Failed to send message"
                 }
             } else {
-                for (idx, file) in attachments.enumerated() {
+                for (idx, file) in files.enumerated() {
                     let isLast = (idx == attachments.count - 1)
                     sendProgressText = "Uploading \(idx + 1)/\(attachments.count)..."
                     let res = await SharedBridgeAPI.uploadFileToExistingChat(
                         chatId: chat.id,
                         projectId: chat.projectId,
                         fileData: file.data,
-                        filename: file.filename,
+                        filename: file.name,
                         caption: isLast ? messageText : "",
                         autoSend: isLast
                     )
@@ -524,7 +635,7 @@ private final class ShareComposerViewModel: ObservableObject {
                         isSending = false
                         sendProgressText = nil
                         UINotificationFeedbackGenerator().notificationOccurred(.error)
-                        errorMessage = res.error ?? "Failed to upload \(file.filename)"
+                        errorMessage = res.error ?? "Failed to upload \(file.name)"
                         return
                     }
                 }
@@ -538,12 +649,78 @@ private final class ShareComposerViewModel: ObservableObject {
     }
 }
 
+// MARK: - Drawing on a shared picture
+
+private struct ShareDrawingView: View {
+    let item: SharedAttachmentItem
+    let onCancel: () -> Void
+    let onDone: (ShotMarkup, UIImage) -> Void
+
+    @State private var picture: UIImage?
+    @State private var markup = ShotMarkup(imageSize: .zero)
+    @State private var tool = ShotTool.pen
+    @State private var couldNotLoad = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Button("Cancel", action: onCancel)
+                    .foregroundStyle(AGYTheme.textSecondary)
+                    .frame(minHeight: 44)
+                Spacer()
+                Button(action: finish) {
+                    Text("Done")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .frame(height: 36)
+                        .background(AGYTheme.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(picture == nil)
+            }
+            if let picture {
+                ShotEditor(image: picture, markup: $markup, tool: $tool, showsDiscard: false, onDiscard: onCancel)
+            } else {
+                Spacer()
+                if couldNotLoad {
+                    Text("Could not open this picture").foregroundStyle(AGYTheme.textSecondary)
+                } else {
+                    ProgressView()
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AGYTheme.bg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .task {
+            guard let loaded = await ShotRenderer.load(item.data) else {
+                couldNotLoad = true
+                return
+            }
+            markup = item.markup ?? ShotMarkup(imageSize: loaded.size)
+            picture = loaded
+        }
+    }
+
+    private func finish() {
+        guard let picture else { return }
+        let preview = makeDownsampledThumbnail(from: ShotRenderer.jpeg(picture, markup), maxPixelSize: 480)
+        onDone(markup, preview ?? picture)
+    }
+}
+
 // MARK: - Share Composer SwiftUI View
 
 private struct ShareComposerView: View {
     @ObservedObject var viewModel: ShareComposerViewModel
     let onDismiss: () -> Void
     let onOpenAppURL: (URL) -> Void
+    let onSpeak: () -> Void
+
+    @FocusState private var isWriting: Bool
 
     private let bg = Color(red: 0.055, green: 0.059, blue: 0.071)
     private let surface = Color(red: 0.098, green: 0.106, blue: 0.128)
@@ -566,6 +743,7 @@ private struct ShareComposerView: View {
                     if !viewModel.isConfigured {
                         unconfiguredView
                     } else {
+                        statusBanner
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
                                 if viewModel.isCloudFallback {
@@ -593,21 +771,6 @@ private struct ShareComposerView: View {
                                 sharedItemsSection
                                 destinationSection
                                 promptSection
-
-                                if let err = viewModel.errorMessage {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundStyle(.orange)
-                                        Text(err)
-                                            .font(.footnote)
-                                            .foregroundStyle(.white)
-                                    }
-                                    .padding(11)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.orange.opacity(0.16))
-                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.4), lineWidth: 1))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
                             }
                             .padding(14)
                         }
@@ -616,6 +779,69 @@ private struct ShareComposerView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .fullScreenCover(item: $viewModel.drawingItem) { item in
+            ShareDrawingView(
+                item: item,
+                onCancel: { viewModel.drawingItem = nil },
+                onDone: { viewModel.finishDrawing(item.id, markup: $0, preview: $1) }
+            )
+        }
+    }
+
+    /// Sits above the scrolling part, so the keyboard never covers it.
+    @ViewBuilder
+    private var statusBanner: some View {
+        if let err = viewModel.errorMessage {
+            banner(err, tint: .orange) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+        } else if let status = viewModel.sendProgressText {
+            banner("\(status) Keep this window open.", tint: accent) { ProgressView().controlSize(.small).tint(accent) }
+        }
+    }
+
+    private func banner(_ text: String, tint: Color, @ViewBuilder icon: () -> some View) -> some View {
+        HStack(spacing: 8) {
+            icon()
+            Text(text)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+    }
+
+    private func draw(_ item: SharedAttachmentItem) {
+        isWriting = false
+        viewModel.drawingItem = item
+    }
+
+    private var pictureActions: some View {
+        HStack(spacing: 8) {
+            if let first = viewModel.attachments.first(where: \.isImage) {
+                pictureAction("Draw", "pencil.tip.crop.circle") { draw(first) }
+            }
+            if viewModel.canSpeak {
+                pictureAction("Speak", "mic.fill") {
+                    isWriting = false
+                    onSpeak()
+                }
+                .accessibilityHint("Opens \(ProductName.display) with this picture and starts recording")
+            }
+        }
+        .disabled(viewModel.isSending || viewModel.isHandingOver)
+    }
+
+    private func pictureAction(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var topBar: some View {
@@ -641,6 +867,7 @@ private struct ShareComposerView: View {
             Spacer()
 
             Button {
+                isWriting = false
                 Task { await viewModel.send() }
             } label: {
                 if viewModel.isSending {
@@ -687,12 +914,18 @@ private struct ShareComposerView: View {
                         ForEach(viewModel.attachments) { item in
                             ZStack(alignment: .topTrailing) {
                                 if let thumb = item.thumbnail {
-                                    Image(uiImage: thumb)
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fill)
-                                        .frame(width: 72, height: 72)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(border, lineWidth: 1))
+                                    Button { draw(item) } label: {
+                                        Image(uiImage: thumb)
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fit)
+                                            .frame(maxWidth: 220)
+                                            .frame(height: 132)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!item.isImage || viewModel.isSending)
+                                    .accessibilityLabel("Draw on the picture")
                                 } else {
                                     VStack(spacing: 4) {
                                         Image(systemName: "doc.fill")
@@ -726,6 +959,8 @@ private struct ShareComposerView: View {
                     }
                 }
             }
+
+            if viewModel.attachments.contains(where: \.isImage) { pictureActions }
 
             ForEach(viewModel.sharedURLs, id: \.self) { urlStr in
                 HStack(spacing: 8) {
@@ -858,6 +1093,7 @@ private struct ShareComposerView: View {
 
             TextField("Tell the agent what to do with this...", text: $viewModel.userInstruction, axis: .vertical)
                 .lineLimit(2...5)
+                .focused($isWriting)
                 .font(.subheadline)
                 .foregroundStyle(.white)
                 .padding(11)
@@ -883,16 +1119,6 @@ private struct ShareComposerView: View {
                         .buttonStyle(.plain)
                     }
                 }
-            }
-
-            if let status = viewModel.sendProgressText {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).tint(accent)
-                    Text(status)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                }
-                .padding(.top, 2)
             }
         }
     }

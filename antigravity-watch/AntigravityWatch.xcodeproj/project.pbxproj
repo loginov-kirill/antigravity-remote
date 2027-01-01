@@ -107,6 +107,12 @@
 		5AFA04060000000000000001 /* editor-kit.js in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03060000000000000001 /* editor-kit.js */; };
 		5AFA04040000000000000001 /* images in Resources */ = {isa = PBXBuildFile; fileRef = 5AFA03040000000000000001 /* images */; };
 		5AFA01630000000000000001 /* AntigravitySafari.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5AFA02030000000000000001 /* AntigravitySafari.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C85A01020000000000000001 /* ShareHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = C75A01000000000000000001 /* ShareHandoff.swift */; };
+		C85A01040000000000000001 /* ShareHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = C75A01000000000000000001 /* ShareHandoff.swift */; };
+		C85A02020000000000000001 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C75A02000000000000000001 /* AppTheme.swift */; };
+		C85A02040000000000000001 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C75A02000000000000000001 /* AppTheme.swift */; };
+		C80001304000000000000001 /* ShotMarkup.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001300000000000000001 /* ShotMarkup.swift */; };
+		C80001404000000000000001 /* ShotEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001400000000000000001 /* ShotEditor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -267,6 +273,8 @@
 		5AFA03070000000000000001 /* editor-voice.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "editor-voice.js"; sourceTree = "<group>"; };
 		5AFA03060000000000000001 /* editor-kit.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "editor-kit.js"; sourceTree = "<group>"; };
 		5AFA03040000000000000001 /* images */ = {isa = PBXFileReference; lastKnownFileType = folder; path = images; sourceTree = "<group>"; };
+		C75A01000000000000000001 /* ShareHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareHandoff.swift; sourceTree = "<group>"; };
+		C75A02000000000000000001 /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTheme.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -333,6 +341,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000220000000000000001 /* SharedBridgeStore.swift */,
+				C75A02000000000000000001 /* AppTheme.swift */,
 				EE0000090000000000000001 /* Logic */,
 			);
 			path = Shared;
@@ -349,6 +358,7 @@
 				C70000D00000000000000001 /* ProjectLaunchPreset.swift */,
 				C70001100000000000000001 /* ChromeShot.swift */,
 				C70001300000000000000001 /* ShotMarkup.swift */,
+				C75A01000000000000000001 /* ShareHandoff.swift */,
 				C700517E0000000000000001 /* SiteShotContext.swift */,
 				C70000A00000000000000001 /* DroppedFileName.swift */,
 				C70000700000000000000001 /* ProductName.swift */,
@@ -723,6 +733,8 @@
 				C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */,
 				C80001202000000000000001 /* ChromeShotCard.swift in Sources */,
 				C80001402000000000000001 /* ShotEditor.swift in Sources */,
+				C85A01020000000000000001 /* ShareHandoff.swift in Sources */,
+				C85A02020000000000000001 /* AppTheme.swift in Sources */,
 				C800D7402000000000000001 /* DoubleTapShot.swift in Sources */,
 				C800F94E2000000000000001 /* FullPageWebSnapshotter.swift in Sources */,
 				C80001502000000000000001 /* ScreenGrab.swift in Sources */,
@@ -776,6 +788,10 @@
 				AA0000280000000000000001 /* SharedBridgeStore.swift in Sources */,
 				AA0000430000000000000001 /* QuestionApproval.swift in Sources */,
 				AA0000270000000000000001 /* ShareViewController.swift in Sources */,
+				C80001304000000000000001 /* ShotMarkup.swift in Sources */,
+				C80001404000000000000001 /* ShotEditor.swift in Sources */,
+				C85A01040000000000000001 /* ShareHandoff.swift in Sources */,
+				C85A02040000000000000001 /* AppTheme.swift in Sources */,
 				C80000104000000000000001 /* BridgeEndpoint.swift in Sources */,
 				C80000204000000000000001 /* BridgeRequestSignature.swift in Sources */,
 				C80000304000000000000001 /* SendDelivery.swift in Sources */,

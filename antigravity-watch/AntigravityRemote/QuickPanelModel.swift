@@ -171,6 +171,14 @@ final class QuickPanelModel: ObservableObject {
         }
     }
 
+    /// A picture from the share sheet, with what was already drawn, typed and chosen there.
+    func receive(_ picture: UIImage, from handoff: ShareHandoff) {
+        receive(picture)
+        if handoff.markup.imageSize == picture.size { markup = handoff.markup }
+        if !handoff.note.isEmpty { note = handoff.note }
+        if let target = handoff.destination { selectDestination(QuickDestination(target)) }
+    }
+
     func selectDestination(_ picked: QuickDestination) {
         userManuallyPickedDestination = true
         destination = picked

@@ -2,7 +2,7 @@ import Foundation
 
 /// What the person marked on a screenshot: the part to keep and red pen lines on it. Everything is
 /// in pixels of the full picture, so choosing another area later does not move the lines.
-struct ShotMarkup: Equatable {
+struct ShotMarkup: Codable, Equatable {
     let imageSize: CGSize
     private(set) var area: CGRect
     private(set) var strokes: [[CGPoint]] = []
@@ -14,6 +14,7 @@ struct ShotMarkup: Equatable {
 
     var bounds: CGRect { CGRect(origin: .zero, size: imageSize) }
     var isWhole: Bool { area == bounds }
+    var isUntouched: Bool { isWhole && strokes.isEmpty }
 
     /// Looks equally thick on a small area, a normal screen, and a tall full-page capture.
     var lineWidth: CGFloat {

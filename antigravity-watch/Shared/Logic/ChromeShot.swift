@@ -108,6 +108,13 @@ struct QuickDestination: Codable, Equatable {
         projectName = project.name
     }
 
+    init(_ target: ShareHandoff.QuickTarget) {
+        chatId = target.chatId
+        chatTitle = target.chatTitle
+        projectId = target.projectId
+        projectName = target.projectName
+    }
+
     var title: String { chatTitle ?? "New chat in \(projectName)" }
 
     var json: String {

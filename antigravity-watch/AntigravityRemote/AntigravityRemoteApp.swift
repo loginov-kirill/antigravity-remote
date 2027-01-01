@@ -116,6 +116,8 @@ struct AntigravityRemoteApp: App {
                     case .active:
                         iOSBridgeClient.shared.handleBecomeActive()
                         iOSBridgeClient.shared.notifySceneDidBecomeActive()
+                        // Also without the link: iOS may refuse to open the app from the share sheet.
+                        DoubleTapShot.presentSharedPicture()
                         SharedCrashBreadcrumbRecorder.setAppState(foreground: true)
                         reportCrashBreadcrumbIfNeeded()
                     case .background:

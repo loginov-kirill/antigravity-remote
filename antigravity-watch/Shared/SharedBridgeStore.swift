@@ -607,6 +607,7 @@ public enum SharedBridgeStore {
     private static let credentialsAccount = "bridgeCredentialsV1"
     private static let snapshotAccount = "widgetSnapshotV1"
     private static let cycleStateAccount = "statusCycleStateV1"
+    private static let shareHandoffAccount = "shareHandoffV1"
 
     private static let lock = NSLock()
     private static var cachedAccessGroup: String??
@@ -719,6 +720,34 @@ public enum SharedBridgeStore {
         guard status == errSecSuccess, let data = result as? Data else {
             return nil
         }
+        return data
+    }
+
+    private static func deleteData(account: String) {
+        for group in [resolvedAccessGroup(), nil] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account
+            ]
+            if let group { query[kSecAttrAccessGroup as String] = group }
+            SecItemDelete(query as CFDictionary)
+        }
+    }
+
+    // MARK: - Picture from the share sheet
+
+    /// The keychain is the only storage the app and its extensions share. The picture stays there for
+    /// the seconds until the app opens.
+    public static func saveShareHandoff(_ data: Data) -> Bool {
+        writeData(data, account: shareHandoffAccount)
+        return readData(account: shareHandoffAccount) == data
+    }
+
+    /// Reads it once.
+    public static func takeShareHandoff() -> Data? {
+        guard let data = readData(account: shareHandoffAccount) else { return nil }
+        deleteData(account: shareHandoffAccount)
         return data
     }
 
@@ -1093,6 +1122,16 @@ public enum SharedBridgeAPI {
         return URLSession(configuration: cfg)
     }()
 
+    /// A picture over a slow connection needs longer than any other request.
+    private static let uploadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 45.0
+        cfg.timeoutIntervalForResource = 120.0
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     private static func makeRequest(
         url: URL,
         method: String = "GET",
@@ -1147,13 +1186,20 @@ public enum SharedBridgeAPI {
         // A send that the server answered with an error is over. Repeating it elsewhere could deliver it twice.
         let finalStatuses = action == nil ? 200..<500 : 200..<600
 
-        func fetch(_ req: URLRequest, _ session: URLSession, _ runtime: BridgeRuntime) async -> (Data, HTTPURLResponse)? {
-            await SendDelivery.run([SendHop(request: req, runtime: runtime, session: session)], action: action).answer
+        func fetch(
+            _ req: URLRequest,
+            _ session: URLSession,
+            _ runtime: BridgeRuntime,
+            connect: TimeInterval? = nil
+        ) async -> (Data, HTTPURLResponse)? {
+            let hop = SendHop(request: req, runtime: runtime, session: session, connectDeadline: connect)
+            return await SendDelivery.run([hop], action: action).answer
         }
 
         var creds = SharedBridgeStore.loadCredentials()
         let activeLANSession = fastWidgetBudget ? widgetFastLANSession : fastLANSession
-        let activeRemoteSession = fastWidgetBudget ? widgetRemoteSession : remoteSession
+        let isUpload = action != nil && pathAndQuery.prefix(while: { $0 != "?" }).hasSuffix("/upload")
+        let activeRemoteSession = fastWidgetBudget ? widgetRemoteSession : (isUpload ? uploadSession : remoteSession)
 
         func tryCloudCandidate() async -> (data: Data, statusCode: Int, usedBase: String, isCloud: Bool)? {
             let cloudBase = creds.cloudBaseURL
@@ -1229,9 +1275,18 @@ public enum SharedBridgeAPI {
         }
 
         let candidates = creds.candidateBaseURLs
-        for candidate in candidates {
+        let hasCloudRoute = creds.isCloudFallbackAllowed && !creds.cloudBaseURL.isEmpty
+        for (index, candidate) in candidates.enumerated() {
             guard let url = URL(string: "\(candidate.base)\(pathAndQuery)") else { continue }
-            var req = makeRequest(url: url, method: method, authToken: creds.authToken, timeout: timeout)
+            // The same waiting rules as in the app, so a dead route costs seconds.
+            let budget = action == nil ? nil : SendBudget.forSend(
+                timeout: timeout ?? 15,
+                isLAN: candidate.isLAN,
+                isUpload: isUpload,
+                hasNextMacRoute: index < candidates.count - 1,
+                hasNextRoute: index < candidates.count - 1 || hasCloudRoute
+            )
+            var req = makeRequest(url: url, method: method, authToken: creds.authToken, timeout: budget?.answer ?? timeout)
             if let contentType {
                 req.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
@@ -1239,7 +1294,7 @@ public enum SharedBridgeAPI {
             let sess = (candidate.isLAN && (candidates.count > 1 || fastWidgetBudget) && method == "GET")
                 ? activeLANSession
                 : activeRemoteSession
-            guard let (data, http) = await fetch(req, sess, .mac) else { continue }
+            guard let (data, http) = await fetch(req, sess, .mac, connect: budget?.connect) else { continue }
             if http.statusCode == 401 {
                 return (data, 401, candidate.base, false)
             }
@@ -1578,7 +1633,7 @@ public enum SharedBridgeAPI {
         return (false, (obj["error"] as? String) ?? "Failed to send message")
     }
 
-    public static func createChat(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?) {
+    public static func createChat(projectId: String, text: String) async -> (ok: Bool, chatId: String?, error: String?, isCloud: Bool) {
         let body = try? JSONSerialization.data(withJSONObject: [
             "projectId": projectId,
             "text": text
@@ -1590,14 +1645,14 @@ public enum SharedBridgeAPI {
             body: body,
             timeout: 18.0
         ) else {
-            return (false, nil, "Cannot reach Mac")
+            return (false, nil, "Cannot reach Mac", false)
         }
         let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
         if res.statusCode == 200 && (obj["ok"] as? Bool) == true {
             let cid = obj["chatId"] as? String
-            return (true, cid?.isEmpty == false ? cid : nil, nil)
+            return (true, cid?.isEmpty == false ? cid : nil, nil, res.isCloud)
         }
-        return (false, nil, (obj["error"] as? String) ?? "Failed to create chat")
+        return (false, nil, (obj["error"] as? String) ?? "Failed to create chat", res.isCloud)
     }
 
     /// Every project a chat can start in, in the order of the app. The light status the widgets use has
@@ -1704,7 +1759,7 @@ public enum SharedBridgeAPI {
         caption: String,
         autoSend: Bool,
         resetNewChat: Bool
-    ) async -> (ok: Bool, chatId: String?, error: String?) {
+    ) async -> (ok: Bool, chatId: String?, error: String?, isCloud: Bool) {
         var comps = URLComponents()
         comps.path = "/api/chat/new/upload"
         comps.queryItems = [
@@ -1722,14 +1777,14 @@ public enum SharedBridgeAPI {
                 body: fileData,
                 timeout: 45.0
               ) else {
-            return (false, nil, "Cannot reach Mac")
+            return (false, nil, "Cannot reach Mac", false)
         }
         let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
         if res.statusCode == 200 && (obj["ok"] as? Bool) == true {
             let cid = obj["chatId"] as? String
-            return (true, cid?.isEmpty == false ? cid : nil, nil)
+            return (true, cid?.isEmpty == false ? cid : nil, nil, res.isCloud)
         }
-        return (false, nil, (obj["error"] as? String) ?? "Failed to upload file")
+        return (false, nil, (obj["error"] as? String) ?? "Failed to upload file", res.isCloud)
     }
 
     public static func requestOpenChatOnPhone(

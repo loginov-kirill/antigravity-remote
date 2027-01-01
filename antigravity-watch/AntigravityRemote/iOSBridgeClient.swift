@@ -1630,6 +1630,9 @@ final class iOSBridgeClient: NSObject, ObservableObject {
             } else if host == "smart-action" || host == "action-button" {
                 self.triggerSmartActionRouter()
                 return true
+            } else if host == ShareHandoff.linkHost {
+                DoubleTapShot.presentSharedPicture()
+                return true
             } else if host == "snap-site" || host == "markup-screenshot" {
                 let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 let rawPageURL = comps?.queryItems?.first(where: { $0.name == "url" || $0.name == "pageURL" })?.value ?? ""

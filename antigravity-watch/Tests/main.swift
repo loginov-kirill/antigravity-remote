@@ -22,6 +22,7 @@ ProjectLaunchPresetTests.run()
 DroppedFileNameTests.run()
 ChromeShotTests.run()
 ShotMarkupTests.run()
+ShareHandoffTests.run()
 SiteShotContextTests.run()
 
 TestRunner.summarize()

@@ -16,6 +16,8 @@ struct ShotEditor: View {
     @Binding var tool: ShotTool
     /// Alone on the screen, dropping the picture and closing are the same thing.
     var closes = false
+    /// Off where the screen around the editor has its own Cancel.
+    var showsDiscard = true
     let onDiscard: () -> Void
 
     private static let redPillColor = Color(red: 1.0, green: 0.20, blue: 0.20)
@@ -72,7 +74,9 @@ struct ShotEditor: View {
             }
             .disabled(markup.strokes.isEmpty)
             .opacity(markup.strokes.isEmpty ? 0.38 : 1)
-            iconButton(closes ? "xmark" : "trash", closes ? "Close" : "Discard screenshot", action: onDiscard)
+            if showsDiscard {
+                iconButton(closes ? "xmark" : "trash", closes ? "Close" : "Discard screenshot", action: onDiscard)
+            }
         }
     }
 
