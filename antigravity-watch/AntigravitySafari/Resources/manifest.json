@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agentwhistle Page Editor",
-  "description": "Circle anything on your site, say what to change, see it at once and send it to the code.",
+  "description": "Circle anything on your site or select text on any page, say what you want and send it to your agent.",
   "version": "1.0",
   "icons": {
     "48": "images/icon-48.png",
@@ -24,7 +24,7 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["launcher.js"],
+      "js": ["editor-core.js", "editor-kit.js", "editor-voice.js", "selection.js", "launcher.js"],
       "run_at": "document_idle"
     }
   ],

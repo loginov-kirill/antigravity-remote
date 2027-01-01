@@ -4,7 +4,7 @@
 
 const load = (tabId) => browser.scripting.executeScript({
   target: { tabId },
-  files: ['editor-core.js', 'editor.js'],
+  files: ['editor-core.js', 'editor-kit.js', 'editor-voice.js', 'editor.js'],
 });
 
 browser.action.onClicked.addListener(async (tab) => {
@@ -15,7 +15,7 @@ browser.action.onClicked.addListener(async (tab) => {
   });
 });
 
-const NATIVE_KINDS = new Set(['edit', 'projects', 'code', 'voice']);
+const NATIVE_KINDS = new Set(['edit', 'projects', 'code', 'voice', 'chats', 'send']);
 
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.kind === 'load' && sender.tab) {

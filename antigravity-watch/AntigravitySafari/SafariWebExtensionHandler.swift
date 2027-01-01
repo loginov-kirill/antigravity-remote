@@ -37,6 +37,20 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             let created = await SharedBridgeAPI.createChat(projectId: projectId, text: text)
             guard created.ok else { return failure(created.error ?? "Could not start the chat") }
             return ["ok": true, "chatId": created.chatId ?? ""]
+        case "chats":
+            return await chats()
+        case "send":
+            guard let chatId = message["chatId"] as? String, !chatId.isEmpty,
+                  let text = message["text"] as? String, !text.isEmpty else {
+                return failure("Pick a chat first")
+            }
+            let sent = await SharedBridgeAPI.sendMessage(
+                chatId: chatId,
+                projectId: message["projectId"] as? String ?? "",
+                text: text
+            )
+            guard sent.ok else { return failure(sent.error ?? "Could not send") }
+            return ["ok": true, "chatId": chatId]
         default:
             return failure("Update \(ProductName.display)")
         }
@@ -45,6 +59,16 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private static func projects() async -> [String: Any] {
         guard let found = await SharedBridgeAPI.fetchProjects() else { return failure("Cannot reach Mac") }
         return ["ok": true, "projects": found.map { ["id": $0.id, "name": $0.name] }]
+    }
+
+    /// The chats a selection can go to: the ones at work first, then the latest.
+    private static func chats() async -> [String: Any] {
+        guard let snapshot = await SharedBridgeAPI.fetchStatusAndSaveSnapshot() else { return failure("Cannot reach Mac") }
+        var seen = Set<String>()
+        let found = (snapshot.activeChats + snapshot.recentChats).filter { seen.insert($0.id).inserted }.prefix(12)
+        return ["ok": true, "chats": found.map {
+            ["id": $0.id, "title": $0.title, "projectId": $0.projectId, "projectName": $0.projectName]
+        }]
     }
 
     private static func failure(_ text: String) -> [String: Any] {

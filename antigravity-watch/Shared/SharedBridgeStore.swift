@@ -1632,7 +1632,8 @@ public enum SharedBridgeAPI {
                 body: audio,
                 timeout: 24.0
               ) else {
-            return ["ok": false, "error": "Cannot reach Mac"]
+            // The caller keeps the recording and may try again.
+            return ["ok": false, "retry": true, "error": "Cannot reach Mac"]
         }
         let obj = (try? JSONSerialization.jsonObject(with: res.data) as? [String: Any]) ?? [:]
         if res.statusCode == 200, let text = obj["text"] as? String, !text.isEmpty { return ["ok": true, "text": text] }

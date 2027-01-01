@@ -6,7 +6,7 @@
 
   const core = globalThis.AGWEditorCore;
   const storeKey = `agw:${location.origin}`;
-  const Speech = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+  const { MIC, CONTROLS_CSS, makeSheet, ask, words, classesOf, selectorFor } = globalThis.AGWKit;
 
   // How the page reacts while the editor is open.
   const MODES = {
@@ -40,7 +40,6 @@
 
   const icon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
   const ICONS = {
-    mic: icon('M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3'),
     pen: icon('M4 20l1-4L16 5l3 3L8 19l-4 1ZM14 7l3 3'),
     eye: icon('M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'),
     finger: icon('M9 12V5a1.5 1.5 0 0 1 3 0v6l5 1.4a2 2 0 0 1 1.4 2.4L17.5 20H10l-4-5a1.5 1.5 0 0 1 2.3-1.9L9 14'),
@@ -53,9 +52,6 @@
   };
 
   const CSS_TEXT = `
-    :host { all: initial; }
-    [hidden] { display: none !important; }
-    * { box-sizing: border-box; font: 500 15px/1.4 -apple-system, system-ui, sans-serif; letter-spacing: 0; }
     canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .bubble, .menu, .panel { position: fixed; left: 0; top: 0; pointer-events: auto; background: #0e0f12; color: #e6e8f0;
       border: 1px solid rgba(255,255,255,.16); box-shadow: 0 8px 28px rgba(0,0,0,.35); -webkit-user-select: none; user-select: none; }
@@ -69,15 +65,8 @@
     .menu select { width: 100%; }
     .menu hr { border: 0; border-top: 1px solid rgba(255,255,255,.1); margin: 6px 4px; }
     .panel { width: min(340px, calc(100vw - 16px)); display: flex; flex-direction: column; padding: 6px; gap: 6px; border-radius: 16px; overflow: hidden; }
-    button { flex: none; border: 0; background: none; color: inherit; cursor: pointer; border-radius: 10px; min-width: 38px; min-height: 38px;
-      display: inline-flex; align-items: center; justify-content: center; padding: 0 8px; touch-action: manipulation; }
-    button:disabled { opacity: .4; cursor: default; }
-    button:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid #47adff; outline-offset: -2px; }
-    svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .on { background: rgba(71,173,255,.2); color: #7cc4ff; }
-    .live { background: #ff4d4d; color: #fff; }
     .edits { flex: 0 1 auto; min-height: 0; max-height: 30vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
-    .status:empty { display: none; }
     .edits li { display: flex; align-items: center; background: #181a1f; border-radius: 10px; padding-left: 10px; margin-bottom: 4px; }
     .edits span { flex: 1; padding: 6px 0; font-size: 13px; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
     .edits small { display: block; font-size: 12px; color: #9aa0ad; }
@@ -85,31 +74,11 @@
     .chips { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
     .chips button { min-height: 32px; min-width: 34px; background: rgba(71,173,255,.2); color: #a9d7ff; font-size: 13px; }
     .marks > button { min-height: 32px; color: #9aa0ad; font-size: 13px; }
-    textarea { flex: 1; min-width: 0; height: 40px; max-height: 128px; resize: none; border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
-      background: #181a1f; color: #fff; padding: 8px 10px; font-size: 16px; -webkit-user-select: text; user-select: text; }
-    textarea::placeholder { color: #8a909c; }
-    .row { display: flex; flex: none; align-items: flex-end; gap: 2px; }
-    .grow { flex: 1; min-width: 0; }
-    .primary { background: #47adff; color: #04121f; font-weight: 650; padding: 0 12px; margin-left: 4px; }
     .code { display: block; background: #3dd68c; color: #04170d; font-weight: 650; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .count { color: #9aa0ad; font-size: 13px; }
-    select { height: 38px; text-overflow: ellipsis; border-radius: 10px; border: 0; background: #181a1f; color: #e6e8f0; padding: 0 8px; font-size: 16px; }
-    textarea { scrollbar-width: none; }
-    .status { flex: none; color: #9aa0ad; font-size: 13px; padding: 0 6px; }
-    .status.bad { color: #ff9a9a; }
-    .status a { color: #7cc4ff; font-size: 13px; }
-    @media (prefers-reduced-motion: no-preference) { .live { animation: pulse 1.4s ease-in-out infinite; } }
-    @keyframes pulse { 50% { opacity: .65; } }
   `;
 
-  // Constructed sheets are not inline styles, so a strict content policy of the page lets them through.
-  function makeSheet(css) {
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(css);
-    return sheet;
-  }
-
-  root.adoptedStyleSheets = [makeSheet(CSS_TEXT)];
+  root.adoptedStyleSheets = [makeSheet(CONTROLS_CSS + CSS_TEXT)];
   root.innerHTML = `
     <canvas></canvas>
     <button class="bubble" aria-haspopup="menu" aria-expanded="false"></button>
@@ -129,7 +98,7 @@
           <button data-do="clear">Clear</button>
         </div>
         <div class="row">
-          <button data-do="mic" aria-pressed="false" aria-label="Dictate">${ICONS.mic}</button>
+          <button data-do="mic" aria-pressed="false" aria-label="Dictate">${MIC}</button>
           <button data-do="lang" aria-label="Dictation language"></button>
           <textarea rows="1" aria-label="What to change" placeholder="What to change"></textarea>
           <button class="primary" data-do="apply">Apply</button>
@@ -164,14 +133,6 @@
   }
 
   // ---------------------------------------------------------------- app and storage
-
-  async function ask(message) {
-    try {
-      return (await browser.runtime.sendMessage(message)) || { ok: false, error: 'No answer from the app' };
-    } catch (error) {
-      return { ok: false, error: String((error && error.message) || error) };
-    }
-  }
 
   function save() {
     const edits = state.edits.slice(-60);
@@ -289,35 +250,6 @@
   });
 
   // ---------------------------------------------------------------- reading the page
-
-  const words = (el, max) => core.clip((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(), max);
-  const classesOf = (el) => (typeof el.className === 'string' ? el.className : el.getAttribute('class') || '');
-
-  const LANDMARKS = new Set(['h1', 'header', 'nav', 'main', 'footer', 'body']);
-
-  function selectorFor(el) {
-    const unique = (sel) => {
-      try { return document.querySelectorAll(sel).length === 1; } catch { return false; }
-    };
-    const parts = [];
-    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
-      // Ids such as ":r1:" or "radix-12" change with every render.
-      if (node.id && /^[A-Za-z][A-Za-z_-]*$/.test(node.id) && unique(`#${node.id}`)) {
-        parts.unshift(`#${node.id}`);
-        break;
-      }
-      const tag = CSS.escape(node.localName);
-      const twins = node.parentElement ? [...node.parentElement.children].filter((c) => c.localName === node.localName) : [];
-      parts.unshift(twins.length > 1 ? `${tag}:nth-of-type(${twins.indexOf(node) + 1})` : tag);
-      // Stop early only at something the page has once by nature. A path that is unique by chance
-      // would soon match another block as well.
-      if (LANDMARKS.has(node.localName) && unique(node.localName)) {
-        parts[0] = tag;
-        break;
-      }
-    }
-    return parts.join(' > ');
-  }
 
   const STYLE_PROPS = [
     'color', 'background-color', 'background-image', 'font-size', 'font-weight', 'font-family', 'line-height', 'letter-spacing',
@@ -511,7 +443,7 @@
   let lastStrokeAt = 0;
   let frame = 0;
 
-  const inPanel = (event) => event.composedPath().includes(host);
+  const inPanel = (event) => event.composedPath().some((node) => node === host || node.localName === 'agw-selection');
   // Whoever has a pencil can draw with it in the finger mode as well.
   const takesPencil = () => state.mode === 'pencil' || state.mode === 'hold';
   const draws = (event) => !inPanel(event) && event.isPrimary && event.button === 0
@@ -649,156 +581,15 @@
 
   // ---------------------------------------------------------------- voice
 
-  // Safari's own dictation shows the words while you talk. Where it is missing or refuses to work, the
-  // sound is recorded and the Mac writes it down after the stop.
-  const voice = {
-    session: null,
-    recording: null,
-    liveFails: !Speech,
-    wanted: false,
-    before: '',
-    phrases: [],
-    cuts: [],
-
-    show() {
-      input.value = core.dictatedText(this.before, this.phrases, this.cuts);
-      fit();
-    },
-
-    cut(n) {
-      if (!this.wanted) return;
-      if (this.recording) {
-        this.recording.cuts.push({ n, at: Date.now() - this.recording.started });
-        return;
-      }
-      const phrase = Math.max(0, this.phrases.length - 1);
-      this.cuts.push({ n, phrase, offset: (this.phrases[phrase] || '').length });
-      this.show();
-    },
-
-    forget(n) {
-      this.cuts = this.cuts.filter((c) => c.n !== n);
-      if (this.recording) this.recording.cuts = this.recording.cuts.filter((c) => c.n !== n);
-    },
-
-    start() {
-      if (this.liveFails) {
-        this.record();
-        return;
-      }
-      this.wanted = true;
-      this.listen();
-      mic();
-      say('Listening. Circle things while you talk.');
-    },
-
-    listen() {
-      this.before = input.value;
-      this.phrases = [];
-      this.cuts = [];
-      const session = new Speech();
-      session.lang = state.lang;
-      session.continuous = true;
-      session.interimResults = true;
-      session.onresult = (event) => {
-        if (this.session !== session) return;
-        this.phrases = [...event.results].map((r) => r[0].transcript);
-        this.show();
-      };
-      session.onerror = (event) => {
-        if (['not-allowed', 'service-not-allowed', 'language-not-supported', 'audio-capture'].includes(event.error)) {
-          this.session = null;
-          this.liveFails = true;
-          if (this.wanted) this.record();
-        }
-      };
-      session.onend = () => {
-        if (this.session !== session) return;
-        this.session = null;
-        // The recogniser stops by itself after a pause. Keep going until the button is tapped.
-        if (this.wanted && state.open) this.listen();
-        else { this.wanted = false; mic(); }
-      };
-      this.session = session;
-      try {
-        session.start();
-      } catch {
-        this.session = null;
-        this.liveFails = true;
-        this.record();
-      }
-    },
-
-    async record() {
-      this.wanted = true;
-      mic();
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const type = ['audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t));
-        const recorder = new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 48000 });
-        const chunks = [];
-        recorder.ondataavailable = (event) => chunks.push(event.data);
-        recorder.start();
-        this.recording = { recorder, stream, chunks, cuts: [], started: Date.now() };
-        // Nobody dictates an edit for three minutes. This is a microphone somebody forgot.
-        this.recording.limit = setTimeout(() => this.stop(), 180000);
-      } catch {
-        if (stream) stream.getTracks().forEach((t) => t.stop());
-        this.wanted = false;
-        this.unavailable();
-        return;
-      }
-      if (!this.wanted || !state.open) this.stop();
-      else say('Recording. Tap the microphone again to finish.');
-    },
-
-    async finishRecording() {
-      const { recorder, stream, chunks, cuts, started, limit } = this.recording;
-      this.recording = null;
-      clearTimeout(limit);
-      const length = Math.max(1, Date.now() - started);
-      await new Promise((resolve) => { recorder.onstop = resolve; recorder.stop(); });
-      stream.getTracks().forEach((t) => t.stop());
-      if (!state.open) return;
-      say('Writing down what you said');
-      const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      const reply = await ask({ kind: 'voice', audio: btoa(binary), lang: state.lang });
-      if (!reply.ok) {
-        say(reply.error || 'Could not understand the recording', true);
-        return;
-      }
-      // The Mac returns no word times, so a mark goes to the same share of the text as of the time.
-      this.before = input.value;
-      this.phrases = [reply.text];
-      this.cuts = cuts.map(({ n, at }) => ({ n, phrase: 0, offset: Math.round((reply.text.length * at) / length) }));
-      this.show();
-      say('');
-    },
-
-    // Resolves after the last words have arrived.
-    stop() {
-      this.wanted = false;
-      mic();
-      if (this.recording) return this.finishRecording();
-      const { session } = this;
-      if (!session) return Promise.resolve();
-      return new Promise((resolve) => {
-        const done = () => { clearTimeout(limit); resolve(); };
-        const limit = setTimeout(() => { if (this.session === session) this.session = null; resolve(); }, 1500);
-        session.addEventListener('end', done, { once: true });
-        session.stop();
-      });
-    },
-
-    unavailable() {
-      mic();
-      input.focus();
-      say('Safari gave no microphone here. Tap the microphone on the keyboard instead.', true);
-    },
-  };
+  const voice = globalThis.AGWVoice({
+    input,
+    fit,
+    say,
+    showMic: () => mic(),
+    lang: () => state.lang,
+    isOpen: () => state.open,
+    hint: 'Listening. Circle things while you talk.',
+  });
 
   function mic() {
     const b = button('mic');
@@ -854,7 +645,7 @@
 
   async function apply() {
     if (state.busy) return;
-    if (voice.wanted) await voice.stop();
+    if (voice.wanted || voice.unsent) await voice.stop();
     const request = input.value.trim();
     if (!request) {
       if (!status.classList.contains('bad')) say('Say or type what to change.', true);

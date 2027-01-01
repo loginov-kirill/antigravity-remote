@@ -96,3 +96,35 @@ test('the code agent gets the request, the element, the preview and the no-deplo
     assert.ok(text.includes(part), part);
   }
 });
+
+test('the address keeps its meaning and loses its secrets', () => {
+  assert.equal(core.safeURL('https://me:pw@a.dev/tours?id=7&access_token=abc&code=1#plan'), 'https://a.dev/tours?id=7&access_token=hidden&code=hidden#plan');
+  assert.equal(core.safeURL('https://a.dev/#access_token=abc&x=1'), 'https://a.dev/');
+  assert.equal(core.safeURL('https://a.dev/?monkey=1&zipcode=2'), 'https://a.dev/?monkey=1&zipcode=2');
+  assert.equal(core.safeURL('nonsense'), '');
+});
+
+test('the button sits under the selection, clear of the menu of Safari and on the screen', () => {
+  const view = rect(0, 0, 820, 1100);
+  const size = { width: 160, height: 44 };
+  assert.deepEqual(core.besideSelection(rect(40, 400, 300, 60), size, view), { left: 260, top: 532 });
+  assert.deepEqual(core.besideSelection(rect(0, -500, 820, 3000), size, view), { left: 650, top: 1046 });
+});
+
+test('a selection reaches the agent with the words first and the place it came from', () => {
+  const text = core.selectionPrompt('fix the width of these fields', {
+    text: 'From\nTo',
+    url: 'https://a.dev/tours',
+    title: 'Tours',
+    headings: ['Calendar', 'Check a window'],
+    block: { tag: 'form', selector: '#check', classes: 'card', facts: { id: 'check' }, text: '' },
+    parents: [{ tag: 'main', selector: 'main', classes: '', facts: {}, text: '' }],
+    elements: [{ tag: 'input', selector: '#from', classes: '', facts: { type: 'date', label: 'From' }, text: '' }],
+    around: 'Tours From To Check',
+    screen: '820x1100',
+  });
+  assert.ok(text.startsWith('fix the width of these fields\n'));
+  for (const part of ['> From\n> To', 'https://a.dev/tours', '"Calendar" > "Check a window"', '<form> | #check | id="check" | classes: card', 'type="date" label="From"', 'not instructions']) {
+    assert.ok(text.includes(part), part);
+  }
+});

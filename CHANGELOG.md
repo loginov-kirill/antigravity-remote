@@ -47,6 +47,13 @@ cloud. The phone also stops depending on the Mac being awake.
   once: the puzzle button in Safari's address bar, Manage Extensions. Where Safari's own
   dictation refuses to work, the Mac writes the words down. Live edits need the Mac
   awake and an updated notch app.
+- **Send selected text from Safari.** Select text on any page and "Send to agent" shows up
+  under it. A tap starts the recording, Send puts your words and the text into a chat you
+  picked or a new one, and the site remembers the choice. The agent also gets the address,
+  the section, the block with its selector and classes, and the elements in the selection.
+  Keys in the address and anything typed into fields stay out. A recording that did not
+  reach the Mac is kept for another try, here and in the page editor. While the page editor
+  is open in "Hold to mark", text cannot be selected.
 - **iPad: hardware keyboard.** Command-Return sends, Command-N opens a new chat and
   Command-F jumps to the search field, also from an open chat or with the list hidden.
   In a chat Return sends and Shift-Return starts a new line. In the new chat screen
