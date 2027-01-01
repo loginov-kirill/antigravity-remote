@@ -36,9 +36,10 @@ cloud. The phone also stops depending on the Mac being awake.
 ### iPhone
 
 - **Page editor in Safari.** A Safari extension that ships inside the app. Open your
-  site and a round button floats on top of it: tap it to choose between the pencil, a
-  finger, tapping elements to pick them, or plain browsing, and to choose the project.
-  Mark an element, say what to change and see it on the page in a few seconds. The
+  site and a round button floats on top of it: tap it to choose the project and how to
+  mark things: hold an element with a finger while taps and scrolling keep working, draw
+  with the pencil or a finger, or just browse. The editor stays open when you follow a
+  link. Mark an element, say what to change and see it on the page in a few seconds. The
   button stays where you drag it and comes back by itself on sites you edited before.
   Marks made while you talk land in the text as numbers. Every change can be undone, one
   button shows the page as it was, and "Send to <project>" starts a chat in the project

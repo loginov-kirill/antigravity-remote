@@ -10,16 +10,16 @@
 
   // How the page reacts while the editor is open.
   const MODES = {
+    hold: ['target', 'Hold to mark', 'Hold to mark, tap and scroll as usual'],
     pencil: ['pen', 'Pencil', 'The pencil draws, a finger scrolls'],
     finger: ['finger', 'Finger', 'Draw with a finger'],
-    tap: ['target', 'Tap to pick', 'Tap elements to mark them'],
     browse: ['hand', 'Browse', 'The page works as usual'],
   };
 
   const state = {
     open: false,
     menu: false,
-    mode: 'pencil',
+    mode: 'hold',
     busy: false,
     before: false,
     listed: false,
@@ -224,10 +224,15 @@
     textUndo = [];
   }
 
+  // Safari answers a long press with a link preview or a text selection. In the hold mode it is ours.
+  const HOLD_CSS = `html, html * { -webkit-touch-callout: none !important; -webkit-user-select: none !important; user-select: none !important; }
+    html input, html textarea, html [contenteditable] { -webkit-user-select: text !important; user-select: text !important; }`;
+
   // Safe to call again and again: frameworks re-render and put their own text and sheets back.
   function render() {
     const show = state.open && !state.before;
-    const css = show ? pageEdits().map((e) => e.css).filter(Boolean).join('\n') : '';
+    const css = [...(show ? pageEdits().map((e) => e.css) : []), state.open && state.mode === 'hold' ? HOLD_CSS : '']
+      .filter(Boolean).join('\n');
     if (!pageSheet) pageSheet = makeSheet('');
     if (pageSheet.agwText !== css) {
       pageSheet.replaceSync(css);
@@ -267,10 +272,18 @@
   }
 
   let settle = 0;
+  let path = location.pathname;
   const observer = new MutationObserver(() => {
     clearTimeout(settle);
     settle = setTimeout(() => {
       if (!host.isConnected && state.open) document.documentElement.append(host);
+      // Sites built as an app swap the page without loading a new one.
+      if (path !== location.pathname) {
+        path = location.pathname;
+        state.marks = state.marks.filter((m) => m.el.isConnected);
+        showMarks();
+        showEdits();
+      }
       render();
     }, 120);
   });
@@ -459,7 +472,7 @@
     redraw();
   }
 
-  // A tap marks an element, a second tap on it takes the mark back.
+  // Holding a finger marks an element, doing it again takes the mark back.
   function pick(point) {
     const target = targetAt(core.strokeBox([point]));
     if (!target) return;
@@ -499,8 +512,10 @@
   let frame = 0;
 
   const inPanel = (event) => event.composedPath().includes(host);
+  // Whoever has a pencil can draw with it in the finger mode as well.
+  const takesPencil = () => state.mode === 'pencil' || state.mode === 'hold';
   const draws = (event) => !inPanel(event) && event.isPrimary && event.button === 0
-    && (state.mode === 'finger' || (state.mode === 'pencil' && event.pointerType === 'pen'));
+    && (state.mode === 'finger' || (takesPencil() && event.pointerType === 'pen'));
 
   function redraw() {
     cancelAnimationFrame(frame);
@@ -526,6 +541,7 @@
     for (const mark of state.marks) {
       if (!mark.el.isConnected) continue;
       const r = mark.el.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight) continue;
       g.strokeStyle = 'rgba(255,77,77,.55)';
       g.lineWidth = 2.5;
       mark.strokes.forEach((s) => line(s, r.left, r.top));
@@ -548,21 +564,35 @@
     }
   }
 
+  const HOLD_MS = 450;
   let press = null;
+  let heldAt = 0;
   let dismissedAt = 0;
+  function startPress(e) {
+    endPress();
+    if (state.mode !== 'hold' || inPanel(e) || draws(e) || !e.isPrimary || e.button !== 0) return;
+    const now = { x: e.clientX, y: e.clientY, held: false };
+    now.timer = setTimeout(() => { now.held = true; pick(now); }, HOLD_MS);
+    press = now;
+  }
+  function endPress() {
+    if (!press) return;
+    clearTimeout(press.timer);
+    if (press.held) heldAt = Date.now();
+    press = null;
+  }
   const listeners = [
     ['pointerdown', (e) => {
       if (state.menu && !inPanel(e)) {
         openMenu(false);
         // The first tap next to an open menu only closes it. A pencil stroke counts right away.
-        if (e.pointerType !== 'pen' || state.mode !== 'pencil') {
+        if (e.pointerType !== 'pen' || !takesPencil()) {
           dismissedAt = Date.now();
           e.preventDefault();
           return;
         }
       }
-      // Safari on the iPad sends no click for plain text, so a tap is read from the pointer itself.
-      press = state.mode === 'tap' && !inPanel(e) && e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+      startPress(e);
       if (!draws(e)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -570,6 +600,8 @@
       redraw();
     }],
     ['pointermove', (e) => {
+      // A finger that moves wants to scroll.
+      if (press && !press.held && e.isPrimary && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) endPress();
       if (!drawing || e.pointerId !== drawing.id) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -578,8 +610,7 @@
       redraw();
     }],
     ['pointerup', (e) => {
-      if (press && e.isPrimary && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10) pick(press);
-      press = null;
+      if (e.isPrimary) endPress();
       if (!drawing || e.pointerId !== drawing.id) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -590,20 +621,24 @@
       redraw();
     }],
     ['pointercancel', (e) => {
-      press = null;
+      if (e.isPrimary) endPress();
       if (drawing && e.pointerId === drawing.id) { drawing = null; redraw(); }
     }],
     // Without this the pencil scrolls the page instead of drawing.
     ['touchstart', (e) => {
       if (inPanel(e)) return;
       const pencil = [...e.changedTouches].some((t) => t.touchType === 'stylus');
-      if (state.mode === 'finger' || (state.mode === 'pencil' && pencil)) e.preventDefault();
+      if (state.mode === 'finger' || (takesPencil() && pencil)) e.preventDefault();
     }],
+    // Lifting the finger after a hold must not open the link under it.
+    ['touchend', (e) => { if ((press && press.held) || Date.now() - heldAt < 300) e.preventDefault(); }],
+    ['contextmenu', (e) => { if (state.mode === 'hold' && !inPanel(e)) e.preventDefault(); }],
+    ['dragstart', (e) => { if (state.mode === 'hold' && !inPanel(e)) e.preventDefault(); }],
     // A mark on a link must not follow the link.
     ['click', (e) => {
       if (inPanel(e)) return;
-      const own = state.mode === 'tap' || state.mode === 'finger' || (state.mode === 'pencil' && Date.now() - lastStrokeAt < 500);
-      if (own || Date.now() - dismissedAt < 700) {
+      const own = state.mode === 'finger' || (takesPencil() && Date.now() - lastStrokeAt < 500);
+      if (own || Date.now() - Math.max(dismissedAt, heldAt) < 700) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -976,6 +1011,7 @@
     state.mode = mode;
     if (mode === 'browse') voice.stop();
     openMenu(false);
+    render();
     say(MODES[mode][2]);
     save();
   }
@@ -1096,6 +1132,17 @@
   const remember = () => sites((list) => list.add(location.origin));
   const forget = () => sites((list) => list.delete(location.origin));
 
+  // Following a link must not end the editing. The page's own storage lives exactly as long as the tab.
+  function stayOpen(open) {
+    try {
+      if (open) sessionStorage.setItem('agw-open', '1');
+      else sessionStorage.removeItem('agw-open');
+    } catch { /* The site forbids storage, then the button has to be tapped again. */ }
+  }
+  function wasOpen() {
+    try { return sessionStorage.getItem('agw-open') === '1'; } catch { return false; }
+  }
+
   const api = {
     // The button in Safari's address bar.
     async toggle() {
@@ -1115,8 +1162,9 @@
       showBubble();
       place();
     },
-    open() {
+    open(menuToo = true) {
       state.open = true;
+      stayOpen(true);
       for (const [type, fn] of listeners) globalThis.addEventListener(type, fn, { capture: true, passive: false });
       observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
       showLang();
@@ -1124,11 +1172,12 @@
       showMarks();
       rerender();
       loadProjects();
-      openMenu(true);
+      openMenu(menuToo);
       remember();
     },
     close() {
       state.open = false;
+      stayOpen(false);
       voice.stop();
       observer.disconnect();
       clearTimeout(settle);
@@ -1144,5 +1193,17 @@
   };
   globalThis.AGWEditor = api;
 
-  api.ready = load().then(() => api.show());
+  // An app update puts a second editor on pages that stay open. The older one leaves.
+  const REPLACED = 'agw-page-editor-replaced';
+  api.ready = load().then(() => {
+    const reopen = wasOpen();
+    document.dispatchEvent(new Event(REPLACED));
+    document.querySelectorAll('agw-page-editor').forEach((old) => old.remove());
+    document.addEventListener(REPLACED, () => {
+      api.close();
+      host.remove();
+    }, { once: true });
+    api.show();
+    if (reopen) api.open(false);
+  });
 })();
