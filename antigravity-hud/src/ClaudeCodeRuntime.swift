@@ -970,7 +970,11 @@ private final class LiveProcessBox: @unchecked Sendable {
     let isResume: Bool
 
     private let stateLock = NSLock()
-    private let writeLock = NSLock()
+    /// Every frame for this session goes through here, in order. Delivery waits for `claude` to read,
+    /// so it must never run on the caller: that is the main actor for Stop and for approvals.
+    private let writeQueue = DispatchQueue(label: "com.solotounicorn.AntigravityHUD.ClaudeWrite", qos: .userInitiated)
+    /// Set once a frame was cut short. The stream is unusable after that.
+    private var writeBroken = false
     private var detached: ClaudeSessionSupervisor.Handle?
     private var childPid: Int32 = 0
     private var childStartedAtSec: Double = 0
@@ -1282,21 +1286,55 @@ private final class LiveProcessBox: @unchecked Sendable {
         return "agy_cc_\(n)"
     }
 
-    private func writeJSONLine(_ obj: [String: Any]) {
+    private func writeJSONLine(_ obj: [String: Any], completion: (() -> Void)? = nil) {
         guard let data = try? JSONSerialization.data(withJSONObject: obj),
-              var str = String(data: data, encoding: .utf8) else { return }
+              var str = String(data: data, encoding: .utf8) else {
+            completion?()
+            return
+        }
         str.append("\n")
+        let bytes = Data(str.utf8)
+        writeQueue.async {
+            self.deliver(bytes)
+            completion?()
+        }
+    }
+
+    /// Runs on `writeQueue`, which is also where `shutdown` closes the descriptor, so the number can
+    /// not be reused by another file while a frame is still being written.
+    private func deliver(_ bytes: Data) {
         stateLock.lock()
         let fd = detached?.stdinFD ?? -1
         let pid = childPid
-        let alive = !isClosed && pid > 0
+        let usable = !isClosed && !writeBroken && pid > 0
         stateLock.unlock()
-        guard alive, fd >= 0, ClaudeSessionSupervisor.isAlive(pid: pid) else { return }
-        // One writer at a time: a FIFO only guarantees atomic writes below `PIPE_BUF`, and inline
-        // base64 image frames are far larger than that.
-        writeLock.lock()
-        _ = ClaudeSessionSupervisor.shared.write(fd: fd, bytes: Data(str.utf8))
-        writeLock.unlock()
+        guard usable, fd >= 0, ClaudeSessionSupervisor.isAlive(pid: pid) else { return }
+
+        let delivered = ClaudeSessionSupervisor.shared.write(fd: fd, bytes: bytes) {
+            self.isOpen && ClaudeSessionSupervisor.isAlive(pid: pid)
+        }
+        guard !delivered else { return }
+
+        stateLock.lock()
+        // Closed or exited on its own: that path reports the outcome.
+        guard !isClosed, ClaudeSessionSupervisor.isAlive(pid: pid) else {
+            stateLock.unlock()
+            return
+        }
+        writeBroken = true
+        errorText = "Claude Code did not take the message. Send it again."
+        currentAction = errorText ?? ""
+        let meta = metaWhileLocked()
+        stateLock.unlock()
+        // The reader sees the exit and closes the turn with the error above.
+        ClaudeSessionSupervisor.shared.terminate(meta)
+        ClaudeCodeRuntime.shared.notifyMonitorChanged()
+    }
+
+    private var isOpen: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !isClosed
     }
 
     private func sendControlRequest(request: [String: Any]) {
@@ -1457,10 +1495,9 @@ private final class LiveProcessBox: @unchecked Sendable {
                 "content": contentPayload
             ]
         ]
-        writeJSONLine(frame)
-        // The frame is on its way to `claude` before the queue is rewritten on disk: a crash in
-        // this window duplicates a prompt at worst, while the other order would silently lose one.
-        persistMetaSnapshot()
+        // `claude` has the frame before the queue is rewritten on disk: a crash in this window
+        // duplicates a prompt at worst, while the other order would silently lose one.
+        writeJSONLine(frame) { self.persistMetaSnapshot() }
     }
 
     /// `[ede_diagnostic]` / `[session_crash]` entries are CLI-internal telemetry. The official
@@ -1602,7 +1639,7 @@ private final class LiveProcessBox: @unchecked Sendable {
         stateLock.unlock()
 
         if fd >= 0 {
-            close(fd)
+            writeQueue.async { close(fd) }
         }
         ClaudeSessionSupervisor.shared.terminate(meta)
     }

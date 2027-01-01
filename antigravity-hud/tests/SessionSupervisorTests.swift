@@ -86,6 +86,35 @@ enum SessionSupervisorTests {
             TestRunner.check("the new one ends too", supervisor.finishTermination(second, grace: 3))
         } else { TestRunner.check("both processes start", false) }
 
+        TestRunner.group("Session supervisor: screenshot-sized messages")
+        func open(_ sessionId: String, _ script: String) -> ClaudeSessionSupervisor.Handle? {
+            try? supervisor.spawn(
+                sessionId: sessionId, executablePath: "/bin/sh", arguments: ["-c", script, sessionId],
+                environment: ["PATH": "/bin:/usr/bin"], cwd: "/"
+            )
+        }
+        let frame = Data(repeating: 0x61, count: 900_000) + Data([0x0A])
+        if let handle = open("reads", "head -n 1 | wc -c; sleep 5") {
+            TestRunner.check("a whole screenshot is delivered", supervisor.write(fd: handle.stdinFD, bytes: frame, stallLimit: 5))
+            var size = ""
+            for _ in 0..<150 where size.isEmpty {
+                usleep(20_000)
+                size = ((try? String(contentsOfFile: handle.stdoutPath, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            TestRunner.equal("and not a byte is lost", size, "900001")
+            close(handle.stdinFD)
+            kill(-handle.pid, SIGKILL)
+        } else { TestRunner.check("the reading process starts", false) }
+
+        if let handle = open("deaf", "sleep 30") {
+            let began = Date()
+            TestRunner.check("a session that never reads is given up on", !supervisor.write(fd: handle.stdinFD, bytes: frame, stallLimit: 0.6))
+            TestRunner.check("and soon", Date().timeIntervalSince(began) < 3)
+            TestRunner.check("a closed session stops the write", !supervisor.write(fd: handle.stdinFD, bytes: frame) { false })
+            close(handle.stdinFD)
+            kill(-handle.pid, SIGKILL)
+        } else { TestRunner.check("the deaf process starts", false) }
+
         let halfSpawned = supervisor.sessionDirectory("half-spawned")
         try? FileManager.default.createDirectory(at: halfSpawned, withIntermediateDirectories: true)
         supervisor.pruneUnreadableDirectories()

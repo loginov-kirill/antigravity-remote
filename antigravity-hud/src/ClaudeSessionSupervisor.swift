@@ -448,32 +448,110 @@ final class ClaudeSessionSupervisor: @unchecked Sendable {
 
     // MARK: - Writing
 
-    /// Writes one framed NDJSON line into the session's stdin FIFO, retrying short writes.
+    /// A FIFO on macOS buffers 8 KB. One chunk always fits an empty buffer, and a nudge always fits
+    /// next to a chunk nobody has read yet.
+    private static let writeChunk = 4096
+    private static let writeNudge = 256
+    private static let writeBusyLimit = 6144
+    /// How long a session may leave its stdin unread before the message counts as undelivered.
+    static let writeStallLimit: TimeInterval = 90
+
+    /// Writes one framed NDJSON line into the session's stdin FIFO in small paced chunks.
+    ///
+    /// Never hand a whole frame to `write(2)` here. An inline screenshot is close to a megabyte, the
+    /// writer then sleeps on the full buffer while `claude` sleeps on its own read event, and neither
+    /// wakes the other up. Each chunk waits until the previous one is read. A reader that missed its
+    /// event gets a few more bytes, which raises a new one.
+    ///
+    /// Blocks the calling thread until the frame is read, so call it from a background queue only.
+    /// Returns `false` when `shouldContinue` says stop or nothing is read for `stallLimit` seconds.
     @discardableResult
-    func write(fd: Int32, bytes: Data) -> Bool {
-        guard fd >= 0, !bytes.isEmpty else { return false }
-        var ok = true
-        bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            guard let base = raw.baseAddress else {
-                ok = false
-                return
-            }
+    func write(
+        fd: Int32,
+        bytes: Data,
+        stallLimit: TimeInterval = writeStallLimit,
+        shouldContinue: () -> Bool = { true }
+    ) -> Bool {
+        guard fd >= 0, !bytes.isEmpty, let ends = Self.openWriteEnds(of: fd) else { return false }
+        defer {
+            close(ends.writer)
+            close(ends.probe)
+        }
+        return bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            guard let base = raw.baseAddress else { return false }
             var offset = 0
+            var lastUnread = 0
+            var lastProgressAt = DispatchTime.now().uptimeNanoseconds
+            var lastNudgeAt = lastProgressAt
             while offset < raw.count {
-                let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                guard shouldContinue() else { return false }
+                let now = DispatchTime.now().uptimeNanoseconds
+                let unread = Self.unreadBytes(fd: ends.probe)
+                if unread < lastUnread { lastProgressAt = now }
+                lastUnread = unread
+
+                var size = Self.writeChunk
+                if unread > 0 {
+                    if Double(now - lastProgressAt) / 1e9 > stallLimit { return false }
+                    let waited = Double(now - max(lastProgressAt, lastNudgeAt)) / 1e9
+                    guard waited > 0.25, unread <= Self.writeBusyLimit else {
+                        usleep(waited < 0.02 ? 300 : 10_000)
+                        continue
+                    }
+                    size = Self.writeNudge
+                    lastNudgeAt = now
+                }
+                let written = Darwin.write(ends.writer, base.advanced(by: offset), min(size, raw.count - offset))
                 if written > 0 {
                     offset += written
+                    lastUnread += written
+                    if unread == 0 { lastProgressAt = now }
                     continue
                 }
                 if written < 0 && (errno == EINTR || errno == EAGAIN) {
+                    if Double(now - lastProgressAt) / 1e9 > stallLimit { return false }
                     usleep(2000)
                     continue
                 }
-                ok = false
-                return
+                return false
             }
+            return true
         }
-        return ok
+    }
+
+    /// Two more descriptors on the same FIFO, both non-blocking. The session descriptor can do neither
+    /// job: the child shares its flags, so it has to stay blocking, and `FIONREAD` on a descriptor
+    /// opened `O_RDWR` always answers 0.
+    private static func openWriteEnds(of fd: Int32) -> (writer: Int32, probe: Int32)? {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &path) == 0 else { return nil }
+        let probe = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard probe >= 0 else { return nil }
+        let writer = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+        guard writer >= 0 else {
+            close(probe)
+            return nil
+        }
+        // The path may already belong to a newer process of the same session.
+        guard isSameFile(fd, probe), isSameFile(fd, writer) else {
+            close(probe)
+            close(writer)
+            return nil
+        }
+        return (writer, probe)
+    }
+
+    private static func isSameFile(_ a: Int32, _ b: Int32) -> Bool {
+        var first = stat()
+        var second = stat()
+        guard fstat(a, &first) == 0, fstat(b, &second) == 0 else { return false }
+        return first.st_ino == second.st_ino && first.st_dev == second.st_dev
+    }
+
+    private static func unreadBytes(fd: Int32) -> Int {
+        var count: Int32 = 0
+        // `FIONREAD` is a function-like macro, so Swift does not import it: _IOR('f', 127, int).
+        return ioctl(fd, 0x4004_667F, &count) == 0 ? Int(count) : 0
     }
 
     // MARK: - Terminating
