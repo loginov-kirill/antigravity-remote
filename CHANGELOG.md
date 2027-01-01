@@ -77,6 +77,12 @@ cloud. The phone also stops depending on the Mac being awake.
   new chat there, and the chat appears on the right as soon as it is created. Each
   project keeps its own engine, model and effort, and such a chat stays on its model
   without changing the default on the Mac.
+- **iPad: double tap in any app to draw and talk.** A new Shortcuts action, Mark Up
+  Screenshot, opens a fresh screenshot over the whole screen with the pen ready and the
+  microphone on. Circle things, say what to change and tap Send, the words and the
+  picture go to a project or a chat. Put Take Screenshot before it and the shortcut on
+  AssistiveTouch's Double-Tap, or on a squeeze of Apple Pencil Pro. The floating panel
+  shows the steps.
 - **iPad: a floating panel for screenshots.** "Open the floating panel" in the project
   panel opens a small separate window. Put it into Slide Over once and it comes back with
   a swipe from the right edge over any app. On iPadOS 27 it captures the iPad screen, and

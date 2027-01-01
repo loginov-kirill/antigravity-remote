@@ -79,6 +79,15 @@ final class QuickPanelModel: ObservableObject {
         }
     }
 
+    /// A picture from the double tap. Drawing starts at once, an area can still be chosen.
+    func receive(_ picture: UIImage) {
+        chrome.clear()
+        notice = nil
+        image = picture
+        markup = ShotMarkup(imageSize: picture.size)
+        tool = .pen
+    }
+
     func discardShot() {
         image = nil
         markup = ShotMarkup(imageSize: .zero)
@@ -95,9 +104,16 @@ final class QuickPanelModel: ObservableObject {
             }
             return
         }
+        await finishDictation()
+    }
+
+    /// Stops the microphone and adds the words to the note. False when they could not be written down.
+    @discardableResult
+    func finishDictation() async -> Bool {
+        guard recorder.isRecording else { return true }
         guard let audio = recorder.stopAndReadData(), !audio.isEmpty else {
             notice = Notice(text: "Recording is empty", isError: true)
-            return
+            return false
         }
         isTranscribing = true
         let result = await client.transcribeVoiceForNewChat(
@@ -108,14 +124,18 @@ final class QuickPanelModel: ObservableObject {
         isTranscribing = false
         guard result.ok, let spoken = result.text else {
             notice = Notice(text: result.error ?? "Speech not recognized", isError: true)
-            return
+            return false
         }
         note = trimmedNote.isEmpty ? spoken : "\(trimmedNote) \(spoken)"
+        return true
     }
 
     // MARK: Sending
 
     func send() async {
+        guard canSend else { return }
+        // Send ends the recording too. Without the words nothing goes out, a second tap sends the rest.
+        guard await finishDictation() else { return }
         guard canSend, let destination else { return }
         isSending = true
         defer { isSending = false }

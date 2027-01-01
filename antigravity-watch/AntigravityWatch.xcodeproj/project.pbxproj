@@ -84,6 +84,7 @@
 		C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000E00000000000000001 /* TabletProjectLauncher.swift */; };
 		C80001202000000000000001 /* ChromeShotCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001200000000000000001 /* ChromeShotCard.swift */; };
 		C80001402000000000000001 /* ShotEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001400000000000000001 /* ShotEditor.swift */; };
+		C800D7402000000000000001 /* DoubleTapShot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C700D7400000000000000001 /* DoubleTapShot.swift */; };
 		C80001502000000000000001 /* ScreenGrab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001500000000000000001 /* ScreenGrab.swift */; };
 		C80001602000000000000001 /* QuickPanelModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001600000000000000001 /* QuickPanelModel.swift */; };
 		C80001702000000000000001 /* QuickPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70001700000000000000001 /* QuickPanelWindow.swift */; };
@@ -242,6 +243,7 @@
 		C70000E00000000000000001 /* TabletProjectLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletProjectLauncher.swift; sourceTree = "<group>"; };
 		C70001200000000000000001 /* ChromeShotCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeShotCard.swift; sourceTree = "<group>"; };
 		C70001400000000000000001 /* ShotEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotEditor.swift; sourceTree = "<group>"; };
+		C700D7400000000000000001 /* DoubleTapShot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoubleTapShot.swift; sourceTree = "<group>"; };
 		C70001500000000000000001 /* ScreenGrab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenGrab.swift; sourceTree = "<group>"; };
 		C70001600000000000000001 /* QuickPanelModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPanelModel.swift; sourceTree = "<group>"; };
 		C70001700000000000000001 /* QuickPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPanelWindow.swift; sourceTree = "<group>"; };
@@ -413,6 +415,7 @@
 				C70000E00000000000000001 /* TabletProjectLauncher.swift */,
 				C70001200000000000000001 /* ChromeShotCard.swift */,
 				C70001400000000000000001 /* ShotEditor.swift */,
+				C700D7400000000000000001 /* DoubleTapShot.swift */,
 				C70001500000000000000001 /* ScreenGrab.swift */,
 				C70001600000000000000001 /* QuickPanelModel.swift */,
 				C70001700000000000000001 /* QuickPanelWindow.swift */,
@@ -701,6 +704,7 @@
 				C80000E02000000000000001 /* TabletProjectLauncher.swift in Sources */,
 				C80001202000000000000001 /* ChromeShotCard.swift in Sources */,
 				C80001402000000000000001 /* ShotEditor.swift in Sources */,
+				C800D7402000000000000001 /* DoubleTapShot.swift in Sources */,
 				C80001502000000000000001 /* ScreenGrab.swift in Sources */,
 				C80001602000000000000001 /* QuickPanelModel.swift in Sources */,
 				C80001702000000000000001 /* QuickPanelWindow.swift in Sources */,

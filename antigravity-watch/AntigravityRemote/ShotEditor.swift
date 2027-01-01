@@ -8,6 +8,8 @@ struct ShotEditor: View {
     let image: UIImage
     @Binding var markup: ShotMarkup
     @Binding var tool: ShotTool
+    /// Alone on the screen, dropping the picture and closing are the same thing.
+    var closes = false
     let onDiscard: () -> Void
 
     @State private var dragStart: CGPoint?
@@ -101,7 +103,7 @@ struct ShotEditor: View {
             iconButton("arrow.uturn.backward", "Undo line") { markup.undo() }
                 .disabled(markup.strokes.isEmpty)
                 .opacity(markup.strokes.isEmpty ? 0.4 : 1)
-            iconButton("trash", "Discard screenshot", action: onDiscard)
+            iconButton(closes ? "xmark" : "trash", closes ? "Close" : "Discard screenshot", action: onDiscard)
         }
     }
 

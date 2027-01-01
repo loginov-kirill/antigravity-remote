@@ -7,11 +7,10 @@ import UIKit
 struct QuickPanelWindow: View {
     static let sceneId = "quick-panel"
 
-    @ObservedObject private var client = iOSBridgeClient.shared
     @StateObject private var model = QuickPanelModel()
     @Environment(\.openWindow) private var openWindow
     @AppStorage("quickPanelHintSeenV1") private var isHintSeen = false
-    @State private var isPickingDestination = false
+    @State private var isGuideShown = false
     @State private var photo: PhotosPickerItem?
 
     var body: some View {
@@ -31,10 +30,10 @@ struct QuickPanelWindow: View {
             } else {
                 sources
             }
-            if let notice = model.notice { noticeText(notice) }
+            if let notice = model.notice { QuickPanelNoticeText(notice: notice) }
             QuickPanelNoteField(model: model, recorder: model.recorder)
-            destinationButton
-            sendButton
+            QuickPanelDestinationButton(model: model)
+            QuickPanelSendButton(model: model, action: send)
         }
         .padding(14)
         .frame(maxWidth: 620)
@@ -42,9 +41,7 @@ struct QuickPanelWindow: View {
         .background(AGYTheme.bg.ignoresSafeArea())
         .background(SideWindowMarker(kind: Self.sceneId))
         .modifier(MainWindowLinks())
-        .sheet(isPresented: $isPickingDestination) {
-            QuickDestinationPicker(client: client, selected: model.destination) { model.destination = $0 }
-        }
+        .sheet(isPresented: $isGuideShown) { DoubleTapGuide() }
         .onChange(of: photo) { _, item in
             guard let item else { return }
             photo = nil
@@ -85,6 +82,9 @@ struct QuickPanelWindow: View {
                 }
                 Button { Task { await model.captureChrome() } } label: {
                     sourceLabel("macwindow", "Chrome on your Mac", "The front window, others after that")
+                }
+                Button { isGuideShown = true } label: {
+                    sourceLabel("hand.tap", "Double tap in any app", "Set up a screenshot that opens here by itself")
                 }
             }
             .buttonStyle(.plain)
@@ -135,19 +135,39 @@ struct QuickPanelWindow: View {
         .contentShape(Rectangle())
     }
 
-    // MARK: Where and send
+    // MARK: Opening
 
-    private func noticeText(_ notice: QuickPanelModel.Notice) -> some View {
+    /// Brings the panel back when it exists already, there is never a reason for two.
+    @MainActor
+    static func open(_ openWindow: OpenWindowAction) {
+        if let session = UIApplication.shared.openSessions.first(where: { SideWindowMarker.kind(of: $0) == sceneId }) {
+            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: session))
+        } else {
+            openWindow(id: sceneId)
+        }
+    }
+}
+
+struct QuickPanelNoticeText: View {
+    let notice: QuickPanelModel.Notice
+
+    var body: some View {
         Text(notice.text)
             .font(.system(size: 13))
             .foregroundStyle(notice.isError ? .orange : .green)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var destinationButton: some View {
+struct QuickPanelDestinationButton: View {
+    @ObservedObject var model: QuickPanelModel
+    var projectsFirst = false
+    @State private var isPicking = false
+
+    var body: some View {
         Button {
-            isPickingDestination = true
+            isPicking = true
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -174,10 +194,18 @@ struct QuickPanelWindow: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("quick-destination")
+        .sheet(isPresented: $isPicking) {
+            QuickDestinationPicker(client: .shared, selected: model.destination, projectsFirst: projectsFirst) { model.destination = $0 }
+        }
     }
+}
 
-    private var sendButton: some View {
-        Button(action: send) {
+struct QuickPanelSendButton: View {
+    @ObservedObject var model: QuickPanelModel
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             Group {
                 if model.isSending { ProgressView().tint(.black) } else { Text("Send") }
             }
@@ -190,22 +218,10 @@ struct QuickPanelWindow: View {
         .disabled(!model.canSend)
         .opacity(model.canSend || model.isSending ? 1 : 0.4)
     }
-
-    // MARK: Opening
-
-    /// Brings the panel back when it exists already, there is never a reason for two.
-    @MainActor
-    static func open(_ openWindow: OpenWindowAction) {
-        if let session = UIApplication.shared.openSessions.first(where: { SideWindowMarker.kind(of: $0) == sceneId }) {
-            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: session))
-        } else {
-            openWindow(id: sceneId)
-        }
-    }
 }
 
 /// The note, typed or dictated.
-private struct QuickPanelNoteField: View {
+struct QuickPanelNoteField: View {
     @ObservedObject var model: QuickPanelModel
     @ObservedObject var recorder: iOSVoiceRecorder
 
@@ -264,6 +280,7 @@ private struct QuickPanelNoteField: View {
 private struct QuickDestinationPicker: View {
     @ObservedObject var client: iOSBridgeClient
     let selected: QuickDestination?
+    var projectsFirst = false
     let onPick: (QuickDestination) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -282,17 +299,13 @@ private struct QuickDestinationPicker: View {
 
         NavigationStack {
             List {
-                if !chats.isEmpty {
-                    Section("Add to a chat") {
-                        ForEach(chats) { chat in
-                            pickRow(chat.title, chat.projectName, isOn: selected?.chatId == chat.id) { QuickDestination(chat: chat) }
-                        }
-                    }
-                }
-                if !projects.isEmpty {
-                    Section("New chat in a project") {
-                        ForEach(projects) { projectRow($0) }
-                    }
+                // A search for a project also finds every chat in it, so the project itself goes on top.
+                if projectsFirst || !query.isEmpty {
+                    projectSection(projects)
+                    chatSection(chats)
+                } else {
+                    chatSection(chats)
+                    projectSection(projects)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -306,6 +319,26 @@ private struct QuickDestinationPicker: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func chatSection(_ chats: [WatchChatItem]) -> some View {
+        if !chats.isEmpty {
+            Section("Add to a chat") {
+                ForEach(chats) { chat in
+                    pickRow(chat.title, chat.projectName, isOn: selected?.chatId == chat.id) { QuickDestination(chat: chat) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func projectSection(_ projects: [LaunchableProject]) -> some View {
+        if !projects.isEmpty {
+            Section("New chat in a project") {
+                ForEach(projects) { projectRow($0) }
+            }
+        }
     }
 
     private func pickRow(_ title: String, _ detail: String?, isOn: Bool, _ value: @escaping () -> QuickDestination) -> some View {
