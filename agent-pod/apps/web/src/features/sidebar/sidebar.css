@@ -400,7 +400,7 @@
   border-color: var(--sb-border);
 }
 
-/* A label shows three things at once: the stripe, the fading tint, the glowing dot. */
+/* A label shows as the stripe and the fading tint. No dots: those are for the session status. */
 .sb-row[data-label] {
   /* The 3.5px stripe. Written as 4.5px with a -1px spread: the plain
      "inset 3.5px 0 0" leaves colored hairlines along the top and bottom of a
@@ -416,19 +416,6 @@
   /* Without these the gradient tiles under the 1px border and leaves a colored hairline on the right. */
   background-origin: border-box;
   background-repeat: no-repeat;
-}
-.sb-row[data-label]::before {
-  content: '';
-  position: absolute;
-  left: 8px;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  transform: translateY(-50%);
-  background: var(--label-c);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--label-c) 75%, transparent);
-  pointer-events: none;
 }
 
 .sb-row.archived {
@@ -497,12 +484,6 @@
 .sb-row-ctl.pinned,
 .sb-row-ctl.pinned:hover {
   color: var(--pod-pin);
-}
-.sb-label-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 9999px;
-  background: var(--label-c);
 }
 
 .sb-row-time {

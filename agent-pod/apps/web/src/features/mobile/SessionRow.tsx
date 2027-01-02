@@ -44,7 +44,6 @@ export const SessionRow = memo(function SessionRow({ session, projectName, time,
       </span>
       <span className="m-row-main">
         <span className="m-row-title">
-          {session.label ? <i className="m-row-label" aria-hidden="true" /> : null}
           {session.pinned ? <Pin className="m-row-pin" size={12} aria-label="Pinned" /> : null}
           <EngineMark engine={session.engine} />
           <span className="truncate">{session.title || 'Untitled session'}</span>

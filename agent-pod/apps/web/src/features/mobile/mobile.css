@@ -254,7 +254,7 @@
 .m-row:focus-visible {
   outline-offset: -2px;
 }
-/* A labeled row: stripe on the edge, a tint that fades out, and the glowing dot in the title. */
+/* A labeled row: stripe on the edge and a tint that fades out. */
 .m-row[data-label] {
   box-shadow: inset 3.5px 0 0 var(--label-c);
   background-image: linear-gradient(
@@ -296,6 +296,7 @@
 .m-row-unread .m-row-title {
   font-weight: 620;
 }
+/* The label color in the header of an open session. The list rows use the stripe instead. */
 .m-row-label {
   flex-shrink: 0;
   width: 8px;

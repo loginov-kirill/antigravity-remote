@@ -339,7 +339,7 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
             <button
               ref={labelRef}
               type="button"
-              className={clsx('sb-row-ctl', label && 'set')}
+              className="sb-row-ctl"
               tabIndex={-1}
               title={label ? 'Change label' : 'Label'}
               aria-label={label ? `Label: ${label}. Change label` : 'Add label'}
@@ -351,7 +351,7 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
                 setLabelAnchor((open) => (open ? null : button));
               }}
             >
-              {label ? <span className="sb-label-dot" /> : <Tag size={13} />}
+              <Tag size={13} />
             </button>
             <button
               type="button"
