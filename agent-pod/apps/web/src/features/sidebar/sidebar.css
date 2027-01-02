@@ -384,8 +384,9 @@
   gap: 1px;
   flex-shrink: 0;
   height: 23px;
-  /* The title lines up with the link rows: the status mark now sits on the right. */
-  padding: 0 5px 0 24px;
+  /* The engine mark fills the gutter: 6px + 12px mark + 6px gap keeps the title
+     at 24px, in line with the link rows. The status mark sits on the right. */
+  padding: 0 5px 0 6px;
   border: 1px solid transparent;
   border-radius: 6px;
   cursor: pointer;

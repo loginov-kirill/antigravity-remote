@@ -278,8 +278,9 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
 
   // The mark and the age share one slot: a working session shows the spinner
   // instead of its age, and a quiet one shows the age with no gray dot at all.
+  // A failed one already says so in its pill, so it gets no red dot either.
   const mark = (
-    <span className="sb-row-mark">{phase === 'idle' ? null : <PhaseIndicator phase={phase} size={9} />}</span>
+    <span className="sb-row-mark">{phase === 'idle' || phase === 'error' ? null : <PhaseIndicator phase={phase} size={9} />}</span>
   );
 
   // The menu and the picker are siblings of the row, not children: React sends
@@ -301,6 +302,7 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
       >
         {renaming ? (
           <span className="sb-row-main">
+            <EngineMark engine={session.engine} />
             <RenameField initial={session.title} onDone={finishRename} />
           </span>
         ) : (
@@ -314,10 +316,10 @@ export const SessionRow = memo(function SessionRow({ id, selected, tabStop }: Se
             onKeyDown={onKeyDown}
             onDoubleClick={startRename}
           >
+            <EngineMark engine={session.engine} />
             <span className="sb-row-title truncate" title={title}>
               {title}
             </span>
-            <EngineMark engine={session.engine} />
             {worktree ? (
               <span className="sb-row-branch" role="img" aria-label={`Worktree ${worktree}`} title={worktree}>
                 <GitBranch size={11} />
