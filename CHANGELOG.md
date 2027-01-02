@@ -252,6 +252,11 @@ cloud. The phone also stops depending on the Mac being awake.
   record. Changing the effort of a chat also no longer wipes the record of the
   process that replaced the old one, and a session that dies on its own is
   noticed right away instead of showing as running.
+- **Dictation keeps its speed while the Mac is busy.** launchd ran the notch app as
+  a background daemon, which capped every thread at a low priority, so a build or
+  a video render could stretch a 0.1 second transcription to 3 to 15 seconds. The
+  LaunchAgent now asks for the `Interactive` process type, and one written by an
+  older build is upgraded on launch and takes effect at the next login.
 
 ### Desktop and phone cockpit (`agent-pod`)
 

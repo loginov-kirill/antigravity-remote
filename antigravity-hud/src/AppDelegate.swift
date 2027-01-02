@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "Monitor active Antigravity chats in real time"
         )
+        upgradeLaunchAgentPriorityIfNeeded()
 
         setupStatusItem()
         panelController = HUDPanelController(
@@ -759,11 +760,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 "Label": launchAgentLabel,
                 "ProgramArguments": [execPath],
                 "RunAtLoad": true,
-                "KeepAlive": ["SuccessfulExit": false]
+                "KeepAlive": ["SuccessfulExit": false],
+                "ProcessType": Self.launchAgentProcessType
             ]
             let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             try? data?.write(to: launchAgentURL)
         }
+    }
+
+    /// Without this key launchd treats the app as a background daemon and caps every thread at
+    /// priority 20, including the `.userInteractive` hotkey and microphone threads. Any busy build or
+    /// video render then outranks dictation, which turned a 0.1 s transcription into 3 to 15 s.
+    private static let launchAgentProcessType = "Interactive"
+
+    /// Adds the key to a LaunchAgent written by an older build. launchd reads it at the next login.
+    private func upgradeLaunchAgentPriorityIfNeeded() {
+        guard let data = try? Data(contentsOf: launchAgentURL),
+              var plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              plist["ProcessType"] == nil else { return }
+        plist["ProcessType"] = Self.launchAgentProcessType
+        guard let updated = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else { return }
+        try? updated.write(to: launchAgentURL, options: .atomic)
     }
 
 }
